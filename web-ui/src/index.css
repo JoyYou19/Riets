@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+/* Tailwind v4 makes plain `border` use the text color; this restores v3's light gray default. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+}

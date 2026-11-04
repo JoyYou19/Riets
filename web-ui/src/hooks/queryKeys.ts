@@ -1,0 +1,21 @@
+import type { LookupRequest } from "../types/document";
+import type { SearchRequest } from "../types/search";
+
+// Keys are hierarchical: everything about one database starts with ["databases", db],
+// so invalidating keys.database(db) refreshes its status, fields, documents and searches at once.
+export const keys = {
+  users: ["users"] as const,
+
+  // Separate root from ["databases", db] so refreshing the list doesn't refetch
+  // every database's status/search too (and a database named "list" can't collide).
+  databaseList: ["database-list"] as const,
+
+  database: (db: string) => ["databases", db] as const,
+  databaseStatus: (db: string) => ["databases", db, "status"] as const,
+  allFields: (db: string) => ["databases", db, "all-fields"] as const,
+
+  retrieve: (db: string, ids: string[]) => ["databases", db, "documents", "retrieve", ids] as const,
+  lookup: (db: string, req: LookupRequest) => ["databases", db, "documents", "lookup", req] as const,
+
+  search: (db: string, req: SearchRequest) => ["databases", db, "search", req] as const,
+};
