@@ -20,7 +20,7 @@ export default function StatusOverview({ status }: { status: Status }) {
         <StatCard label="Shard count" value={formatNumber(status.shard_count)} />
       </div>
 
-      <div className="grid gap-3 md:grid-cols-3">
+      <div className="grid gap-3 md:grid-cols-4">
         <MetricGroup title="Search" requests={m.search_requests} errors={m.search_errors} avgMs={m.average_search_ms} />
         <MetricGroup
           title="Indexing"
@@ -29,6 +29,16 @@ export default function StatusOverview({ status }: { status: Status }) {
           avgMs={m.average_indexing_ms}
         />
         <MetricGroup title="Reindex" requests={m.reindex_requests} errors={m.reindex_errors} />
+        <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
+          <p className="text-sm font-semibold text-gray-900">Background</p>
+          <dl className="mt-2 space-y-1 text-sm">
+            <Row label="Shards compacting" value={formatNumber(background.shards_compacting)} />
+            <Row label="Shards embedding" value={formatNumber(background.shards_embedding)} />
+            <Row label="Compactions completed" value={formatNumber(background.compactions_completed)} />
+            <Row label="Compaction failures" value={formatNumber(background.compaction_failures)} />
+            <Row label="Last compaction time" value={formatMs(background.last_compaction_ms)} />
+          </dl>
+        </div>
       </div>
 
       <div className="grid gap-3 md:grid-cols-3">
@@ -85,7 +95,7 @@ function MetricGroup({
             </span>
           }
         />
-        {avgMs !== undefined && <Row label="Avg time" value={formatMs(avgMs)} />}
+        <Row label="Avg time" value={formatMs(avgMs)} />
       </dl>
     </div>
   );
@@ -183,7 +193,7 @@ function statusToTone(status: string) {
 //     shards_compacting: number,
 //     shards_embedding: number,
 //     compactions_completed: number,
-//     compaction_fialures: number,
+//     compaction_failures: number,
 //     last_compaction_ms: number | null,
 //     embedding:{
 //         status: string,

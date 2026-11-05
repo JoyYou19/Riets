@@ -141,7 +141,7 @@ export function useDatabaseAction() {
 
     onSuccess: (_res, { name, action }) => {
       if (action === "delete-database") {
-        // Nothing to refetch — just forget everything cached for it.
+        // Nothing to refetch, just forget everything cached for it.
         qc.removeQueries({ queryKey: keys.database(name) });
       } else {
         qc.invalidateQueries({ queryKey: keys.database(name) });

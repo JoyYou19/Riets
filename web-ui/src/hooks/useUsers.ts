@@ -28,7 +28,7 @@ export function useDeleteUser() {
   return useMutation({ mutationFn: deleteUser, onSuccess: invalidate });
 }
 
-/** updatePassword.mutate({ username, password }) — list doesn't change, so no invalidation. */
+/** updatePassword.mutate({ username, password }) list doesn't change, so no invalidation. */
 export const useUpdatePassword = () =>
   useMutation({
     mutationFn: ({ username, password }: { username: string; password: string }) =>

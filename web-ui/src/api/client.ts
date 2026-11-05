@@ -1,8 +1,6 @@
-// The single place that talks HTTP. Every api/*.ts function goes through apiFetch.
 
 const BASE_URL: string = import.meta.env.VITE_API_URL ?? "";
 
-/** Thrown for any non-2xx response (or a network failure, with status 0). */
 export class ApiError extends Error {
   status: number;
   title: string;
@@ -22,12 +20,10 @@ export class ApiError extends Error {
 let authToken: string | null = null;
 let onUnauthorized: (() => void) | null = null;
 
-/** Called by AuthContext on login/logout. */
 export const setAuthToken = (token: string | null) => {
   authToken = token;
 };
 
-/** Called once by AuthContext so a 401 anywhere logs the user out. */
 export const setUnauthorizedHandler = (handler: (() => void) | null) => {
   onUnauthorized = handler;
 };
@@ -38,7 +34,7 @@ type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface RequestOptions {
   method?: Method;
-  body?: unknown; // serialized to JSON for you
+  body?: unknown;
   signal?: AbortSignal; // React Query passes this so stale requests get cancelled
 }
 

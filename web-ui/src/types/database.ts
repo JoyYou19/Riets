@@ -34,7 +34,7 @@ export type DatabaseStatusResponse= ApiResponse<{
         shards_compacting: number,
         shards_embedding: number,
         compactions_completed: number,
-        compaction_fialures: number,
+        compaction_failures: number,
         last_compaction_ms: number | null,
         embedding:{
             status: Status,

@@ -12,7 +12,6 @@ const userPath = (username: string) => `/api/users/${seg(username)}`;
 export const listUsers = (signal?: AbortSignal) =>
   apiFetch<ListUsersResponse>("/api/users/list-users", { signal });
 
-// NOTE: create-user path/method is a guess — adjust to the server.
 export const createUser = (req: CreateUserRequest) =>
   apiFetch<DefaultResponse>("/api/users", { method: "POST", body: req });
 

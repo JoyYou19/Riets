@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { setAuthToken, setUnauthorizedHandler } from "../api/client";
+import { useQueryClient } from "@tanstack/react-query";
 
 interface AuthState {
   token: string | null;
@@ -20,7 +21,7 @@ const readStoredToken = () => {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(() => {
     const t = readStoredToken();
-    setAuthToken(t); // set before the first request goes out
+    setAuthToken(t);
     return t;
   });
 
@@ -30,13 +31,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(t);
   };
 
+  const qc = useQueryClient();
   const logout = () => {
     localStorage.removeItem("token");
     setAuthToken(null);
     setToken(null);
+    qc.clear();
   };
 
-  // Any 401 from the API (expired token) logs the user out → RequireAuth redirects to /login.
   useEffect(() => {
     setUnauthorizedHandler(logout);
     return () => setUnauthorizedHandler(null);

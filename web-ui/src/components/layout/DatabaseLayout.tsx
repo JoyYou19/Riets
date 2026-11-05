@@ -8,10 +8,6 @@ const tabClass = ({ isActive }: { isActive: boolean }) =>
     isActive ? "border-blue-600 font-medium text-gray-900" : "border-transparent text-gray-500 hover:text-gray-800"
   }`;
 
-/**
- * Shared frame for /databases/:name/* — title, actions and tabs.
- * The tab's page (Overview / Documents / Search) renders in <Outlet />.
- */
 export default function DatabaseLayout() {
   const { name = "" } = useParams();
   const { data: databases } = useDatabaseList();
@@ -24,7 +20,7 @@ export default function DatabaseLayout() {
           Database <span className="font-mono">{name}</span> doesn't exist.
         </p>
         <Link to="/databases" className="mt-2 inline-block text-sm text-blue-700 hover:underline">
-          ← Back to databases
+          Back to databases
         </Link>
       </div>
     );
@@ -38,7 +34,7 @@ export default function DatabaseLayout() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <Link to="/databases" className="text-xs text-gray-500 hover:text-gray-800">
-              ← Databases
+              Databases
             </Link>
             <h1 className="mt-1 flex items-center gap-3 text-2xl font-semibold tracking-tight">
               {name}
