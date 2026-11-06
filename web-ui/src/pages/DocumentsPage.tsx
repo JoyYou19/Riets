@@ -25,11 +25,12 @@ export default function DocumentsPage() {
   return (
     <div className="grid items-start gap-6 xl:grid-cols-2">
       <div className="space-y-6" ref={editorRef}>
+        {/* <p className="mt-0.5 text-xs text-gray-500 p-1">Inserts/upserts/replaces must be valid JSON objects, or arrays of objects, where each object is a document that contains the id field specified in the databse policy, unless AutoID is set.</p> */}
+        <UploadDocumentPanel db={name} />
         <WriteDocumentPanel key={seed.version} db={name} initialMode={seed.mode} initialDoc={seed.doc} />
         <PartialReplacePanel db={name} />
       </div>
       <div className="space-y-6">
-        <UploadDocumentPanel db={name} />
         <RetrievePanel db={name} onEdit={edit} />
       </div>
     </div>

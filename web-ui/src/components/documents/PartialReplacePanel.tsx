@@ -33,14 +33,14 @@ export default function PartialReplacePanel({ db }: { db: string }) {
           );
         }}
       >
-        <Input label="Document id" value={id} onChange={(e) => setId(e.target.value)} placeholder="book-1" />
+        <Input label="Document id" value={id} onChange={(e) => setId(e.target.value)} placeholder="doc-1" />
         <JsonTextarea
           label="Patch (JSON)"
           value={text}
           onChange={setText}
           error={parseError}
           rows={5}
-          placeholder={'{ "year": 1981 }'}
+          placeholder={'{ "year": 2026 }'}
         />
         <ErrorMessage error={patch.error} />
         {result && <SuccessMessage>{result}</SuccessMessage>}

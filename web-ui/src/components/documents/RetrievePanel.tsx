@@ -48,7 +48,7 @@ export default function RetrievePanel({ db, onEdit }: Props) {
           aria-label="Document ids"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="book-1, book-2"
+          placeholder="doc-1, doc-2"
           className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-3 py-1.5 font-mono text-sm outline-none focus:ring-2 focus:ring-blue-500"
         />
         <Button type="submit" variant="primary" disabled={parseIds(input).length === 0}>
@@ -100,7 +100,7 @@ export default function RetrievePanel({ db, onEdit }: Props) {
           }}
           // On success the hook invalidates this database's queries, so the list above
           // refetches by itself and the deleted ids move to "Not found".
-          onConfirm={() => del.mutate({ ids: toDelete }, { onSuccess: () => setToDelete(null) })}
+          onConfirm={() => del.mutate( toDelete, { onSuccess: () => setToDelete(null) })}
         />
       )}
     </Panel>

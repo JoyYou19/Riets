@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useInsertDocument, useReplaceDocument, useUpsertDocument } from "../../hooks/useDocuments";
-import { parseJsonObject, pretty, type JsonObject } from "../../utils/json";
+import { parseJsonObjects, pretty, type JsonObject } from "../../utils/json";
 import Button from "../ui/Button";
 import ErrorMessage from "../ui/ErrorMessage";
 import JsonTextarea from "../ui/JsonTextarea";
@@ -22,11 +22,20 @@ const HELP: Record<WriteMode, string> = {
   replace: "Replaces an existing document with the same id.",
 };
 
-const PLACEHOLDER = `{
-  "id": "book-1",
-  "title": "The Name of the Rose",
-  "year": 1980
-}`;
+const PLACEHOLDER =
+`[
+  {
+    "id": "doc-1",
+    "title": "first document",
+    "year": "2025",
+
+  },
+  {
+    "id": "doc-2",
+    "title": "second document",
+    "year": "2026",
+  },
+]`;
 
 interface Props {
   db: string;
@@ -49,23 +58,16 @@ export default function WriteDocumentPanel({ db, initialMode = "insert", initial
   const replace = useReplaceDocument(db);
   const current = mode === "insert" ? insert : mode === "upsert" ? upsert : replace;
 
-  const parsed = parseJsonObject(text);
+  const parsed = parseJsonObjects(text);
   const parseError = text.trim() && !parsed.ok ? parsed.error : undefined;
 
-  const submit = () => {
+  const submit = async () => {
     if (!parsed.ok) return;
-    const req = { document: parsed.value };
-    setResult(null);
-    switch (mode) {
-      case "insert":
-        insert.mutate(req, { onSuccess: (r) => setResult(`Inserted ${r.data.inserted} document(s).`) });
-        break;
-      case "upsert":
-        upsert.mutate(req, { onSuccess: (r) => setResult(`Upserted ${r.data.upserted} document(s).`) });
-        break;
-      case "replace":
-        replace.mutate(req, { onSuccess: (r) => setResult(`Replaced ${r.data.replaced} document(s).`) });
-        break;
+    const m = mode === "insert" ? insert : mode === "upsert" ? upsert : replace;
+    try {
+      await m.mutateAsync( parsed.value );
+    } catch {
+      setResult(`Error: ${m.error?.message || "Unknown error"}`);
     }
   };
 

@@ -39,7 +39,7 @@ export const useUpsertDocument = (db: string) => useDocumentMutation(db, upsertD
 export const useRetrieveDocuments = (db: string, ids: string[]) =>
   useQuery({
     queryKey: keys.retrieve(db, ids),
-    queryFn: ({ signal }) => retrieveDocuments(db, { ids }, signal),
+    queryFn: ({ signal }) => retrieveDocuments(db, ids, signal),
     select: (res) => res.data,
     enabled: !!db && ids.length > 0,
   });
