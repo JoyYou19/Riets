@@ -1,3 +1,5 @@
+import * as toml from "toml";
+import type { DatabaseConfig } from "../types/database";
 
 const BASE_URL: string = import.meta.env.VITE_API_URL ?? "";
 
@@ -35,6 +37,7 @@ type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export interface RequestOptions {
   method?: Method;
   body?: unknown;
+  TomlBody?: DatabaseConfig;
   signal?: AbortSignal; // React Query passes this so stale requests get cancelled
 }
 
@@ -45,7 +48,8 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   const { method = "GET", body, signal } = options;
 
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (options.TomlBody !== undefined) headers["Content-Type"] = "text/plain";
+  else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (authToken) headers["X-Corelamo-Key"] = `${authToken}`;
 
   let res: Response;
@@ -53,7 +57,7 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     res = await fetch(`${BASE_URL}${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: options.TomlBody ? JSON.stringify(options.TomlBody): (body === undefined ? undefined : JSON.stringify(body)),
       signal,
     });
   } catch (err) {
@@ -82,5 +86,8 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
 
   if (res.status === 204) return undefined as T;
   const text = await res.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  if (!text) return undefined as T;
+
+  const isJson = res.headers.get("Content-Type")?.includes("application/json");
+  return (isJson ? JSON.parse(text) : toml.parse(text)) as T;
 }

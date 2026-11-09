@@ -1,4 +1,4 @@
-export default function ConfigPage(){
+export default function RietsConfigPage(){
 
     return(
         <>Riets Configuration</>

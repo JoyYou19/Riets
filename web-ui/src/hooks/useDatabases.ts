@@ -6,11 +6,14 @@ import {
   runDatabaseAction,
   createDatabase,
   type DatabaseAction,
+  getDatabaseConfig,
+  getDatabasePolicy,
+  setDatabaseConfig,
+  setDatabasePolicy,
 } from "../api/databases";
-import type { DatabaseStatusResponse, ListDatabasesResponse } from "../types/database";
+import type { DatabaseConfig, DatabaseStatusResponse, FieldPolicy, ListDatabasesResponse, Policy } from "../types/database";
 import { keys } from "./queryKeys";
 
-/** data is { name, running }[], sorted by name. */
 export const useDatabaseList = () =>
   useQuery({
     queryKey: keys.databaseList,
@@ -18,7 +21,6 @@ export const useDatabaseList = () =>
     select: (res) => [...res.data.databases].sort((a, b) => a.name.localeCompare(b.name)),
   });
 
-// Actions that change what the list shows (existence or the `running` flag).
 const LIST_CHANGING: ReadonlySet<DatabaseAction> = new Set([
   "delete-database",
   "start-database",
@@ -26,7 +28,6 @@ const LIST_CHANGING: ReadonlySet<DatabaseAction> = new Set([
   "restart-database",
 ]);
 
-// What the list should look like right after an action, before the server confirms.
 function applyToList(
   old: ListDatabasesResponse | undefined,
   name: string,
@@ -36,8 +37,6 @@ function applyToList(
   let dbs = old.data.databases;
   switch (action) {
     case "delete-database":
-      // Not removed optimistically: the database's own page would disappear (and the
-      // delete dialog with it) before the request finishes. The refetch removes it.
       return old;
     case "start-database":
     case "restart-database":
@@ -85,10 +84,6 @@ export function useCreateDatabase(){
   });
 }
 
-  /**
- * data is the status object (metrics, indexed, reindexing, backup).
- * Polls every 2 s while a reindex or backup is running so progress bars move, then stops.
- */
 export const useDatabaseStatus = (name: string) =>
   useQuery({
     queryKey: keys.databaseStatus(name),
@@ -98,7 +93,6 @@ export const useDatabaseStatus = (name: string) =>
     refetchInterval: (query) => (hasBackgroundWork(query.state.data) ? 2000 : false),
   });
 
-/** data is the fields → index-policy map. */
 export const useAllFields = (name: string) =>
   useQuery({
     queryKey: keys.allFields(name),
@@ -107,14 +101,6 @@ export const useAllFields = (name: string) =>
     enabled: !!name,
   });
 
-/**
- * One mutation for create/delete/start/stop/restart/clear/reindex:
- *   const action = useDatabaseAction();
- *   action.mutate({ name: "books", action: "restart-database" });
- *
- * The database list updates instantly (optimistic), rolls back if the request
- * fails, and is refetched afterwards either way.
- */
 export function useDatabaseAction() {
   const qc = useQueryClient();
   return useMutation({
@@ -148,4 +134,68 @@ export function useDatabaseAction() {
       }
     },
   });
+}
+
+export function useDatabaseConfig(name: string){
+  const qc = useQueryClient();
+  const key = keys.databaseConfig(name);
+
+  const query =useQuery({
+    queryKey: keys.databaseConfig(name),
+    queryFn: ({ signal }) => getDatabaseConfig(name, signal),
+    enabled: !!name,
+  });
+  const mutation = useMutation({
+    mutationFn: (config: DatabaseConfig) => setDatabaseConfig(name, config),
+    onSuccess: (_res, config) => {
+      qc.setQueryData<DatabaseConfig>(key, config);
+      qc.invalidateQueries({ queryKey: key });
+    },
+  });
+  return {
+    // reading
+    config: query.data,
+    isLoading: query.isPending,
+    loadError: query.error,
+    refetch: query.refetch,
+
+    // writing
+    save: mutation.mutate,
+    saveAsync: mutation.mutateAsync,
+    isSaving: mutation.isPending,
+    saveError: mutation.error,
+    resetSaveError: mutation.reset,
+  };
+}
+
+export function useDatabasePolicy(name: string){
+  const qc = useQueryClient();
+  const key = keys.databasePolicy(name);
+
+  const query =useQuery({
+    queryKey: keys.databasePolicy(name),
+    queryFn: ({ signal }) => getDatabasePolicy(name, signal),
+    enabled: !!name,
+  });
+  const mutation = useMutation({
+    mutationFn: (policy: Policy) => setDatabasePolicy(name, policy),
+    onSuccess: (_res, policy) => {
+      qc.setQueryData<Policy>(key, policy);
+      qc.invalidateQueries({ queryKey: key });
+    },
+  });
+  return {
+    // reading
+    policy: query.data,
+    isLoading: query.isPending,
+    loadError: query.error,
+    refetch: query.refetch,
+
+    // writing
+    save: mutation.mutate,
+    saveAsync: mutation.mutateAsync,
+    isSaving: mutation.isPending,
+    saveError: mutation.error,
+    resetSaveError: mutation.reset,
+  };
 }

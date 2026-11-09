@@ -4,6 +4,8 @@ import type {
   DatabaseStatusResponse,
   ListDatabasesResponse,
   CreateDatabaseRequest,
+  Policy,
+  DatabaseConfig,
 } from "../types/database";
 import type { DefaultResponse } from "../types/api";
 const dbPath = (name: string) => `/api/databases/${seg(name)}`;
@@ -49,3 +51,16 @@ export const getDatabaseStatus = (name: string, signal?: AbortSignal) =>
 
 export const getAllFields = (name: string, signal?: AbortSignal) =>
   apiFetch<AllFieldsResponse>(`${dbPath(name)}/all-fields`, { signal });
+
+export const getDatabasePolicy = (name: string, signal?: AbortSignal) =>
+  apiFetch<Policy>(`${dbPath(name)}/get-policy`, { signal });
+
+export const setDatabasePolicy = (name: string, req: Policy, signal?: AbortSignal) =>
+  apiFetch<DefaultResponse>(`${dbPath(name)}/set-policy`, { method:"POST", body:req, signal });
+
+
+export const getDatabaseConfig = (name: string, signal?: AbortSignal) =>
+  apiFetch<DatabaseConfig>(`${dbPath(name)}/get-config`, { signal });
+
+export const setDatabaseConfig = (name: string, req: DatabaseConfig, signal?: AbortSignal) =>
+  apiFetch<DefaultResponse>(`${dbPath(name)}/set-config`, { method:"POST", TomlBody:req, signal });

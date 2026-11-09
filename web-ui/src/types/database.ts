@@ -57,8 +57,69 @@ export type DatabaseStatusResponse= ApiResponse<{
 }>;
 
 export type AllFieldsResponse= ApiResponse<{
-    fields: Record<string, unknown>,//lists all different fields in the database and their policy index setting.
+    fields: Record<string, unknown>,
 }>;
 
 export interface DatabaseSummary { name: string; running: boolean; }
 export type ListDatabasesResponse = ApiResponse<{ databases: DatabaseSummary[] }>;
+
+export type FieldType = "none" | "text" | "integer" | "float" | "date" | "id" | "id_auto" | "struct" | "bool";
+export interface FieldPolicy {
+    $type: FieldType;
+    $searchable?: boolean;
+    $list?: boolean;
+    $weight?: { min: number; max: number };
+    $exact?: boolean;
+    $repeated?: boolean;
+    $subfields?: Record<string, FieldPolicy>;
+    $full_path: string;
+    $analyzer?: string;
+    $row_keyed?: boolean;
+    $depth?: number;
+    $stemming?: string;
+    $vector?: boolean;
+}
+export type Policy = Record<string, FieldPolicy>;
+export type GetPolicyResponse = ApiResponse<Policy>;
+
+export type SyncMode = "Manual"|"SyncEach";
+export type Time = { secs: number, nanos: number };
+export interface DatabaseConfig {
+    enable_background_compaction: boolean,
+    dead_file_treshold: number,
+    bootable: boolean,
+    sync_mode: SyncMode,
+    runTime: {
+        flush_threshold: number,
+        indexing_batch_size: number,
+            compaction: {
+            max_segments_per_compaction: number,
+            compact_when_segments_at_least: number,
+            size_ratio: number,
+            min_width: number,
+            max_segments: number,
+            idle_merge_after: Time
+        }
+    },
+    compaction_interval: Time,
+    incremental_backup_interval: Time,
+    full_backup_interval: Time,
+    backup_lifetime: Time,
+    embed: {
+        max_docs_per_round: number,
+        embed_batch: number,
+        wait_for_load: boolean,
+        round_time_budget: Time,
+    },
+    search: {
+        cascade: {
+            name: number,
+            exact: number,
+            phrase: number,
+            fuzzy: number,
+            all: number,
+            all_but_one: number,
+            any: number,
+        }
+    }
+}

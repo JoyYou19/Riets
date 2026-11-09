@@ -11,7 +11,7 @@ import SearchPage from "./pages/SearchPage";
 import UsersPage from "./pages/UsersPage";
 import PolicyPage from "./pages/PolicyPage"
 import DatabaseConfigPage from "./pages/DatabaseConfigPage"
-import ConfigPage from "./pages/ConfigPage"
+import RietsConfigPage from "./pages/RietsConfigPage"
 
 
 
@@ -41,7 +41,7 @@ export default function App() {
         </Route>
 
         <Route path="users" element={<UsersPage />} />
-        <Route path="config" element={<ConfigPage />} />
+        <Route path="config" element={<RietsConfigPage />} />
 
       </Route>
 
