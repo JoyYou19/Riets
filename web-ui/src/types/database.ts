@@ -86,10 +86,10 @@ export type SyncMode = "Manual"|"SyncEach";
 export type Time = { secs: number, nanos: number };
 export interface DatabaseConfig {
     enable_background_compaction: boolean,
-    dead_file_treshold: number,
+    dead_file_treshold: number,//nakotne fix spelling
     bootable: boolean,
     sync_mode: SyncMode,
-    runTime: {
+    runtime: {
         flush_threshold: number,
         indexing_batch_size: number,
             compaction: {

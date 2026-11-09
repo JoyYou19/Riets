@@ -1,4 +1,5 @@
 import * as toml from "toml";
+import * as json2toml from "json2toml";
 import type { DatabaseConfig } from "../types/database";
 
 const BASE_URL: string = import.meta.env.VITE_API_URL ?? "";
@@ -57,7 +58,7 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     res = await fetch(`${BASE_URL}${path}`, {
       method,
       headers,
-      body: options.TomlBody ? JSON.stringify(options.TomlBody): (body === undefined ? undefined : JSON.stringify(body)),
+      body: options.TomlBody ? json2toml.default(options.TomlBody): (body === undefined ? undefined : JSON.stringify(body)),
       signal,
     });
   } catch (err) {

@@ -9,7 +9,6 @@ export default function DatabaseConfigPage(){
     const configQuery = useDatabaseConfig(name);
     return(
         <div>
-            <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Database configuration</h2>
                 {configQuery.isLoading ? (
                     <Loading />
                 ) : configQuery.loadError ? (
@@ -17,7 +16,7 @@ export default function DatabaseConfigPage(){
                 ) : configQuery.config === undefined ? (
                     <ErrorMessage error={"Configuration is undefined"} prefix="Couldn't load configuration" />
                 ) : (
-                    <DBConfig config={configQuery.config}/>
+                    <DBConfig configuration={configQuery.config} db={name}/>
                 )
                 }
         </div>

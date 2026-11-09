@@ -11,7 +11,7 @@ import {
   setDatabaseConfig,
   setDatabasePolicy,
 } from "../api/databases";
-import type { DatabaseConfig, DatabaseStatusResponse, FieldPolicy, ListDatabasesResponse, Policy } from "../types/database";
+import type { DatabaseConfig, DatabaseStatusResponse, ListDatabasesResponse, Policy } from "../types/database";
 import { keys } from "./queryKeys";
 
 export const useDatabaseList = () =>
