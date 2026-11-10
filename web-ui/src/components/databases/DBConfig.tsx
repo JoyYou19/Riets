@@ -39,12 +39,6 @@ export default function DBConfig({ configuration, db }: Props) {
 
   const dirty = !same(config, configuration);
 
-  /**
-   * Edit a copy of the config with plain assignments:
-   *   update((c) => { c.runtime.compaction.max_segments = 12; });
-   * structuredClone makes a deep copy, so the old state is never changed in place
-   * and we don't need a `...spread` for every nesting level.
-   */
   const update = (change: (draft: DatabaseConfig) => void) => {
     setJustSaved(false);
     setConfig((prev) => {
@@ -95,7 +89,7 @@ export default function DBConfig({ configuration, db }: Props) {
           <CheckboxField label="Bootable" checked={config.bootable} onChange={(v) => update((c) => void (c.bootable = v))} />
           <NumberField
             label="Dead file threshold"
-            hint="0 – 1"
+            hint="0 - 1"
             min={0}
             max={1}
             step={0.05}
@@ -113,10 +107,9 @@ export default function DBConfig({ configuration, db }: Props) {
         <Section title="Runtime">
           <NumberField
             label="Flush threshold"
-            hint={formatBytes(config.runtime.flush_threshold)}
-            suffix="B"
-            value={config.runtime.flush_threshold}
-            onChange={(v) => update((c) => void (c.runtime.flush_threshold = v))}
+            suffix="MB"
+            value={config.runtime.flush_threshold/1048576}
+            onChange={(v) => update((c) => void (c.runtime.flush_threshold = v*1048576))}
           />
           <NumberField
             label="Indexing batch size"
@@ -214,6 +207,7 @@ export default function DBConfig({ configuration, db }: Props) {
           />
         </Section>
 
+          {/* velak mosh sitos partaisit kaa bidamus objektus kuriem mainit secibu un var kadu iznemt */}
         <Section title="Search cascade" description="The order in which match strategies are tried. Lower runs first.">
           {(Object.keys(CASCADE_LABELS) as CascadeStep[]).map((step) => (
             <NumberField
@@ -233,7 +227,6 @@ export default function DBConfig({ configuration, db }: Props) {
   );
 }
 
-// ---- field components (only used in this file) ----------------------------------
 
 const inputClass =
   "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 invalid:border-red-400";
@@ -248,7 +241,6 @@ function Section({ title, description, children }: { title: string; description?
   );
 }
 
-/** Label (+ optional hint) on the left, the control on the right. */
 function Row({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 border-b border-gray-100 py-1.5">
@@ -322,15 +314,10 @@ interface NumberFieldProps {
   step?: number | "any";
 }
 
-/**
- * Keeps its own text so you can clear the box or type "0." without it jumping back.
- * The number only goes up to the form when the text is a valid number.
- */
 function NumberField({ label, value, onChange, hint, suffix, min = 0, max, step = 1 }: NumberFieldProps) {
   const id = useId();
   const [text, setText] = useState(String(value));
 
-  // Value changed from outside (Discard, or new data from the server) → show it.
   const [prevValue, setPrevValue] = useState(value);
   if (value !== prevValue) {
     setPrevValue(value);
@@ -343,7 +330,7 @@ function NumberField({ label, value, onChange, hint, suffix, min = 0, max, step 
         <input
           id={id}
           type="number"
-          required // an empty box blocks Save (the browser shows a message)
+          required 
           min={min}
           max={max}
           step={step}
@@ -361,7 +348,6 @@ function NumberField({ label, value, onChange, hint, suffix, min = 0, max, step 
   );
 }
 
-/** A Time ({ secs, nanos }) edited as whole seconds, with a readable hint like "7d". */
 function DurationField({ label, value, onChange }: { label: string; value: Time; onChange: (v: Time) => void }) {
   return (
     <NumberField
@@ -369,7 +355,7 @@ function DurationField({ label, value, onChange }: { label: string; value: Time;
       hint={formatDuration(value.secs)}
       suffix="s"
       value={value.secs}
-      onChange={(secs) => onChange({ ...value, secs })} // keeps nanos as they were
+      onChange={(secs) => onChange({ ...value, secs })} 
     />
   );
 }

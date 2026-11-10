@@ -18,8 +18,6 @@ export class ApiError extends Error {
   }
 }
 
-// ---- auth token -------------------------------------------------------------
-
 let authToken: string | null = null;
 let onUnauthorized: (() => void) | null = null;
 
@@ -31,18 +29,15 @@ export const setUnauthorizedHandler = (handler: (() => void) | null) => {
   onUnauthorized = handler;
 };
 
-// ---- fetch wrapper ------------------------------------------------------------
-
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface RequestOptions {
   method?: Method;
   body?: unknown;
   TomlBody?: DatabaseConfig;
-  signal?: AbortSignal; // React Query passes this so stale requests get cancelled
+  signal?: AbortSignal;
 }
 
-/** Encode a value for use as one path segment (db names, usernames). */
 export const seg = (value: string) => encodeURIComponent(value);
 
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -62,13 +57,11 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
       signal,
     });
   } catch (err) {
-    // Let React Query see cancellations as cancellations, not as errors.
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiError(0, "Network error", "Could not reach the server.");
   }
 
   if (!res.ok) {
-    // Server errors follow the same envelope: { status, title, instance, request_id, ... }
     let title = res.statusText || "Request failed";
     let message = title;
     let requestId: string | undefined;

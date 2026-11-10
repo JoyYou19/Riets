@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { getDocId, pretty, type JsonObject } from "../../utils/json";
+import { pretty } from "../../utils/json";
 import Button from "../ui/Button";
+import type { RetrieveDocument } from "../../types/document";
 
 interface Props {
-  doc: JsonObject;
-  /** Shown before the id, e.g. "#3" for search results. */
+  doc: RetrieveDocument;
   label?: string;
   onEdit?: () => void;
   onDelete?: () => void;
@@ -12,11 +12,10 @@ interface Props {
 
 const COLLAPSED_LINES = 12;
 
-/** One document as pretty-printed JSON. Long documents are collapsed with a "Show all" toggle. */
 export default function DocumentCard({ doc, label, onEdit, onDelete }: Props) {
   const [expanded, setExpanded] = useState(false);
-  const id = getDocId(doc);
-  const json = pretty(doc);
+  const id = doc.id;
+  const json = pretty(doc.data);
   const isLong = json.split("\n").length > COLLAPSED_LINES;
 
   return (

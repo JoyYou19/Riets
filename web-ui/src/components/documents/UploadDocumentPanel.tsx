@@ -51,7 +51,7 @@ export default function UploadDocumentPanel({ db, initialMode = "insert" }: Prop
 
   const clearFiles = () => {
     setFiles([]);
-    if (inputRef.current) inputRef.current.value = ""; // so picking the same file again triggers onChange
+    if (inputRef.current) inputRef.current.value = "";
   };
 
   const submit = async () => {

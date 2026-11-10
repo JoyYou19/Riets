@@ -11,8 +11,12 @@ export type DeleteResponse=ApiResponse<{
     database: string,
 }>;
 
+export type RetrieveDocument={
+    id:string,
+    data:Record<string, unknown>
+}
 export type RetrieveResponse=ApiResponse<{//for lookup the same
-    documents: Record<string, unknown>[],
+    documents: RetrieveDocument[],
     not_found: string[],
     skipped_ids?: string[],
 }>;

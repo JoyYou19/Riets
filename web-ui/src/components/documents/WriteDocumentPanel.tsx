@@ -43,16 +43,11 @@ interface Props {
   initialDoc?: JsonObject;
 }
 
-/**
- * Insert / upsert / replace one document from a JSON editor.
- * The parent resets it (e.g. "Edit" on a document) by changing its `key`.
- */
 export default function WriteDocumentPanel({ db, initialMode = "insert", initialDoc }: Props) {
   const [mode, setMode] = useState<WriteMode>(initialMode);
   const [text, setText] = useState(initialDoc ? pretty(initialDoc) : "");
   const [result, setResult] = useState<string | null>(null);
 
-  // Hooks can't be called conditionally, so all three exist; we use the one for the current mode.
   const insert = useInsertDocument(db);
   const upsert = useUpsertDocument(db);
   const replace = useReplaceDocument(db);
@@ -65,7 +60,8 @@ export default function WriteDocumentPanel({ db, initialMode = "insert", initial
     if (!parsed.ok) return;
     const m = mode === "insert" ? insert : mode === "upsert" ? upsert : replace;
     try {
-      await m.mutateAsync( parsed.value );
+      const response =await m.mutateAsync( parsed.value );
+      setResult(response.title)
     } catch {
       setResult(`Error: ${m.error?.message || "Unknown error"}`);
     }

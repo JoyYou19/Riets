@@ -82,7 +82,7 @@ export interface FieldPolicy {
 export type Policy = Record<string, FieldPolicy>;
 export type GetPolicyResponse = ApiResponse<Policy>;
 
-export type SyncMode = "Manual"|"SyncEach";
+export type SyncMode = "SyncEach"|"Manual";
 export type Time = { secs: number, nanos: number };
 export interface DatabaseConfig {
     enable_background_compaction: boolean,

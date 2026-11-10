@@ -11,10 +11,6 @@ import {
 import type { LookupRequest } from "../types/document";
 import { keys } from "./queryKeys";
 
-// ---- writes -----------------------------------------------------------------
-// Every write changes document counts, search results and retrieved docs for that
-// database, so they all invalidate keys.database(db).
-
 function useDocumentMutation<TReq, TRes>(
   db: string,
   fn: (db: string, req: TReq) => Promise<TRes>,
@@ -33,9 +29,7 @@ export const useReplaceDocument = (db: string) => useDocumentMutation(db, replac
 export const usePartialReplace = (db: string) => useDocumentMutation(db, partialReplace);
 export const useUpsertDocument = (db: string) => useDocumentMutation(db, upsertDocument);
 
-// ---- reads ------------------------------------------------------------------
 
-/** data is { documents, not_found, skipped_ids }. Disabled until ids is non-empty. */
 export const useRetrieveDocuments = (db: string, ids: string[]) =>
   useQuery({
     queryKey: keys.retrieve(db, ids),

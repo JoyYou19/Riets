@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useDeleteDocuments, useRetrieveDocuments } from "../../hooks/useDocuments";
-import { getDocId, parseIds, type JsonObject } from "../../utils/json";
+import { parseIds, type JsonObject } from "../../utils/json";
 import Button from "../ui/Button";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import ErrorMessage from "../ui/ErrorMessage";
@@ -13,7 +13,6 @@ interface Props {
   onEdit: (doc: JsonObject) => void;
 }
 
-/** Fetch documents by id, then edit or delete them. */
 export default function RetrievePanel({ db, onEdit }: Props) {
   const [input, setInput] = useState("");
   const [ids, setIds] = useState<string[]>([]); // what was last submitted → drives the query
@@ -23,7 +22,7 @@ export default function RetrievePanel({ db, onEdit }: Props) {
   const del = useDeleteDocuments(db);
 
   const documents = retrieve.data?.documents ?? [];
-  const foundIds = documents.map(getDocId).filter((id): id is string => id !== undefined);
+  const foundIds = documents.map(doc=>doc.id).filter((id): id is string => id !== undefined);
 
   return (
     <Panel
@@ -66,12 +65,12 @@ export default function RetrievePanel({ db, onEdit }: Props) {
         ) : (
           <>
             {documents.map((doc, i) => {
-              const id = getDocId(doc);
+              const id =doc.id;
               return (
                 <DocumentCard
                   key={id ?? i}
                   doc={doc}
-                  onEdit={() => onEdit(doc)}
+                  onEdit={() => onEdit(doc.data)}
                   onDelete={id ? () => setToDelete([id]) : undefined}
                 />
               );

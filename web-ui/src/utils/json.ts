@@ -54,15 +54,3 @@ export const parseIds = (text: string) => [
       .filter(Boolean),
   ),
 ];
-
-// NOTE: change to the field your documents use as their id.
-// kad policy bus tad dabut no vina id field
-const ID_FIELDS = ["id", "_id"];
-
-export function getDocId(doc: JsonObject): string | undefined {
-  for (const field of ID_FIELDS) {
-    const v = doc[field];
-    if (typeof v === "string" || typeof v === "number") return String(v);
-  }
-  return undefined;
-}
