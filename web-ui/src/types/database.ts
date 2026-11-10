@@ -70,13 +70,7 @@ export interface FieldPolicy {
     $list?: boolean;
     $weight?: { min: number; max: number };
     $exact?: boolean;
-    $repeated?: boolean;
-    $subfields?: Record<string, FieldPolicy>;
-    $full_path: string;
     $analyzer?: string;
-    $row_keyed?: boolean;
-    $depth?: number;
-    $stemming?: string;
     $vector?: boolean;
 }
 export type Policy = Record<string, FieldPolicy>;

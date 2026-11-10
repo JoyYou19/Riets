@@ -372,13 +372,3 @@ function formatDuration(totalSecs: number) {
   if (s > 0 || parts.length === 0) parts.push(`${s}s`);
   return parts.join(" ");
 }
-
-function formatBytes(n: number) {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${Number.isInteger(n) ? n : n.toFixed(1)} ${units[i]}`;
-}
