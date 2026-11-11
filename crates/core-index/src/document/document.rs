@@ -22,15 +22,17 @@ pub struct ArrayRow {
     pub parent: Option<ArrayRowId>,
     pub parts: Vec<DocumentPart>,
     pub numeric_points: Vec<NumericPoint>,
+    pub element_index: u32,
     pub bool_points: Vec<BoolPoint>,
 }
 
 impl ArrayRow {
-    pub fn new(array_row_id: ArrayRowId, parent: Option<ArrayRowId>) -> Self {
+    pub fn new(array_row_id: ArrayRowId, parent: Option<ArrayRowId>, element_index: u32) -> Self {
         Self {
             array_row_id,
             parent,
             parts: Vec::new(),
+            element_index,
             numeric_points: Vec::new(),
             bool_points: Vec::new(),
         }
@@ -76,6 +78,7 @@ pub struct DocumentPart {
     /// The values are names (a text field's exact copy): each one is also filed whole, see
     /// `Analyzer::name_terms`.
     pub names: bool,
+    pub analyzer: Option<String>,
     pub gap: u32,              // gap of joined arr elements
     pub segments: Vec<String>, // element texts for flattened repeated fields
 }
@@ -92,11 +95,17 @@ impl DocumentPart {
             xpath,
             text: String::new(),
             weight,
+            analyzer: None,
             exact,
             names: false,
             segments,
             gap,
         }
+    }
+
+    pub fn with_analyzer(mut self, analyzer: Option<String>) -> Self {
+        self.analyzer = analyzer;
+        self
     }
 
     /// Marks the values as names (see `names`).

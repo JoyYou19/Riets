@@ -48,7 +48,7 @@ fn index_arrays(
     arrays: &[ArrayField],
     // doc_id: DocId,
     parent_row: Option<ArrayRowId>,
-    parts: &mut Vec<DocumentPart>, 
+    parts: &mut Vec<DocumentPart>,
     rows: &mut Vec<ArrayRow>,
     bool_points: &mut Vec<BoolPoint>,
     policy: &IndexPolicy,
@@ -71,9 +71,9 @@ fn index_arrays(
         }
 
         // struct (or repeated numeric/bool) -> row-keyed, unchanged
-        for element in &array_field.elements {
+        for (element_index, element) in array_field.elements.iter().enumerate() {
             let row_id = allocator.alloc();
-            let mut row = ArrayRow::new(row_id, parent_row);
+            let mut row = ArrayRow::new(row_id, parent_row, element_index as u32);
             index_leaves(
                 &element.leaves,
                 &mut row.parts,
@@ -148,6 +148,7 @@ fn index_leaves(
                     weight: field.weight,
                     exact: false,
                     names: false,
+                    analyzer: field.analyzer.clone(),
                     gap: 0,
                     segments: Vec::new(),
                 });
@@ -156,6 +157,7 @@ fn index_leaves(
                         xpath: exact_xpath,
                         text: raw.clone(),
                         weight: field.weight,
+                        analyzer: field.analyzer.clone(),
                         exact: true,
                         names: true,
                         gap: 0,
@@ -169,6 +171,7 @@ fn index_leaves(
                     parts.push(DocumentPart {
                         xpath: field.xpath(policy),
                         text: raw.clone(),
+                        analyzer: field.analyzer.clone(),
                         weight: field.weight,
                         exact: false,
                         names: false,
@@ -180,6 +183,7 @@ fn index_leaves(
                         parts.push(DocumentPart {
                             xpath: exact_xpath,
                             text: raw.clone(),
+                            analyzer: field.analyzer.clone(),
                             weight: field.weight,
                             exact: true,
                             names: false,
@@ -198,7 +202,8 @@ fn index_leaves(
                     if field.searchable() {
                         parts.push(DocumentPart {
                             xpath: field.xpath(policy),
-                            text: raw.to_string(),
+                            text: raw.clone(),
+                            analyzer: field.analyzer.clone(),
                             weight: field.weight,
                             exact: true,
                             names: false,
@@ -217,7 +222,8 @@ fn index_leaves(
                     if field.searchable() {
                         parts.push(DocumentPart {
                             xpath: field.xpath(policy),
-                            text: raw.to_string(),
+                            text: raw.clone(),
+                            analyzer: field.analyzer.clone(),
                             weight: field.weight,
                             exact: true,
                             names: false,

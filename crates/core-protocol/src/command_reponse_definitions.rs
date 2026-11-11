@@ -62,12 +62,11 @@ fn format_unknown_field(err_str: &str) -> Option<String> {
         if let Some(best_match) = expected_fields
             .iter()
             .min_by_key(|field| levenshtein(bad_field, field))
+            && levenshtein(bad_field, best_match) <= 3
         {
-            if levenshtein(bad_field, best_match) <= 3 {
-                return Some(format!(
-                    "Unknown field '{bad_field}'. Did you mean '{best_match}'?"
-                ));
-            }
+            return Some(format!(
+                "Unknown field '{bad_field}'. Did you mean '{best_match}'?"
+            ));
         }
     }
 
@@ -102,9 +101,10 @@ pub trait ResponseData {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct SearchCommand {
+    #[serde(default = "blank_query")]
     pub query: OwnedValue,
     pub filters: Option<IndexMap<String, OwnedValue>>,
     pub search_fields: Option<Vec<String>>,
@@ -122,6 +122,10 @@ pub struct SearchCommand {
     /// false: never.
     #[serde(default)]
     pub semantic: Option<bool>,
+}
+
+fn blank_query() -> OwnedValue {
+    OwnedValue::String(String::new())
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -281,19 +285,12 @@ pub struct SortSpec {
     pub modifier: SortModifier,
 }
 
+#[derive(Default)]
 pub struct TotalHits {
     pub value: u64,
     pub more: bool,
 }
 
-impl Default for TotalHits {
-    fn default() -> Self {
-        TotalHits {
-            value: 0,
-            more: false,
-        }
-    }
-}
 /// How a search used a spelling correction of its query.
 #[derive(Debug, Clone)]
 pub enum QueryCorrection {
@@ -306,7 +303,7 @@ pub struct SearchResponse {
     docs: Vec<(String, f32, DocumentOut, Vec<String>)>,
     strip_id: Option<String>,
     total_hits: TotalHits,
-    corrected_query:Option<QueryCorrection>
+    corrected_query: Option<QueryCorrection>,
 }
 
 impl SearchResponse {
@@ -314,13 +311,13 @@ impl SearchResponse {
         docs: Vec<(String, f32, DocumentOut, Vec<String>)>,
         strip_id: Option<String>,
         total_hits: TotalHits,
-        corrected_query:Option<QueryCorrection>
+        corrected_query: Option<QueryCorrection>,
     ) -> Self {
         Self {
             docs,
             strip_id,
             total_hits,
-            corrected_query
+            corrected_query,
         }
     }
 }
@@ -331,7 +328,7 @@ impl ResponseData for SearchResponse {
             .docs
             .iter()
             .map(|(id, score, doc, highlights)| {
-                let data = doc.to_value(self.strip_id.as_deref())?;
+                let data = doc.value()?;
                 Ok(json!({ "id": id, "score": score, "data": data, "highlights": highlights }))
             })
             .collect::<Result<_, CorelamoError>>()?;
@@ -489,7 +486,7 @@ impl ResponseData for LookupResponse {
             .docs
             .iter()
             .map(|(id, doc)| {
-                let data = doc.to_value(self.strip_id.as_deref())?;
+                let data = doc.value()?;
                 Ok(json!({ "id": id, "data": data }))
             })
             .collect::<Result<_, CorelamoError>>()?;

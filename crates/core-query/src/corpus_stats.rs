@@ -77,8 +77,23 @@ impl CorpusStats {
             .or_default()
             .insert(key, doc_freq);
     }
+    pub(crate) fn insert_fuzzy(
+        &mut self,
+        xpath: XPathId,
+        key: FuzzyKey,
+        candidates: Vec<FuzzyExpansion>,
+    ) {
+        let words = self.fuzzy.entry(xpath).or_default().entry(key).or_default();
+        for candidate in candidates {
+            words.insert(candidate.term.clone(), candidate);
+        }
+    }
 
-  
+    pub(crate) fn has_fuzzy(&self, xpath: XPathId, key: &FuzzyKey) -> bool {
+        self.fuzzy
+            .get(&xpath)
+            .is_some_and(|keys| keys.contains_key(key))
+    }
 
     /// Adds another shard's statistics to these.
     pub fn merge(&mut self, other: &CorpusStats) {
