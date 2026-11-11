@@ -9,7 +9,6 @@ export default function PolicyPage(){
     const policyQuery = useDatabasePolicy(name);
     return(
         <div>
-            <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Database policy</h2>
                 {policyQuery.isLoading ? (
                     <Loading />
                 ) : policyQuery.loadError ? (

@@ -63,19 +63,53 @@ export type AllFieldsResponse= ApiResponse<{
 export interface DatabaseSummary { name: string; running: boolean; }
 export type ListDatabasesResponse = ApiResponse<{ databases: DatabaseSummary[] }>;
 
-export type FieldType = "none" | "text" | "integer" | "float" | "date" | "id" | "id_auto" | "struct" | "bool";
-export interface FieldPolicy {
-    $type: FieldType;
-    $searchable?: boolean;
-    $list?: boolean;
-    $weight?: { min: number; max: number };
-    $exact?: boolean;
-    $analyzer?: string;
-    $vector?: boolean;
-}
-export type Policy = Record<string, FieldPolicy>;
-export type GetPolicyResponse = ApiResponse<Policy>;
+export const TOKENIZERS = ["word_delimiter","keyword","whitespace","standard","url","code","filepath"] as const;
+export type Tokenizer = (typeof TOKENIZERS)[number];
 
+export const STEM_LANGS = ["arabic", "danish", "dutch", "english", "finnish", "french", "german", "greek", "hungarian", "italian", "norwegian", "portuguese", "romanian", "russian", "spanish", "swedish", "tamil", "turkish"] as const;
+export type StemLang = (typeof STEM_LANGS)[number];
+
+export type CharFilter =
+  | { html_strip: Record<string, never> }
+  | { markdown_strip: Record<string, never> }
+  | {
+      pattern_replace: {
+        pattern: string;
+        replacement: string;
+      };
+    };
+
+export type Analyzers =Record<string, Analyzer>;
+export interface Analyzer{
+    tokenizer?: Tokenizer,
+    stemming?: StemLang,
+    lowercase?: boolean,
+    ascii_folding?: boolean,
+    stopwords?: StemLang|string[],
+    min_length?: number,
+    max_length?: number,
+    preserve_original?: boolean,
+    literal_symbols?: string[],
+    char_filters?: CharFilter[]
+}
+
+export const FIELD_TYPES = [
+  "none", "text", "integer", "float", "date",
+  "id", "id_auto", "struct", "bool",
+] as const;
+export type FieldType = (typeof FIELD_TYPES)[number];
+
+export interface FieldPolicy {
+    $type: FieldType,
+    $searchable?: boolean,
+    $list?: boolean,
+    $weight?: { min: number, max: number };
+    $exact?: boolean,
+    $analyzer?: string,
+    $vector?: boolean,
+}
+
+export type DocumentPolicy = Record<string, FieldPolicy>;
 export type SyncMode = "SyncEach"|"Manual";
 export type Time = { secs: number, nanos: number };
 export interface DatabaseConfig {
@@ -116,4 +150,9 @@ export interface DatabaseConfig {
             any: number,
         }
     }
+}
+
+export interface Policy{
+    analyzers:Analyzers,
+    document:DocumentPolicy
 }

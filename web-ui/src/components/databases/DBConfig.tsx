@@ -288,7 +288,7 @@ function SelectField<T extends string>({
         id={id}
         value={value}
         onChange={(e) => {
-          const picked = options.find((o) => o === e.target.value); // typed lookup instead of a cast
+          const picked = options.find((o) => o === e.target.value);
           if (picked) onChange(picked);
         }}
         className={`${inputClass} w-40`}
