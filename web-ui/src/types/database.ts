@@ -82,10 +82,10 @@ export type CharFilter =
 export type Analyzers =Record<string, Analyzer>;
 export interface Analyzer{
     tokenizer?: Tokenizer,
-    stemming?: StemLang,
+    stemming?: StemLang|null,
     lowercase?: boolean,
     ascii_folding?: boolean,
-    stopwords?: StemLang|string[],
+    stopwords?: StemLang|string[]|null,
     min_length?: number,
     max_length?: number,
     preserve_original?: boolean,

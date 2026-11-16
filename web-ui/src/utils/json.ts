@@ -54,3 +54,9 @@ export const parseIds = (text: string) => [
       .filter(Boolean),
   ),
 ];
+
+export function spaceStringArray(array: string[]){
+  let result="";
+  array.map((s)=>result+=s+" ");
+  return result
+}

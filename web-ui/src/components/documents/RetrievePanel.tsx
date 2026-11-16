@@ -15,7 +15,7 @@ interface Props {
 
 export default function RetrievePanel({ db, onEdit }: Props) {
   const [input, setInput] = useState("");
-  const [ids, setIds] = useState<string[]>([]); // what was last submitted → drives the query
+  const [ids, setIds] = useState<string[]>([]); 
   const [toDelete, setToDelete] = useState<string[] | null>(null);
 
   const retrieve = useRetrieveDocuments(db, ids);
@@ -97,8 +97,6 @@ export default function RetrievePanel({ db, onEdit }: Props) {
             del.reset();
             setToDelete(null);
           }}
-          // On success the hook invalidates this database's queries, so the list above
-          // refetches by itself and the deleted ids move to "Not found".
           onConfirm={() => del.mutate( toDelete, { onSuccess: () => setToDelete(null) })}
         />
       )}
