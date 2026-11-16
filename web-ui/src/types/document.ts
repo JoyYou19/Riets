@@ -1,9 +1,19 @@
 //todo did-you-mean
 import type { ApiResponse } from "./api"
 
+export interface Results{
+    index: number,
+    id: string,
+    code: string,
+    status: number,
+    message: string
+}
+
 export type InsertResponse=ApiResponse<{
     inserted: number,
     database: string,
+    failed?:number,
+    results?:Results[]
 }>;
 
 export type DeleteResponse=ApiResponse<{

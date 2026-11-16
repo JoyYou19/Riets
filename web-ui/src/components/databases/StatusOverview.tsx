@@ -21,12 +21,13 @@ export default function StatusOverview({ status }: { status: Status }) {
       </div>
 
       <div className="grid gap-3 md:grid-cols-4">
-        <MetricGroup title="Search" requests={m.search_requests} errors={m.search_errors} avgMs={m.average_search_ms} />
+        <MetricGroup title="Search" avgMs={m.average_search_ms} p50Ms={m.search_p50_ms} p95Ms={m.search_p95_ms} p99Ms={m.search_p99_ms}/>
         <MetricGroup
           title="Indexing"
           requests={m.indexing_requests}
           errors={m.indexing_errors}
           avgMs={m.average_indexing_ms}
+          p50Ms={m.indexing_p50_ms} p95Ms={m.indexing_p95_ms} p99Ms={m.indexing_p99_ms}
         />
         <MetricGroup title="Reindex" requests={m.reindex_requests} errors={m.reindex_errors} />
         <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
@@ -74,28 +75,53 @@ function MetricGroup({
   requests,
   errors,
   avgMs,
+  p50Ms,
+  p95Ms,
+  p99Ms
 }: {
   title: string;
-  requests: number;
-  errors: number;
+  requests?: number | null | undefined;
+  errors?: number | null | undefined;
   avgMs?: number | null;
+  p50Ms?: number | null;
+  p95Ms?: number | null;
+  p99Ms?: number | null;
+
 }) {
-  const errorRate = requests > 0 ? (errors / requests) * 100 : 0;
+  const errorRate =
+    requests != null && requests > 0 && errors != null ? (errors / requests) * 100 : null;
   return (
     <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
       <p className="text-sm font-semibold text-gray-900">{title}</p>
       <dl className="mt-2 space-y-1 text-sm">
-        <Row label="Requests" value={formatNumber(requests)} />
-        <Row
-          label="Errors"
-          value={
-            <span className={errors > 0 ? "text-red-600" : undefined}>
-              {formatNumber(errors)}
-              {errors > 0 && ` (${errorRate < 0.1 ? "<0.1" : errorRate.toFixed(1)}%)`}
-            </span>
-          }
-        />
+        { title != "Search" && (
+            <>
+              <Row label="Requests" value={formatNumber(requests)} />
+              <Row
+                label="Errors"
+                value={
+                  <span className={errors&&errors > 0 ? "text-red-600" : undefined}>
+                    {formatNumber(errors)}
+                    {errors != null &&
+                      errors > 0 &&
+                      errorRate != null &&
+                      ` (${errorRate < 0.1 ? "<0.1" : errorRate.toFixed(1)}%)`}
+                  </span>
+                }
+              />
+            </>
+          )
+        }
         <Row label="Avg time" value={formatMs(avgMs)} />
+        { title != "Reindex" && (
+            <>
+              <Row label="p50ms" value={formatMs(p50Ms)} />
+              <Row label="p95ms" value={formatMs(p95Ms)} />
+              <Row label="p99ms" value={formatMs(p99Ms)} />
+            </>
+          )
+        }
+
       </dl>
     </div>
   );

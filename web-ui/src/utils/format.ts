@@ -1,4 +1,5 @@
-export const formatNumber = (n: number) => n.toLocaleString();
+export const formatNumber = (n: number | null | undefined) =>
+  n == null || !Number.isFinite(n) ? "-" : n.toLocaleString();
 
 export const formatMs = (ms: number | null | undefined) => {
   if (ms == null || !Number.isFinite(ms)) return "-";
