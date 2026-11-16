@@ -1,18 +1,17 @@
 use std::collections::BTreeMap;
 
-use ahash::HashSet;
 use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
     array_rows::ArrayRowIndex,
     document::document::BoolField,
-    numeric_values::{NumericBound, NumericFields, NumericValue},
-    posting::{Posting, PostingList},
-    search::{SearchIndex, SearchNumeric, SearchStats},
-    segment::{build_field_stats, compute_doc_id_range},
-    types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId},
-    wildcard::{WildcardPattern, capped_union},
+    numeric_values::{ NumericBound, NumericFields, NumericValue },
+    posting::{ PostingCursor, PostingList, cursor::TermCursor },
+    search::{ SearchIndex, SearchNumeric, SearchStats, TermCursorInfo },
+    segment::{ build_field_stats, compute_doc_id_range },
+    types::{ ArrayRowId, DocId, FieldStats, TermKey, XPathId },
+    wildcard::{ WildcardPattern, capped_union },
 };
 
 // In-memory (keep in mind) segment that is supposed to be a frozen MemTable
@@ -35,8 +34,7 @@ impl SearchIndex for ImmutableSegment {
     }
     #[timed(search)]
     fn doc_freq(&self, term: &str, xpath: XPathId) -> u32 {
-        self.lookup(term, xpath)
-            .map_or(0, |list| list.len() as u32)
+        self.lookup(term, xpath).map_or(0, |list| list.len() as u32)
     }
     fn terms(&self, xpath: XPathId) -> Vec<String> {
         self.terms
@@ -45,14 +43,26 @@ impl SearchIndex for ImmutableSegment {
             .map(|(k, _)| k.term.clone())
             .collect()
     }
+    fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
+        let mut out = Vec::new();
+        for (key, postings) in self.terms.range(TermKey::new(prefix, xpath)..) {
+            if key.xpath != xpath || !key.term.starts_with(prefix) {
+                break;
+            }
+            if !postings.is_empty() {
+                out.push((key.term.clone(), postings.len() as u32));
+            }
+        }
+        out
+    }
 
     fn element_index_of_row(&self, row: ArrayRowId) -> Option<u32> {
         self.array_row_index.element_index_of(row)
     }
 
-    fn resolve_array_rows(&self, rows: &HashSet<ArrayRowId>) -> HashSet<DocId> {
+    fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap {
         rows.iter()
-            .filter_map(|&r| self.array_row_index.doc_of(r))
+            .filter_map(|raw| self.array_row_index.doc_of(ArrayRowId::from_raw(raw)))
             .collect()
     }
 
@@ -95,6 +105,18 @@ impl SearchIndex for ImmutableSegment {
     fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
         ImmutableSegment::lookup_wildcard(self, pattern, xpath)
     }
+    fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
+        // the inherent lookup borrows the list; the trait one would clone it
+        let list = ImmutableSegment::lookup(self, term, xpath)?;
+        if list.is_empty() {
+            return None;
+        }
+        Some(TermCursorInfo {
+            cursor: TermCursor::Slice(PostingCursor::new(list)),
+            doc_freq: u32::try_from(list.len()).unwrap_or(u32::MAX),
+            max_weight: list.max_weight(),
+        })
+    }
 }
 
 impl SearchNumeric for ImmutableSegment {
@@ -102,14 +124,9 @@ impl SearchNumeric for ImmutableSegment {
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
-        hi: Option<NumericBound>,
-    ) -> PostingList {
-        let docs = self.numeric_fields.range(xpath, lo, hi);
-        PostingList::from_items(
-            docs.into_iter()
-                .map(|doc_id| Posting::with_weight(doc_id, Vec::new(), 0))
-                .collect(),
-        )
+        hi: Option<NumericBound>
+    ) -> RoaringTreemap {
+        self.numeric_fields.range(xpath, lo, hi)
     }
 
     fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue> {
@@ -127,15 +144,11 @@ impl SearchStats for ImmutableSegment {
     }
 
     fn doc_count(&self, xpath: XPathId) -> u64 {
-        self.field_stats
-            .get(&xpath)
-            .map_or(0, |s| s.doc_count)
+        self.field_stats.get(&xpath).map_or(0, |s| s.doc_count)
     }
 
     fn total_doc_len(&self, xpath: XPathId) -> u64 {
-        self.field_stats
-            .get(&xpath)
-            .map_or(0, |s| s.total_doc_len)
+        self.field_stats.get(&xpath).map_or(0, |s| s.total_doc_len)
     }
 
     fn doc_range(&self) -> Option<(DocId, DocId)> {
@@ -150,7 +163,7 @@ impl ImmutableSegment {
         field_stats: BTreeMap<XPathId, FieldStats>,
         numeric_fields: NumericFields,
         bool_fields: BTreeMap<XPathId, BoolField>,
-        array_row_index: ArrayRowIndex,
+        array_row_index: ArrayRowIndex
     ) -> Self {
         debug_assert_eq!(
             field_stats,

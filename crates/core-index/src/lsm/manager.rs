@@ -6,27 +6,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ahash::HashSet;
 use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    disk::{reader::DiskSegment, writer::write_segment},
-    fuzzy::{FuzzyExpansion, FuzzyOptions},
-    lsm::{
+    disk::{ reader::DiskSegment, writer::write_segment }, fuzzy::{ FuzzyExpansion, FuzzyOptions }, lsm::{
         IndexSnapshot,
         compaction::{CompactionConfig, CompactionJob, CompletedCompaction},
         manifest,
-    },
-    mem::MemIndex,
-    numeric_values::{NumericBound, NumericValue},
-    posting::{DeleteSet, PostingList},
-    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats},
-    segment::{ImmutableSegment, SegmentHandle},
-    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId},
-    vector::{HnswGraph, hnsw_file_path},
-    vector::{SegmentVectors, VectorFile, find_vector_files, vector_file_path},
-    wildcard::WildcardPattern,
+    }, mem::MemIndex, numeric_values::{ NumericBound, NumericValue }, posting::{ DeleteSet, PostingList, cursor::{TermCursor, UnionCursor} }, search::{ SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo }, segment::{ ImmutableSegment, SegmentHandle }, types::{ ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId }, vector::{ HnswGraph, SegmentVectors, VectorFile, find_vector_files, hnsw_file_path, vector_file_path }, wildcard::WildcardPattern,
 };
 
 pub struct LsmIndex {
@@ -37,17 +25,17 @@ pub struct LsmIndex {
     flush_threshold: usize,
     //flush queue
     flush_queue: FlushQueue,
-    deleted: DeleteSet,
+    deleted: Arc<DeleteSet>,
     delete_generation: u64,
     root: Option<PathBuf>,
     next_segment_id: u64,
     next_doc_id: DocId,
     next_compaction_job_id: u64,
-    max_array_row: ArrayRowId, 
+    max_array_row: ArrayRowId,
     last_ingest: Option<Instant>,
     vectors: Arc<Vec<SegmentVectors>>,
-    lost_segments:Vec<PathBuf>,
-    removed_leftovers:Vec<PathBuf>
+    lost_segments: Vec<PathBuf>,
+    removed_leftovers: Vec<PathBuf>,
 }
 
 pub struct FlushJob {
@@ -70,8 +58,8 @@ impl FlushJob {
         DiskSegment::open(&self.path).map_err(with_path)
     }
 }
-
-
+/// Below this a generation is cheap to copy, so it is merged even while a snapshot reads it.
+const SMALL_GENERATION_BYTES: usize = 1 << 20;
 struct PendingFlush {
     seq: u64,
     path: PathBuf,
@@ -125,12 +113,10 @@ impl FlushQueue {
         }
     }
 
-  
     fn flushed_through(&self) -> u64 {
         self.next_seq - (self.pending.len() as u64)
     }
 
-  
     fn writes_in_flight(&self) -> bool {
         self.pending.len() > self.made_not_flushed.len()
     }
@@ -149,10 +135,11 @@ impl FlushQueue {
     }
 }
 
-#[timed(flushing)]
-fn unwrap_mem(generation: Arc<MemIndex>) -> MemIndex {
-    Arc::try_unwrap(generation).unwrap_or_else(|shared| (*shared).clone())
-}
+// #[timed(flushing)]
+// fn unwrap_mem(generation: Arc<MemIndex>) -> MemIndex {
+//     Arc::try_unwrap(generation).unwrap_or_else(|shared| (*shared).clone())
+// }
+
 pub trait FlushCheckpoint: Send + Sync {
     fn checkpoint(&self) -> io::Result<()>;
 }
@@ -165,13 +152,16 @@ impl SearchIndex for LsmIndex {
     fn terms(&self, xpath: XPathId) -> Vec<String> {
         self.snapshot().terms(xpath)
     }
+    fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
+        self.snapshot().prefix_terms(prefix, xpath)
+    }
 
     #[timed(search)]
     fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
         self.snapshot().lookup_prefix(prefix, xpath)
     }
 
-    fn resolve_array_rows(&self, rows: &HashSet<ArrayRowId>) -> HashSet<DocId> {
+    fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap {
         self.snapshot().resolve_array_rows(rows)
     }
 
@@ -218,6 +208,39 @@ impl SearchIndex for LsmIndex {
     ) -> Vec<FuzzyExpansion> {
         self.snapshot().fuzzy_expansions(term, xpath, opts)
     }
+        #[timed(search)]
+    fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
+        let pending = self.flush_queue.pending.iter().flat_map(|flush| flush.generations.iter());
+
+        // the same sources as `build_snapshot`, borrowed from `self` instead of cloned
+        let memory = std::iter::once(&self.mem)
+            .chain(self.generations.iter().map(|generation| &**generation))
+            .chain(pending.map(|generation| &**generation));
+
+        let mut children = Vec::new();
+        let mut doc_freq = 0u32;
+        let mut max_weight = 0u16;
+
+        let infos = memory
+            .filter_map(|mem| mem.term_cursor(term, xpath))
+            .chain(self.query_segments.iter().filter_map(|segment| segment.term_cursor(term, xpath)));
+
+        for info in infos {
+            doc_freq = doc_freq.saturating_add(info.doc_freq);
+            max_weight = max_weight.max(info.max_weight);
+            children.push(info.cursor);
+        }
+
+        let cursor = if children.is_empty() {
+            return None;
+        } else if children.len() == 1 && self.deleted.is_empty() {
+            children.pop()?
+        } else {
+            TermCursor::Union(Box::new(UnionCursor::new(children, &self.deleted)))
+        };
+
+        Some(TermCursorInfo { cursor, doc_freq, max_weight })
+    }
 }
 
 impl SearchNumeric for LsmIndex {
@@ -226,8 +249,8 @@ impl SearchNumeric for LsmIndex {
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
-        hi: Option<NumericBound>,
-    ) -> PostingList {
+        hi: Option<NumericBound>
+    ) -> RoaringTreemap {
         self.snapshot().numeric_range(xpath, lo, hi)
     }
 
@@ -269,7 +292,7 @@ impl LsmIndex {
             query_segments: Arc::new(Vec::new()),
             flush_threshold,
             flush_queue: FlushQueue::default(),
-            deleted: DeleteSet::new(),
+            deleted: Arc::new(DeleteSet::new()),
             delete_generation: 0,
             root: None,
             next_doc_id: 0,
@@ -278,8 +301,8 @@ impl LsmIndex {
             max_array_row: ArrayRowId::from_raw(0),
             last_ingest: None,
             vectors: Arc::new(Vec::new()),
-            lost_segments:Vec::new(),
-            removed_leftovers:Vec::new()
+            lost_segments: Vec::new(),
+            removed_leftovers: Vec::new(),
         }
     }
 
@@ -300,7 +323,7 @@ impl LsmIndex {
         // let mut deleted_generation=
         let mut vectors: Vec<SegmentVectors> = Vec::new();
         for path in segment_paths {
-           let disk = match DiskSegment::open(&path) {
+            let disk = match DiskSegment::open(&path) {
                 Ok(disk) => disk,
                 // derived data: start without it, a reindex rebuilds it from the store
                 Err(e)
@@ -320,7 +343,9 @@ impl LsmIndex {
                     lost_segments.push(path);
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    return Err(e);
+                }
             };
             if let Some((_, max)) = disk.doc_range() {
                 next_doc_id = next_doc_id.max(max + 1);
@@ -367,14 +392,14 @@ impl LsmIndex {
             query_segments.push(disk);
         }
 
-       Ok(Self {
+        Ok(Self {
             mem: MemIndex::new(),
             generations: Vec::new(),
             segment_handles,
             query_segments: Arc::new(query_segments),
             flush_threshold,
             flush_queue: FlushQueue::default(),
-            deleted,
+            deleted: Arc::new(deleted),
             delete_generation: 0, //incorrect
             root: Some(root),
             next_segment_id,
@@ -399,7 +424,7 @@ impl LsmIndex {
         let deleted = self
             .deleted
             .iter()
-            .filter(|&doc_id| doc_id & ARRAY_ROW_FLAG == 0)
+            .filter(|&doc_id| (doc_id & ARRAY_ROW_FLAG) == 0)
             .max()
             .unwrap_or(0);
         in_segments.max(deleted)
@@ -415,15 +440,16 @@ impl LsmIndex {
             if newest.estimated_size_bytes() > sealed.estimated_size_bytes() {
                 break;
             }
-            // a snapshot still reads this generation: merging would copy all of it, so leave
-            // it and stack the new one on top (the flush merges them once)
-            if Arc::strong_count(newest) > 1 {
+
+            if Arc::strong_count(newest) > 1
+                && newest.estimated_size_bytes() > SMALL_GENERATION_BYTES
+            {
                 break;
             }
             let Some(newest) = self.generations.pop() else {
                 break;
             };
-            let mut merged = unwrap_mem(newest);
+            let mut merged = Arc::try_unwrap(newest).unwrap_or_else(|shared| (*shared).clone());
             merged.merge_from(sealed);
             sealed = merged;
         }
@@ -469,8 +495,9 @@ impl LsmIndex {
             );
         }
         segments.extend(self.query_segments.iter().cloned());
-        IndexSnapshot::new(mem, Arc::new(segments), self.deleted.clone())
-            .with_vectors(Arc::clone(&self.vectors))
+        IndexSnapshot::new(mem, Arc::new(segments), Arc::clone(&self.deleted)).with_vectors(
+            Arc::clone(&self.vectors)
+        )
     }
 
     pub fn merge_into_memtable(&mut self, other: MemIndex) {
@@ -617,7 +644,7 @@ impl LsmIndex {
     pub fn flush_health(&self) -> io::Result<()> {
         self.flush_queue.health()
     }
- 
+
     #[timed(indexing_documents)]
     pub fn add_immutable_segment(&mut self, segments: Vec<ImmutableSegment>) -> io::Result<()> {
         self.last_ingest = Some(Instant::now());
@@ -646,7 +673,7 @@ impl LsmIndex {
     pub fn segment_count(&self) -> usize {
         self.segment_handles.len()
     }
-     pub fn lost_segments(&self) -> &[PathBuf] {
+    pub fn lost_segments(&self) -> &[PathBuf] {
         &self.lost_segments
     }
 
@@ -729,14 +756,16 @@ impl LsmIndex {
         let job_id = self.next_compaction_job_id;
         self.next_compaction_job_id += 1;
 
-        Ok(Some(CompactionJob {
-            job_id,
-            selected,
-            deleted: self.deleted.clone(),
-            delete_generation: self.delete_generation,
-            output_path,
-            vectors,
-        }))
+        Ok(
+            Some(CompactionJob {
+                job_id,
+                selected,
+                deleted: Arc::clone(&self.deleted),
+                delete_generation: self.delete_generation,
+                output_path,
+                vectors,
+            })
+        )
     }
 
     fn merge_all_due(sizes: &[Option<u64>], ratio: u64) -> bool {
@@ -810,8 +839,7 @@ impl LsmIndex {
                 end += 1;
             }
 
-            if end - start >= min_width
-                && best.is_none_or(|(_, _, best_total)| total < best_total)
+            if end - start >= min_width && best.is_none_or(|(_, _, best_total)| total < best_total)
             {
                 best = Some((start, end, total));
             }
@@ -901,7 +929,7 @@ impl LsmIndex {
         }
 
         if merged_all && completed.delete_generation == self.delete_generation {
-            self.deleted = DeleteSet::new();
+            self.deleted = Arc::new(DeleteSet::new());
             crate::lsm::deletes::clear_deletes(&root)?;
         }
 
@@ -909,17 +937,22 @@ impl LsmIndex {
     }
 
     #[timed(modifying_documents)]
-    pub fn delete_document(&mut self, doc_id: DocId) -> io::Result<()> {
-        self.last_ingest = Some(Instant::now());
-        self.deleted.delete(doc_id);
-        self.delete_generation += 1;
-
-        if let Some(root) = &self.root {
-            crate::lsm::deletes::append_delete(root, doc_id)?;
+    pub fn delete_documents(&mut self, doc_ids: &[DocId]) -> io::Result<()> {
+        if doc_ids.is_empty() {
+            return Ok(());
         }
-
+        if let Some(root) = &self.root {
+            crate::lsm::deletes::append_deletes(root, doc_ids)?;
+        }
+        self.last_ingest = Some(Instant::now());
+        let deleted = Arc::make_mut(&mut self.deleted);
+        for &doc_id in doc_ids {
+            deleted.delete(doc_id);
+        }
+        self.delete_generation += 1;
         Ok(())
     }
+
     pub fn memtable_term_count(&self) -> usize {
         self.mem.term_count()
     }

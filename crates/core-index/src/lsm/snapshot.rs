@@ -1,18 +1,24 @@
 use std::sync::Arc;
 
-use ahash::HashSet;
+use ahash::{ HashMap, HashMapExt };
 use arc_swap::ArcSwap;
 use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions},
+    fuzzy::{ FuzzyExpansion, FuzzyOptions },
     mem::MemIndex,
-    numeric_values::{NumericBound, NumericValue},
-    posting::{DeleteSet, PostingList, ops::union_many},
-    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats},
-    types::{ArrayRowId, DocId, XPathId},
-    vector::{SegmentVectors, VectorFilter, VectorHit, search_segments},
+    numeric_values::{ NumericBound, NumericValue },
+    posting::{
+        DeleteSet,
+        PostingCursor,
+        PostingList,
+        cursor::{ TermCursor, UnionCursor },
+        ops::union_many,
+    },
+    search::{ SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo },
+    types::{ ArrayRowId, DocId, XPathId },
+    vector::{ SegmentVectors, VectorFilter, VectorHit, search_segments },
     wildcard::WildcardPattern,
 };
 
@@ -24,7 +30,7 @@ use crate::{
 pub struct IndexSnapshot {
     mem: Arc<MemIndex>,
     segments: Arc<Vec<Arc<dyn SearchReader + Send + Sync>>>,
-    deleted: DeleteSet,
+    deleted: Arc<DeleteSet>,
     vectors: Arc<Vec<SegmentVectors>>,
 }
 
@@ -32,7 +38,9 @@ impl SearchIndex for IndexSnapshot {
     fn lookup(&self, term: &str, xpath: XPathId) -> PostingList {
         IndexSnapshot::lookup(self, term, xpath)
     }
-
+    fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
+        IndexSnapshot::term_cursor(self, term, xpath)
+    }
     fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
         IndexSnapshot::lookup_prefix(self, prefix, xpath)
     }
@@ -45,28 +53,34 @@ impl SearchIndex for IndexSnapshot {
         }
         out.into_iter().collect()
     }
+    fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
+        let mut freq: HashMap<String, u32> = HashMap::new();
+        for (term, df) in self.mem
+            .prefix_terms(prefix, xpath)
+            .into_iter()
+            .chain(self.segments.iter().flat_map(|s| s.prefix_terms(prefix, xpath))) {
+            *freq.entry(term).or_default() += df;
+        }
+        freq.into_iter().collect()
+    }
 
     fn element_index_of_row(&self, row: ArrayRowId) -> Option<u32> {
         if let Some(e) = self.mem.element_index_of_row(row) {
             return Some(e);
         }
-        self.segments
-            .iter()
-            .find_map(|seg| seg.element_index_of_row(row))
+        self.segments.iter().find_map(|seg| seg.element_index_of_row(row))
     }
 
     fn is_deleted(&self, doc_id: DocId) -> bool {
         self.deleted.is_deleted(doc_id)
     }
 
-    fn resolve_array_rows(&self, rows: &HashSet<ArrayRowId>) -> HashSet<DocId> {
-        let mut out: HashSet<DocId> = self.mem.resolve_array_rows(rows);
+    fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap {
+        let mut out = self.mem.resolve_array_rows(rows);
         for seg in self.segments.iter() {
-            out.extend(seg.resolve_array_rows(rows));
+            out |= seg.resolve_array_rows(rows);
         }
-
-        //filter deletes
-        out.retain(|doc| !self.deleted.contains(*doc));
+        self.deleted.remove_from(&mut out);
         out
     }
 
@@ -107,9 +121,7 @@ impl SearchIndex for IndexSnapshot {
         if let Some(value) = self.mem.bool_value(xpath, doc_id) {
             return Some(value);
         }
-        self.segments
-            .iter()
-            .find_map(|seg| seg.bool_value(xpath, doc_id))
+        self.segments.iter().find_map(|seg| seg.bool_value(xpath, doc_id))
     }
 
     fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
@@ -134,19 +146,18 @@ impl SearchIndex for IndexSnapshot {
         &self,
         term: &str,
         xpath: XPathId,
-        opts: FuzzyOptions,
+        opts: FuzzyOptions
     ) -> Vec<FuzzyExpansion> {
-        let mut out: std::collections::BTreeMap<String, FuzzyExpansion> =
-            std::collections::BTreeMap::new();
+        let mut out: std::collections::BTreeMap<
+            String,
+            FuzzyExpansion
+        > = std::collections::BTreeMap::new();
 
-        let all = self
-            .mem
+        let all = self.mem
             .fuzzy_expansions(term, xpath, opts)
             .into_iter()
             .chain(
-                self.segments
-                    .iter()
-                    .flat_map(|segment| segment.fuzzy_expansions(term, xpath, opts)),
+                self.segments.iter().flat_map(|segment| segment.fuzzy_expansions(term, xpath, opts))
             );
 
         for expansion in all {
@@ -161,6 +172,15 @@ impl SearchIndex for IndexSnapshot {
 
         out.into_values().collect()
     }
+    fn doc_ids_into(&self, term: &str, xpath: XPathId, out: &mut RoaringTreemap) {
+        let mut ids = RoaringTreemap::new();
+        self.mem.doc_ids_into(term, xpath, &mut ids);
+        for segment in self.segments.iter() {
+            segment.doc_ids_into(term, xpath, &mut ids);
+        }
+        self.deleted.remove_from(&mut ids);
+        *out |= ids;
+    }
 }
 
 impl SearchNumeric for IndexSnapshot {
@@ -168,17 +188,14 @@ impl SearchNumeric for IndexSnapshot {
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
-        hi: Option<NumericBound>,
-    ) -> PostingList {
-        let mut lists = Vec::new();
-
-        lists.push(self.mem.numeric_range(xpath, lo, hi));
-
+        hi: Option<NumericBound>
+    ) -> RoaringTreemap {
+        let mut out = self.mem.numeric_range(xpath, lo, hi);
         for segment in self.segments.iter() {
-            lists.push(segment.numeric_range(xpath, lo, hi));
+            out |= segment.numeric_range(xpath, lo, hi);
         }
-
-        self.apply_deletes(union_many(lists.iter()))
+        self.deleted.remove_from(&mut out);
+        out
     }
 
     fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue> {
@@ -220,14 +237,13 @@ impl SearchNumeric for IndexSnapshot {
 
 impl SearchStats for IndexSnapshot {
     fn doc_count(&self, xpath: XPathId) -> u64 {
-        let raw = self.mem.doc_count(xpath)
-            + self
-                .segments
+        let raw =
+            self.mem.doc_count(xpath) +
+            self.segments
                 .iter()
                 .map(|s| s.doc_count(xpath))
                 .sum::<u64>();
-        let deleted = self
-            .deleted
+        let deleted = self.deleted
             .iter()
             .filter(|&doc_id| self.doc_len(doc_id, xpath).is_some())
             .count() as u64;
@@ -239,10 +255,9 @@ impl SearchStats for IndexSnapshot {
             return Some(len);
         }
         for segment in self.segments.iter().rev() {
-            if let Some((lo, hi)) = segment.doc_range()
-                && (doc_id < lo || doc_id > hi) {
-                    continue;
-                }
+            if let Some((lo, hi)) = segment.doc_range() && (doc_id < lo || doc_id > hi) {
+                continue;
+            }
             if let Some(len) = segment.doc_len(doc_id, xpath) {
                 return Some(len);
             }
@@ -251,14 +266,13 @@ impl SearchStats for IndexSnapshot {
     }
 
     fn total_doc_len(&self, xpath: XPathId) -> u64 {
-        let raw = self.mem.total_doc_len(xpath)
-            + self
-                .segments
+        let raw =
+            self.mem.total_doc_len(xpath) +
+            self.segments
                 .iter()
                 .map(|s| s.total_doc_len(xpath))
                 .sum::<u64>();
-        let deleted: u64 = self
-            .deleted
+        let deleted: u64 = self.deleted
             .iter()
             .filter_map(|doc_id| self.doc_len(doc_id, xpath))
             .map(u64::from)
@@ -286,7 +300,7 @@ impl IndexSnapshot {
     pub fn new(
         mem: Arc<MemIndex>,
         segments: Arc<Vec<Arc<dyn SearchReader + Send + Sync>>>,
-        deleted: DeleteSet,
+        deleted: Arc<DeleteSet>
     ) -> Self {
         Self {
             mem,
@@ -302,12 +316,7 @@ impl IndexSnapshot {
     }
 
     fn apply_deletes_to_bitset(&self, mut bitset: RoaringTreemap) -> RoaringTreemap {
-        if self.deleted.is_empty() {
-            return bitset;
-        }
-        for doc_id in self.deleted.iter() {
-            bitset.remove(doc_id);
-        }
+        self.deleted.remove_from(&mut bitset);
         bitset
     }
 
@@ -315,8 +324,7 @@ impl IndexSnapshot {
     pub fn lookup(&self, term: &str, xpath: XPathId) -> PostingList {
         let mem_list = self.mem.lookup(term, xpath); // Option<&PostingList> — no clone
 
-        let mut segment_lists: Vec<PostingList> = self
-            .segments
+        let mut segment_lists: Vec<PostingList> = self.segments
             .iter()
             .map(|segment| segment.lookup(term, xpath))
             .collect();
@@ -336,27 +344,50 @@ impl IndexSnapshot {
 
     #[timed(search)]
     pub fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
-        let mut lists = Vec::new();
-
-        lists.push(self.mem.lookup_prefix(prefix, xpath));
-
-        for segment in self.segments.iter() {
-            lists.push(segment.lookup_prefix(prefix, xpath));
-        }
-
-        self.apply_deletes(union_many(lists.iter()))
+        let terms = self.pattern_terms(prefix, xpath, |_| true);
+        self.union_terms(&terms, xpath)
     }
 
     #[timed(search)]
     pub fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
-        let mut lists = Vec::new();
-
-        lists.push(self.mem.lookup_wildcard(pattern, xpath));
-
-        for segment in self.segments.iter() {
-            lists.push(segment.lookup_wildcard(pattern, xpath));
+        let terms = self.pattern_terms(pattern.prefix(), xpath, |term| pattern.matches(term));
+        self.union_terms(&terms, xpath)
+    }
+    fn pattern_terms(
+        &self,
+        prefix: &str,
+        xpath: XPathId,
+        keep: impl Fn(&str) -> bool
+    ) -> Vec<String> {
+        let mut freq: HashMap<String, u32> = HashMap::new();
+        let sources = std::iter
+            ::once(&*self.mem as &dyn SearchReader)
+            .chain(self.segments.iter().map(|s| &**s as &dyn SearchReader));
+        for source in sources {
+            for (term, df) in source.prefix_terms(prefix, xpath) {
+                if keep(&term) {
+                    *freq.entry(term).or_default() += df;
+                }
+            }
         }
+        let mut terms: Vec<(String, u32)> = freq.into_iter().collect();
+        terms.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        terms.truncate(crate::wildcard::MAX_PATTERN_TERMS);
+        terms
+            .into_iter()
+            .map(|(term, _)| term)
+            .collect()
+    }
 
+    /// Union of the postings of `terms` from memory and every segment, deletes removed.
+    fn union_terms(&self, terms: &[String], xpath: XPathId) -> PostingList {
+        let mut lists = Vec::with_capacity(terms.len() * (self.segments.len() + 1));
+        for term in terms {
+            lists.push(self.mem.lookup_or_empty(term, xpath));
+            for segment in self.segments.iter() {
+                lists.push(segment.lookup(term, xpath));
+            }
+        }
         self.apply_deletes(union_many(lists.iter()))
     }
 
@@ -388,10 +419,38 @@ impl IndexSnapshot {
         xpath: XPathId,
         query: &[f32],
         k: usize,
-        allowed: Option<&HashSet<DocId>>,
+        allowed: Option<&RoaringTreemap>
     ) -> std::io::Result<Vec<VectorHit>> {
         let filter = VectorFilter::new(&self.deleted, allowed);
         search_segments(&self.vectors, xpath, query, k, &filter)
+    }
+    #[timed(search)]
+    fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
+        let mut children = Vec::with_capacity(1 + self.segments.len());
+        let mut doc_freq = 0u32;
+        let mut max_weight = 0u16;
+
+        if let Some(list) = self.mem.lookup(term, xpath).filter(|list| !list.is_empty()) {
+            doc_freq = doc_freq.saturating_add(u32::try_from(list.len()).unwrap_or(u32::MAX));
+            max_weight = max_weight.max(list.max_weight());
+            children.push(TermCursor::Slice(PostingCursor::new(list)));
+        }
+        for segment in self.segments.iter() {
+            if let Some(info) = segment.term_cursor(term, xpath) {
+                doc_freq = doc_freq.saturating_add(info.doc_freq);
+                max_weight = max_weight.max(info.max_weight);
+                children.push(info.cursor);
+            }
+        }
+        let cursor = if children.is_empty() {
+            return None;
+        } else if children.len() == 1 && self.deleted.is_empty() {
+            children.pop()?
+        } else {
+            TermCursor::Union(Box::new(UnionCursor::new(children, &self.deleted)))
+        };
+
+        Some(TermCursorInfo { cursor, doc_freq, max_weight })
     }
 }
 

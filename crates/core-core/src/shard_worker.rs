@@ -1,7 +1,9 @@
-use ahash::HashMap as AHashMap;
+use ahash::{HashMap as AHashMap, HashSet, HashSetExt};
 use core_query::ranking::{POOL_SIZE, finalize};
-use std::collections::HashMap;
+use roaring::RoaringTreemap;
+use simd_json::OwnedValue;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,6 +62,7 @@ pub struct PreparedShardSearch {
     pub snapshot: Arc<IndexSnapshot>,
     pub prepared: Vec<PreparedQuery>,
     stats: CorpusStats,
+    pub filter: Option<Arc<RoaringTreemap>>,
 }
 
 impl PreparedShardSearch {
@@ -100,6 +103,11 @@ pub enum ShardCmd {
     Replace {
         user: String,
         inputs: Vec<DocumentInput>,
+        resp: oneshot::Sender<Result<ReplaceReport, CorelamoError>>,
+    },
+    PartialReplace {
+        user: String,
+        items: Vec<(String, OwnedValue)>,
         resp: oneshot::Sender<Result<ReplaceReport, CorelamoError>>,
     },
     Delete {
@@ -249,7 +257,7 @@ impl ShardHandle {
         xpaths: &[XPathId],
     ) -> Vec<u64> {
         let snapshot = self.shared.snapshot.get();
-        let docs_of = |term: &str| -> ahash::HashSet<DocId> {
+        let docs_of = |term: &str| -> HashSet<DocId> {
             xpaths
                 .iter()
                 .flat_map(|&xpath| {
@@ -262,7 +270,7 @@ impl ShardHandle {
                 })
                 .collect()
         };
-        let context_docs: Option<ahash::HashSet<DocId>> = context
+        let context_docs: Option<HashSet<DocId>> = context
             .iter()
             .map(|word| docs_of(word))
             .reduce(|kept, next| kept.intersection(&next).copied().collect());
@@ -291,7 +299,7 @@ impl ShardHandle {
         let mut out = Vec::with_capacity(words.len());
         for word in words {
             let mut occurrences: u64 = 0;
-            let mut docs = std::collections::HashSet::new();
+            let mut docs = HashSet::new();
             for &xpath in xpaths {
                 let analyzer = analyzers.get(&xpath).unwrap_or(&self.analyzer);
                 for token in analyzer.analyze(word) {
@@ -341,7 +349,12 @@ impl ShardHandle {
     /// ranking needs, and from them what this shard adds to the statistics of the search.
     //INFO:  changed to &[querygroup]
     #[timed(search)]
-    pub fn prepare_search(&self, groups: &[QueryGroup], plans: &[RankPlan]) -> PreparedShardSearch {
+    pub fn prepare_search(
+        &self,
+        groups: &[QueryGroup],
+        plans: &[RankPlan],
+        filters: Option<&HashMap<String, FieldQuery>>,
+    ) -> PreparedShardSearch {
         let snapshot = self.shared.snapshot.get();
         let mut prepared = Vec::with_capacity(groups.len());
         for (group, plan) in groups.iter().zip(plans) {
@@ -361,10 +374,15 @@ impl ShardHandle {
             stats.merge(p.stats());
         }
 
+        let filter = filters
+            .and_then(|f| QueryExecutor::new(&*snapshot, &self.analyzer).filter_doc_ids(f))
+            .map(Arc::new);
+
         PreparedShardSearch {
             snapshot,
             prepared,
             stats,
+            filter,
         }
     }
 
@@ -375,19 +393,13 @@ impl ShardHandle {
         corpus: &CorpusStats,
         groups: &[QueryGroup],
         plans: &[RankPlan],
-        filters: Option<&HashMap<String, FieldQuery>>,
+        filters: Option<&RoaringTreemap>,
         k: usize,
         mactmode: MatchMode,
     ) -> (usize, Vec<SearchHit>) {
-        if k == 0 {
+        if k == 0 || filters.is_some_and(|f| f.is_empty()) {
             return (0, Vec::new());
         }
-        // filters do not depend on the group's analyzer: evaluate them once
-        let restrict = filters.and_then(|f| {
-            QueryExecutor::new(snapshot, &self.analyzer)
-                .with_corpus(corpus)
-                .filter_doc_ids(f)
-        });
         // each group sees only part of a document's evidence: keep more of its candidates, so
         // documents strong across groups but middling in each survive until they are merged
         let group_k = if groups.len() > 1 {
@@ -411,7 +423,7 @@ impl ShardHandle {
                 Some(query),
                 &group.ctxs,
                 group_k,
-                restrict.as_ref(),
+                filters,
                 mactmode,
                 plan,
             ));
@@ -427,7 +439,6 @@ impl ShardHandle {
         corpus: &CorpusStats,
         groups: &[QueryGroup],
         plans: &[RankPlan],
-        filters: Option<&HashMap<String, FieldQuery>>,
         k: usize,
         mactmode: MatchMode,
     ) -> Result<ShardRankedResult, CorelamoError> {
@@ -438,7 +449,7 @@ impl ShardHandle {
             corpus,
             groups,
             plans,
-            filters,
+            prepared.filter.as_deref(),
             k,
             mactmode,
         );
@@ -456,30 +467,24 @@ impl ShardHandle {
         xpaths: &[XPathId],
         query: &[f32],
         k: usize,
-        filters: Option<&HashMap<String, FieldQuery>>,
+        prepared: &PreparedShardSearch,
     ) -> Result<Vec<VectorHit>, CorelamoError> {
         self.ensure_readable()?;
-        // filters and vectors read one snapshot, so a concurrent write cannot split them
-        let snapshot = self.shared.snapshot.get();
-        let allowed = filters.and_then(|filters| {
-            QueryExecutor::new(&*snapshot, &self.analyzer).filter_doc_ids(filters)
-        });
-        if allowed
-            .as_ref()
-            .is_some_and(std::collections::HashSet::is_empty)
-        {
+        if prepared.filter.as_ref().is_some_and(|f| f.is_empty()) {
             return Ok(Vec::new());
         }
         let mut lists = Vec::with_capacity(xpaths.len());
         for &xpath in xpaths {
             lists.push(
-                snapshot
-                    .vector_search(xpath, query, k, allowed.as_ref())
+                prepared
+                    .snapshot
+                    .vector_search(xpath, query, k, prepared.filter.as_deref())
                     .map_err(|e| CorelamoError::Internal(format!("vector search: {e}")))?,
             );
         }
         Ok(merge_hits(lists, k))
     }
+
     #[timed(search)]
     pub fn rank_sorted(
         &self,
@@ -487,7 +492,6 @@ impl ShardHandle {
         corpus: &CorpusStats,
         query_groups: &[QueryGroup],
         plans: &[RankPlan],
-        filters: Option<&HashMap<String, FieldQuery>>,
         sort_xpaths: &[XPathId],
         window: usize,
         matchmode: MatchMode,
@@ -507,7 +511,7 @@ impl ShardHandle {
             corpus,
             query_groups,
             plans,
-            filters,
+            prepared.filter.as_deref(),
             window,
             matchmode,
         );
@@ -530,17 +534,6 @@ impl ShardHandle {
                 )
             })
             .collect();
-
-        // debug:
-        // println!(
-        //     "bounds: {:?}, sample_doc: {:?}, sample_year: {:?}",
-        //     bounds,
-        //     candidates.first().map(|h| h.doc_id),
-        //     candidates
-        //         .first()
-        //         .and_then(|_| sort_xpaths.first())
-        //         .and_then(|&x| snapshot.numeric_value(x, candidates.first().unwrap().doc_id))
-        // );
 
         let items: Vec<(SearchHit, Vec<Option<f64>>)> = candidates
             .into_iter()
@@ -590,55 +583,18 @@ impl ShardHandle {
         Ok(out)
     }
 
-    pub fn get_logs_direct(&self, date: Option<String>) -> Result<String, CorelamoError> {
-        let logs_dir = self.shared.root.join("logs");
-        if !logs_dir.exists() {
-            return Ok(String::new());
-        }
-
-        let mut files: Vec<PathBuf> = Vec::new();
-        for entry in fs::read_dir(&logs_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|e| e == "log") {
-                if let Some(ref date_str) = date {
-                    if path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|name| name.contains(date_str))
-                    {
-                        files.push(path);
-                    }
-                } else {
-                    files.push(path);
-                }
-            }
-        }
-        files.sort();
-
-        let mut output = String::new();
-        for file_path in files {
-            let content = fs::read_to_string(&file_path)?;
-            output.push_str(&content);
-            if !content.ends_with('\n') {
-                output.push('\n');
-            }
-        }
-        Ok(output)
+    pub fn get_logs_direct(
+        &self,
+        date: Option<&str>,
+        max_lines: usize,
+    ) -> Result<Vec<String>, CorelamoError> {
+        let lines =
+            core_logs::logger::read_log_tail(&self.shared.root.join("logs"), date, max_lines)?;
+        Ok(lines)
     }
 
     pub fn clear_logs_direct(&self) -> Result<(), CorelamoError> {
-        let logs_dir = self.shared.root.join("logs");
-        if !logs_dir.exists() {
-            return Ok(());
-        }
-        for entry in fs::read_dir(&logs_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|e| e == "log") {
-                fs::remove_file(&path)?;
-            }
-        }
+        core_logs::logger::remove_logs(&self.shared.root.join("logs"))?;
         Ok(())
     }
 
@@ -720,7 +676,7 @@ impl ShardHandle {
                 score: hits[i].score,
                 doc: doc_out,
                 full_doc,
-                highlights: Vec::new(),
+                highlights: IndexMap::new(),
             });
         }
 
@@ -845,6 +801,14 @@ impl ShardHandle {
         user: String,
     ) -> Result<ReplaceReport, CorelamoError> {
         self.call(|resp| ShardCmd::Replace { user, inputs, resp })
+            .await?
+    }
+    pub async fn partial_replace(
+        &self,
+        items: Vec<(String, OwnedValue)>,
+        user: String,
+    ) -> Result<ReplaceReport, CorelamoError> {
+        self.call(|resp| ShardCmd::PartialReplace { user, items, resp })
             .await?
     }
     #[timed(modifying_documents)]
@@ -1076,7 +1040,9 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                 }
                 continue;
             }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                break;
+            }
         };
         match cmd {
             ShardCmd::Insert { inputs, resp, user } => {
@@ -1100,6 +1066,9 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
             }
             ShardCmd::Replace { inputs, resp, user } => {
                 let _ = resp.send(shard.replace(inputs, user));
+            }
+            ShardCmd::PartialReplace { user, items, resp } => {
+                let _ = resp.send(shard.partial_replace(items, user));
             }
             ShardCmd::Delete { ids, resp, user } => {
                 let _ = resp.send(shard.delete(ids, user));

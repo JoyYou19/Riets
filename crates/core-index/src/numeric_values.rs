@@ -6,6 +6,8 @@ use std::cmp::Ordering;
 
 use std::collections::BTreeMap;
 
+use roaring::RoaringTreemap;
+
 use crate::{
     bkd::Bkd,
     document_values::DocValues,
@@ -50,8 +52,7 @@ impl NumericFields {
     }
 
     pub fn bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
-        self.field(xpath)
-            .map_or((None, None), NumericField::bounds)
+        self.field(xpath).map_or((None, None), NumericField::bounds)
     }
 
     pub fn field(&self, xpath: XPathId) -> Option<&NumericField> {
@@ -64,7 +65,7 @@ impl NumericFields {
         xpath: XPathId,
         lo: Option<NumericBound>,
         hi: Option<NumericBound>,
-    ) -> Vec<DocId> {
+    ) -> RoaringTreemap {
         self.field(xpath)
             .map(|field| field.bkd.range(lo, hi))
             .unwrap_or_default()
@@ -126,22 +127,19 @@ impl NumericPoints {
         xpath: XPathId,
         lo: Option<NumericBound>,
         hi: Option<NumericBound>,
-    ) -> Vec<DocId> {
+    ) -> RoaringTreemap {
         let Some(points) = self.points.get(&xpath) else {
-            return Vec::new();
+            return RoaringTreemap::new();
         };
 
-        let mut docs: Vec<DocId> = points
-            .iter()
-            .filter(|(_, value)| in_bounds(*value, lo, hi))
-            .map(|(doc_id, _)| *doc_id)
-            .collect();
-
-        docs.sort_unstable();
-        docs.dedup();
-        docs
+        let mut out = RoaringTreemap::new();
+        for &(doc_id, value) in points {
+            if in_bounds(value, lo, hi) {
+                out.insert(doc_id);
+            }
+        }
+        out
     }
-    //TEST
 
     pub fn merge(&mut self, other: NumericPoints) {
         for (xpath, mut points) in other.points {
@@ -227,16 +225,10 @@ impl PartialOrd for NumericValue {
 }
 
 impl Ord for NumericValue {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (NumericValue::Int(a), NumericValue::Int(b)) => a.cmp(b),
-            (NumericValue::Float(a), NumericValue::Float(b)) => a.total_cmp(b),
-            //this is kind of wrong but a field would never hold both int and float
-            (NumericValue::Int(_), NumericValue::Float(_)) => Ordering::Less,
-            (NumericValue::Float(_), NumericValue::Int(_)) => Ordering::Greater,
-        }
-    }
-}
+     fn cmp(&self, other: &Self) -> Ordering {
+         self.as_f64().total_cmp(&other.as_f64())
+     }
+ }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NumericBound {
@@ -246,12 +238,9 @@ pub struct NumericBound {
 
 impl NumericBound {
     pub fn below_lo(self, value: NumericValue) -> bool {
-        match value.cmp(&self.value) {
-            Ordering::Less => true,
-            Ordering::Equal => !self.inclusive,
-            Ordering::Greater => false,
-        }
-    }
+         value.as_f64().total_cmp(&self.value.as_f64()) == Ordering::Less
+             || (value.as_f64() == self.value.as_f64() && !self.inclusive)
+     }
 
     pub fn past_hi(self, value: NumericValue) -> bool {
         match value.cmp(&self.value) {

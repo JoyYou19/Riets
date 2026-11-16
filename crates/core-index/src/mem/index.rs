@@ -1,16 +1,16 @@
 use crate::analyzer::analyzer::AnalyzerSet;
 use crate::array_rows::ArrayRowIndex;
 use crate::document::IndexedDocument;
-use crate::document::analyzed::{AnalyzedDocument, AnalyzedField, AnalyzedTarget};
+use crate::document::analyzed::{ AnalyzedDocument, AnalyzedField, AnalyzedTarget };
 use crate::document::document::BoolField;
-use crate::fuzzy::{DEFAULT_MAX_CANDIDATES, FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton};
-use crate::numeric_values::{NumericBound, NumericPoints, NumericValue};
-use crate::posting::{Posting, PostingList};
-use crate::search::{SearchIndex, SearchNumeric, SearchStats};
-use crate::types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId};
-use crate::wildcard::{WildcardPattern, capped_union};
+use crate::fuzzy::{ DEFAULT_MAX_CANDIDATES, FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton };
+use crate::numeric_values::{ NumericBound, NumericPoints, NumericValue };
+use crate::posting::cursor::TermCursor;
+use crate::posting::{ PostingCursor, PostingList };
+use crate::search::{ SearchIndex, SearchNumeric, SearchStats, TermCursorInfo };
+use crate::types::{ ArrayRowId, DocId, FieldStats, TermKey, XPathId };
+use crate::wildcard::{ WildcardPattern, capped_union };
 use ahash::AHashMap;
-use ahash::HashSet;
 use core_timing::timed;
 use roaring::RoaringTreemap;
 use std::collections::BTreeMap;
@@ -51,9 +51,9 @@ impl SearchIndex for MemIndex {
         self.lookup_or_empty(term, xpath)
     }
 
-    fn resolve_array_rows(&self, rows: &HashSet<ArrayRowId>) -> HashSet<DocId> {
+    fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap {
         rows.iter()
-            .filter_map(|&r| self.array_row_index.doc_of(r))
+            .filter_map(|raw| self.array_row_index.doc_of(ArrayRowId::from_raw(raw)))
             .collect()
     }
 
@@ -101,18 +101,12 @@ impl SearchIndex for MemIndex {
             .collect()
     }
 
-    // The trait's version copies every term of the field into a Vec before running the automaton
-    // over them (2 edits). Here the keys are walked in place, and the automaton only runs on terms
-    // with the prefix and a length within `max_edits` of the typed word; a term is copied only
-    // when it matches.
     fn fuzzy_expansions(
         &self,
         term: &str,
         xpath: XPathId,
-        opts: FuzzyOptions,
+        opts: FuzzyOptions
     ) -> Vec<FuzzyExpansion> {
-        // One automaton covers k = 0, 1 and 2 with identical semantics,
-        // including transpositions and the exact-prefix lock.
         let aut = LevenshteinAutomaton::new(&[], term, opts.max_edits, opts.prefix_length);
 
         let mut candidates: Vec<(String, u8, u32)> = Vec::new();
@@ -124,31 +118,50 @@ impl SearchIndex for MemIndex {
                 continue;
             };
             candidates.push((key.term.clone(), edits, self.doc_freq(&key.term, xpath)));
-            if candidates.len() >= DEFAULT_MAX_CANDIDATES {
-                break;
-            }
         }
+        candidates.sort_unstable_by(|a, b| {
+            a.1
+                .cmp(&b.1)
+                .then(b.2.cmp(&a.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        candidates.truncate(DEFAULT_MAX_CANDIDATES);
 
         candidates
             .into_iter()
             .map(|(t, edits, doc_freq)| FuzzyExpansion::new(t, edits, doc_freq))
             .collect()
     }
-    // No TermMeta here — MemIndex stores full PostingLists directly, so
-    // doc_freq is just the stored list's length. Uses the private lookup()
-    // (returns &PostingList, no clone) rather than lookup_or_empty, since
-    // there's no need to clone the whole posting list just to read its len.
+
     fn doc_freq(&self, term: &str, xpath: XPathId) -> u32 {
-        self.terms
-            .get(&TermKey::new(term, xpath))
-            .map_or(0, |list| list.len() as u32)
+        self.terms.get(&TermKey::new(term, xpath)).map_or(0, |list| list.len() as u32)
     }
     fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
         self.lookup_prefix(prefix, xpath)
     }
-
+    fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
+        self.terms
+            .iter()
+            .filter(
+                |(key, list)| key.xpath == xpath && !list.is_empty() && key.term.starts_with(prefix)
+            )
+            .map(|(key, list)| (key.term.clone(), list.len() as u32))
+            .collect()
+    }
     fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
         self.lookup_wildcard(pattern, xpath)
+    }
+    fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
+        // the inherent lookup borrows the list; the trait one would clone it
+        let list = MemIndex::lookup(self, term, xpath)?;
+        if list.is_empty() {
+            return None;
+        }
+        Some(TermCursorInfo {
+            cursor: TermCursor::Slice(PostingCursor::new(list)),
+            doc_freq: u32::try_from(list.len()).unwrap_or(u32::MAX),
+            max_weight: list.max_weight(),
+        })
     }
 }
 
@@ -157,14 +170,9 @@ impl SearchNumeric for MemIndex {
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
-        hi: Option<NumericBound>,
-    ) -> PostingList {
-        let docs = self.numeric_points.range(xpath, lo, hi);
-        PostingList::from_items(
-            docs.into_iter()
-                .map(|doc_id| Posting::with_weight(doc_id, Vec::new(), 0))
-                .collect(),
-        )
+        hi: Option<NumericBound>
+    ) -> RoaringTreemap {
+        self.numeric_points.range(xpath, lo, hi)
     }
 
     fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue> {
@@ -182,15 +190,11 @@ impl SearchStats for MemIndex {
     }
 
     fn doc_count(&self, xpath: XPathId) -> u64 {
-        self.field_stats
-            .get(&xpath)
-            .map_or(0, |s| s.doc_count)
+        self.field_stats.get(&xpath).map_or(0, |s| s.doc_count)
     }
 
     fn total_doc_len(&self, xpath: XPathId) -> u64 {
-        self.field_stats
-            .get(&xpath)
-            .map_or(0, |s| s.total_doc_len)
+        self.field_stats.get(&xpath).map_or(0, |s| s.total_doc_len)
     }
     fn doc_range(&self) -> Option<(DocId, DocId)> {
         self.doc_id_range()
@@ -238,7 +242,7 @@ impl MemIndex {
             field_stats,
             self.numeric_points.build(),
             bool_fields,
-            self.array_row_index,
+            self.array_row_index
         )
     }
     /// One segment from memtable generations, oldest first (their doc ids ascend), read in
@@ -283,7 +287,7 @@ impl MemIndex {
             field_stats,
             numeric_points.build(),
             bool_fields,
-            array_row_index,
+            array_row_index
         )
     }
     //tracks min and max doc id in this segment
@@ -306,22 +310,21 @@ impl MemIndex {
         doc_id: DocId,
         positions: Vec<u32>,
         offsets: Vec<(u32, u32)>,
-        weight: u16,
+        weight: u16
     ) {
-        self.estimated_bytes += size_of::<DocId>()
-            + size_of::<u16>()
-            + positions.len() * size_of::<u32>()
-            + offsets.len() * size_of::<(u32, u32)>();
+        self.estimated_bytes +=
+            size_of::<DocId>() +
+            size_of::<u16>() +
+            positions.len() * size_of::<u32>() +
+            offsets.len() * size_of::<(u32, u32)>();
 
         match self.terms.entry(TermKey::new(term, xpath)) {
             Entry::Occupied(mut slot) => {
-                slot.get_mut()
-                    .insert_posting(doc_id, positions, offsets, weight);
+                slot.get_mut().insert_posting(doc_id, positions, offsets, weight);
             }
             Entry::Vacant(slot) => {
                 self.estimated_bytes += slot.key().term.len() + size_of::<TermKey>();
-                slot.insert(PostingList::new())
-                    .insert_posting(doc_id, positions, offsets, weight);
+                slot.insert(PostingList::new()).insert_posting(doc_id, positions, offsets, weight);
             }
         }
     }
@@ -353,7 +356,7 @@ impl MemIndex {
                 row.array_row_id,
                 document.doc_id,
                 row.parent,
-                row.element_index,
+                row.element_index
             );
             self.apply_target(row.array_row_id.raw(), row.target);
         }
@@ -364,8 +367,7 @@ impl MemIndex {
             self.apply_field(target_id, field);
         }
         for point in target.numeric_points {
-            self.numeric_points
-                .insert(point.xpath, point.value, target_id);
+            self.numeric_points.insert(point.xpath, point.value, target_id);
         }
         for point in target.bool_points {
             let slot = self.bool_fields.entry(point.xpath).or_default();
@@ -378,9 +380,7 @@ impl MemIndex {
     }
 
     fn apply_field(&mut self, doc_id: DocId, field: AnalyzedField) {
-        let old = self
-            .doc_lengths
-            .insert((doc_id, field.xpath), field.doc_len);
+        let old = self.doc_lengths.insert((doc_id, field.xpath), field.doc_len);
 
         let stats = self.field_stats.entry(field.xpath).or_default();
         if let Some(old_len) = old {
@@ -398,7 +398,7 @@ impl MemIndex {
                 doc_id,
                 term.positions,
                 term.offsets,
-                term.weight,
+                term.weight
             );
         }
     }
@@ -409,8 +409,7 @@ impl MemIndex {
 
     #[timed(search)]
     pub fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
-        let matches: Vec<(&str, &PostingList)> = self
-            .terms
+        let matches: Vec<(&str, &PostingList)> = self.terms
             .iter()
             .filter(|(key, _)| key.xpath == xpath && key.term.starts_with(prefix))
             .map(|(key, postings)| (key.term.as_str(), postings))
@@ -423,8 +422,7 @@ impl MemIndex {
         if pattern.is_prefix_only() {
             return self.lookup_prefix(pattern.prefix(), xpath);
         }
-        let matches: Vec<(&str, &PostingList)> = self
-            .terms
+        let matches: Vec<(&str, &PostingList)> = self.terms
             .iter()
             .filter(|(key, _)| key.xpath == xpath && pattern.matches(&key.term))
             .map(|(key, postings)| (key.term.as_str(), postings))

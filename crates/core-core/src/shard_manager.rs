@@ -42,10 +42,11 @@ use core_storage::search_database::{DeleteReport, InsertReport, ReplaceReport, W
 use core_storage::search_database::{DocumentInput, SearchDocumentHit};
 use core_timing::timed;
 use crossbeam_channel::bounded;
+use indexmap::IndexMap;
 use parking_lot::{Mutex, RwLock};
 use simd_json::OwnedValue;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,7 +56,8 @@ use std::time::{Duration, SystemTime};
 use tokio::task::JoinSet;
 
 use crate::shard_manager_helpers::{
-    ResolvedSort, compile_filters, fold_sort_bounds, order_blended, order_strict, resolve_sorts,
+    ResolvedSort, WriteReport, compile_filters, fold_sort_bounds, mark_all_failed, order_blended,
+    order_strict, resolve_sorts, set_request_positions,
 };
 use core_embed::{Embedder, ModelRegistry};
 
@@ -163,7 +165,7 @@ fn vector_xpaths(policy: &IndexPolicy, names: Option<&[String]>) -> Vec<XPathId>
 pub struct ShardManager {
     shards: Vec<ShardHandle>,
     root: PathBuf,
-    policy: RwLock<IndexPolicy>,
+    policy: RwLock<Arc<IndexPolicy>>,
     options: RwLock<DatabaseOptions>,
     analyzer_set: RwLock<AnalyzerSet>,
     db_stats: Arc<DbStats>,
@@ -243,7 +245,7 @@ impl ShardManager {
         Ok(Self {
             shards,
             root,
-            policy: RwLock::new(policy),
+            policy: RwLock::new(Arc::new(policy)),
             options: RwLock::new(options),
             joins: Mutex::new(joins),
             shutdown_done: AtomicBool::new(false),
@@ -370,7 +372,7 @@ impl ShardManager {
             joins: Mutex::new(joins),
             shutdown_done: AtomicBool::new(false),
             root,
-            policy: RwLock::new(policy),
+            policy: RwLock::new(Arc::new(policy)),
             options: RwLock::new(options),
             analyzer_set: RwLock::new(analyzer_set),
             all_fields: RwLock::new(all_fields),
@@ -386,27 +388,25 @@ impl ShardManager {
 
     //peak name ik
     #[timed(shard_manager_doc_modifying)]
-    fn update_all_fields_from_fields(
-        &self,
-        fields: &BTreeMap<String, String>,
-    ) -> Result<(), CorelamoError> {
+    fn update_all_fields_from_fields(&self, fields: &BTreeSet<&str>) -> Result<(), CorelamoError> {
         if fields.is_empty() {
             return Ok(());
         }
 
-        let policy = self.policy.read().clone();
-        let wanted: Vec<(&String, FieldKind)> = fields
-            .keys()
-            .map(|xpath| {
-                let kind = policy
-                    .fields
-                    .iter()
-                    .find(|f| f.name == *xpath)
-                    .map_or(FieldKind::None, |f| f.kind);
-                (xpath, kind)
-            })
-            .collect();
-
+        let wanted: Vec<(&str, FieldKind)> = {
+            let policy = self.policy.read();
+            fields
+                .iter()
+                .map(|&xpath| {
+                    let kind = policy
+                        .fields
+                        .iter()
+                        .find(|f| f.name == xpath)
+                        .map_or(FieldKind::None, |f| f.kind);
+                    (xpath, kind)
+                })
+                .collect()
+        };
         {
             let current = self.all_fields.read();
             if wanted
@@ -423,7 +423,7 @@ impl ShardManager {
         let mut changed = false;
         for (xpath, kind) in wanted {
             if updated.get_fields().get(xpath) != Some(&kind) {
-                updated.get_fields_mut().insert(xpath.clone(), kind);
+                updated.get_fields_mut().insert(xpath.to_owned(), kind);
                 changed = true;
             }
         }
@@ -434,40 +434,39 @@ impl ShardManager {
         Ok(())
     }
 
-    pub fn get_logs(&self, date: Option<String>) -> Result<String, CorelamoError> {
-        let mut all_lines: Vec<String> = Vec::new();
+    pub fn get_logs(
+        &self,
+        date: Option<String>,
+        max_lines: usize,
+    ) -> Result<String, CorelamoError> {
+        let mut lines: Vec<String> = Vec::new();
         for h in &self.shards {
-            let logs = h.get_logs_direct(date.clone())?;
-            for line in logs.lines() {
-                if !line.trim().is_empty() {
-                    all_lines.push(line.to_string());
-                }
-            }
+            lines.extend(h.get_logs_direct(date.as_deref(), max_lines)?);
         }
-        //nu kas tas ir bet sakartojas pareizi lmao
-        all_lines.sort_by(|a, b| {
-            let a_ts = a.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-            let b_ts = b.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-            a_ts.cmp(&b_ts)
+
+        // every line starts with a fixed-width timestamp (`2026-11-11 16:58:03.123+02:00`), so
+        // comparing that prefix orders lines by time without allocating; the sort is stable,
+        // so lines with the same millisecond keep their order
+        const TIMESTAMP_LEN: usize = 29;
+        lines.sort_by(|a, b| {
+            let a_ts = a.get(..TIMESTAMP_LEN).unwrap_or(a);
+            let b_ts = b.get(..TIMESTAMP_LEN).unwrap_or(b);
+            a_ts.cmp(b_ts)
         });
-        Ok(all_lines.join("\n") + (if all_lines.is_empty() { "" } else { "\n" }))
+
+        let skip = lines.len().saturating_sub(max_lines);
+        let mut out = lines[skip..].join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        Ok(out)
     }
 
     pub fn clear_logs(&self) -> Result<(), CorelamoError> {
         for h in &self.shards {
             h.clear_logs_direct()?;
         }
-
-        let logs_dir = self.root.join("logs");
-        if logs_dir.exists() {
-            for entry in fs::read_dir(&logs_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.is_file() && path.extension().is_some_and(|e| e == "log") {
-                    fs::remove_file(&path)?;
-                }
-            }
-        }
+        core_logs::logger::remove_logs(&self.root.join("logs"))?;
         Ok(())
     }
 
@@ -475,7 +474,7 @@ impl ShardManager {
     pub async fn start(&self) -> Result<(), CorelamoError> {
         let policy = IndexPolicy::load(&self.root)?;
         let options = DatabaseOptions::load_from_file(&self.root)?;
-        *self.policy.write() = policy.clone();
+        *self.policy.write() = Arc::new(policy.clone());
         *self.options.write() = options.clone();
 
         let mut set = JoinSet::new();
@@ -543,63 +542,79 @@ impl ShardManager {
         self.start().await
     }
 
+    async fn fan_out_all_shards<Item, Report, CallShard, ShardFuture>(
+        &self,
+        items: Vec<Item>,
+        id_of: fn(&Item) -> &str,
+        call_shard: CallShard,
+    ) -> Result<Report, CorelamoError>
+    where
+        Item: Send + 'static,
+        Report: WriteReport,
+        CallShard: Fn(ShardHandle, Vec<Item>) -> ShardFuture,
+        ShardFuture: Future<Output = Result<Report, CorelamoError>> + Send + 'static,
+    {
+        let mut items_per_shard: HashMap<usize, Vec<Item>> = HashMap::new();
+        let mut ids_per_shard: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
+        for (position, item) in items.into_iter().enumerate() {
+            let id = id_of(&item);
+            let shard = self.shard_index_for(id);
+            ids_per_shard
+                .entry(shard)
+                .or_default()
+                .push((position, id.to_owned()));
+            items_per_shard.entry(shard).or_default().push(item);
+        }
+        let mut running = Vec::with_capacity(items_per_shard.len());
+        for (shard, shard_items) in items_per_shard {
+            let handle = self.shards[shard].clone();
+            running.push((shard, tokio::spawn(call_shard(handle, shard_items))));
+        }
+        let mut merged = Report::empty();
+        let mut any_shard_succeeded = false;
+        let mut last_error = None;
+        for (shard, task) in running {
+            let ids = ids_per_shard.remove(&shard).unwrap_or_default();
+            let result = match task.await {
+                Ok(result) => result,
+                Err(panic) => Err(CorelamoError::Internal(format!(
+                    "Shard task panicked {panic}"
+                ))),
+            };
+
+            match result {
+                Ok(mut shard_report) => {
+                    any_shard_succeeded = true;
+                    set_request_positions(shard_report.failures_mut(), &ids);
+                    merged.merge(shard_report);
+                }
+                Err(error) => {
+                    mark_all_failed(merged.failures_mut(), ids, &error);
+                    last_error = Some(error);
+                }
+            }
+        }
+        if !any_shard_succeeded && let Some(error) = last_error {
+            return Err(error);
+        }
+        Ok(merged)
+    }
     #[timed(shard_manager_doc_modifying)]
     pub async fn upsert(
         &self,
         inputs: Vec<DocumentInput>,
         user: String,
     ) -> Result<InsertReport, CorelamoError> {
-        let mut by_shard: HashMap<usize, Vec<DocumentInput>> = HashMap::new();
-
-        let mut all_fields_map = BTreeMap::new();
-        for input in &inputs {
-            input.parsed.collect_leaf_values(&mut all_fields_map);
-        }
-        self.update_all_fields_from_fields(&all_fields_map)?;
-
-        for input in inputs {
-            by_shard
-                .entry(self.shard_index_for(&input.external_id))
-                .or_default()
-                .push(input);
-        }
-
-        let mut set = JoinSet::new();
-        for (idx, batch) in by_shard {
-            let handle = self.shards[idx].clone();
-            let user = user.clone();
-            set.spawn(async move { handle.upsert(batch, user).await });
-        }
-
-        let mut report = InsertReport {
-            inserted: 0,
-            failures: Vec::new(),
-        };
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok(r)) => {
-                    report.inserted += r.inserted;
-                    report.failures.extend(r.failures);
-                }
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-            }
-        }
-        if let Some(e) = first_err {
-            return Err(e);
-        }
-        Ok(report)
+        self.update_all_fields_for(&inputs)?;
+        self.fan_out_all_shards(
+            inputs,
+            |d| d.external_id.as_str(),
+            |shard, batch| {
+                let user = user.clone();
+                async move { shard.upsert(batch, user).await }
+            },
+        )
+        .await
     }
 
     #[timed(retrieve_opps)]
@@ -617,57 +632,31 @@ impl ShardManager {
         inputs: Vec<DocumentInput>,
         user: String,
     ) -> Result<ReplaceReport, CorelamoError> {
-        let mut by_shard: HashMap<usize, Vec<DocumentInput>> = HashMap::new();
-
-        let mut all_fields_map = BTreeMap::new();
-        for input in &inputs {
-            input.parsed.collect_leaf_values(&mut all_fields_map);
-        }
-        self.update_all_fields_from_fields(&all_fields_map)?;
-
-        for input in inputs {
-            by_shard
-                .entry(self.shard_index_for(&input.external_id))
-                .or_default()
-                .push(input);
-        }
-
-        let mut set = JoinSet::new();
-        for (idx, batch) in by_shard {
-            let handle = self.shards[idx].clone();
-            let user = user.clone();
-            set.spawn(async move { handle.replace(batch, user).await });
-        }
-
-        let mut report = ReplaceReport {
-            replaced: 0,
-            failures: Vec::new(),
-        };
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok(r)) => {
-                    report.replaced += r.replaced;
-                    report.failures.extend(r.failures);
-                }
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-            }
-        }
-        if let Some(e) = first_err {
-            return Err(e);
-        }
-        Ok(report)
+        self.update_all_fields_for(&inputs)?;
+        self.fan_out_all_shards(
+            inputs,
+            |d| d.external_id.as_str(),
+            |shard, batch| {
+                let user = user.clone();
+                async move { shard.replace(batch, user).await }
+            },
+        )
+        .await
+    }
+    pub async fn partial_replace(
+        &self,
+        items: Vec<(String, OwnedValue)>,
+        user: String,
+    ) -> Result<ReplaceReport, CorelamoError> {
+        self.fan_out_all_shards(
+            items,
+            |(id, _)| id.as_str(),
+            |shard, batch| {
+                let user = user.clone();
+                async move { shard.partial_replace(batch, user).await }
+            },
+        )
+        .await
     }
 
     #[timed(shard_manager_doc_modifying)]
@@ -677,68 +666,49 @@ impl ShardManager {
         user: String,
     ) -> Result<DeleteReport, CorelamoError> {
         if ids.is_empty() {
-            return Ok(DeleteReport {
-                deleted: 0,
-                failures: Vec::new(),
-            });
+            return Ok(DeleteReport::empty());
         }
-
-        let mut position: HashMap<String, usize> = HashMap::new();
-        for (i, id) in ids.iter().enumerate() {
-            position.entry(id.clone()).or_insert(i);
-        }
-        let mut by_shard: HashMap<usize, Vec<String>> = HashMap::new();
-        for id in ids {
-            by_shard
-                .entry(self.shard_index_for(&id))
-                .or_default()
-                .push(id);
-        }
-
-        let mut set = JoinSet::new();
-        for (idx, batch) in by_shard {
-            let handle = self.shards[idx].clone();
-            let user = user.clone();
-            set.spawn(async move { handle.delete(batch, user).await });
-        }
-
-        let mut report = DeleteReport {
-            deleted: 0,
-            failures: Vec::new(),
-        };
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok(r)) => {
-                    report.deleted += r.deleted;
-                    report.failures.extend(r.failures);
-                }
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-            }
-        }
-        if let Some(e) = first_err {
-            return Err(e);
-        }
-
-        for failure in &mut report.failures {
-            if let Some(id) = &failure.id {
-                failure.index = position.get(id).copied();
-            }
-        }
+        self.fan_out_all_shards(
+            ids,
+            |id| id.as_str(),
+            |shard, batch| {
+                let user = user.clone();
+                async move { shard.delete(batch, user).await }
+            },
+        )
+        .await
+    }
+    #[timed(inserting)]
+    pub async fn insert(
+        &self,
+        inputs: Vec<DocumentInput>,
+        user: String,
+    ) -> Result<InsertReport, CorelamoError> {
+        let started = std::time::Instant::now();
+        let total_bytes: u64 = inputs.iter().map(|d| d.source.len() as u64).sum();
+        self.update_all_fields_for(&inputs)?;
+        let report = self
+            .fan_out_all_shards(
+                inputs,
+                |d| d.external_id.as_str(),
+                |shard, batch| {
+                    let user = user.clone();
+                    async move { shard.insert(batch, user).await }
+                },
+            )
+            .await?;
+        core_timing::add_bytes("inserting", "insert", file!(), total_bytes);
+        self.db_stats.record_indexing(false, started.elapsed());
         Ok(report)
     }
 
+    fn update_all_fields_for(&self, inputs: &[DocumentInput]) -> Result<(), CorelamoError> {
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for input in inputs {
+            input.parsed.collect_field_names(&mut names);
+        }
+        self.update_all_fields_from_fields(&names)
+    }
     #[timed(database_lifecycle)]
     pub async fn clear_all(&self) -> Result<(), CorelamoError> {
         let mut set = JoinSet::new();
@@ -835,8 +805,8 @@ impl ShardManager {
         }
     }
 
-    pub fn policy(&self) -> IndexPolicy {
-        self.policy.read().clone()
+    pub fn policy(&self) -> Arc<IndexPolicy> {
+        Arc::clone(&self.policy.read())
     }
 
     pub fn options(&self) -> DatabaseOptions {
@@ -881,7 +851,6 @@ impl ShardManager {
             ));
         }
         policy.resolve(&self.root)?;
-       
 
         let mut set = JoinSet::new();
         for h in &self.shards {
@@ -915,7 +884,7 @@ impl ShardManager {
         };
         if let Some(e) = failure {
             for handle in &self.shards {
-                let _ = handle.set_policy(previous.clone(), user.clone()).await;
+                let _ = handle.set_policy((*previous).clone(), user.clone()).await;
             }
             return Err(e);
         }
@@ -923,10 +892,11 @@ impl ShardManager {
         let changed = previous.analyzers != policy.analyzers || previous.fields != policy.fields;
 
         *self.analyzer_set.write() = AnalyzerSet::from_policy(&policy.analyzers);
-        *self.policy.write() = policy;
+        *self.policy.write() = Arc::new(policy);
         self.update_all_fields_from_policy()?;
 
-        Ok(changed.then(|| "policy changed; reindex required to apply to existing documents".to_string()))
+        Ok(changed
+            .then(|| "policy changed; reindex required to apply to existing documents".to_string()))
     }
 
     #[timed(database_lifecycle)]
@@ -945,8 +915,6 @@ impl ShardManager {
             .search
             .validate()
             .map_err(CorelamoError::InvalidData)?;
-        
-        
 
         let mut set = JoinSet::new();
         for h in &self.shards {
@@ -981,7 +949,7 @@ impl ShardManager {
                 .err()
                 .map(CorelamoError::from),
         };
-        
+
         if let Some(e) = failure {
             for handle in &self.shards {
                 let _ = handle.set_config(previous.clone(), user.clone()).await;
@@ -1088,71 +1056,6 @@ impl ShardManager {
         }
 
         Ok(())
-    }
-
-    #[timed(inserting)]
-    pub async fn insert(
-        &self,
-        inputs: Vec<DocumentInput>,
-        user: String,
-    ) -> Result<InsertReport, CorelamoError> {
-        let started = std::time::Instant::now();
-        let total_bytes: u64 = inputs.iter().map(|d| d.source.len() as u64).sum();
-
-        let mut all_fields_map = BTreeMap::new();
-        for input in &inputs {
-            input.parsed.collect_leaf_values(&mut all_fields_map);
-        }
-        self.update_all_fields_from_fields(&all_fields_map)?;
-
-        let mut by_shard: HashMap<usize, Vec<DocumentInput>> = HashMap::new();
-        for input in inputs {
-            by_shard
-                .entry(self.shard_index_for(&input.external_id))
-                .or_default()
-                .push(input);
-        }
-
-        let mut set = JoinSet::new();
-        for (idx, batch) in by_shard {
-            let handle = self.shards[idx].clone();
-            let user = user.clone();
-            set.spawn(async move { handle.insert(batch, user).await });
-        }
-
-        let mut report = InsertReport {
-            inserted: 0,
-            failures: Vec::new(),
-        };
-
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok(r)) => {
-                    report.inserted += r.inserted;
-                    report.failures.extend(r.failures);
-                }
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(join_err) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {join_err}"
-                        )));
-                    }
-                }
-            }
-        }
-        if let Some(e) = first_err {
-            return Err(e);
-        }
-
-        core_timing::add_bytes("inserting", "insert", file!(), total_bytes);
-        self.db_stats.record_indexing(false, started.elapsed());
-        Ok(report)
     }
 
     #[timed(retrieve_opps)]
@@ -1308,7 +1211,7 @@ impl ShardManager {
 
         // started only now: a corrected re-run must not leave an embedding search running
         let vector_task = search.semantic.clone().map(|(text, xpaths)| {
-            self.spawn_vector_search(text, xpaths, FUSION_DEPTH, search.filters.clone())
+            self.spawn_vector_search(text, xpaths, FUSION_DEPTH, stats.shards.clone())
         });
         let shard_hits = match self.rank_on_shards(&search, &stats).await {
             Ok(shard_hits) => shard_hits,
@@ -1368,6 +1271,7 @@ impl ShardManager {
                 &analyzers,
                 &policy,
                 Some(&dictionary),
+                command.wildcard_enabled,
             )?;
             (groups, compile_filters(&analyzers, command, &policy)?)
         };
@@ -1431,7 +1335,11 @@ impl ShardManager {
         typed: &OwnedValue,
     ) -> Result<ShardStatistics, CorelamoError> {
         let (corpus, shards) = self
-            .collect_statistics_once(&search.groups, &search.plans_no_fuzzy)
+            .collect_statistics_once(
+                &search.groups,
+                &search.plans_no_fuzzy,
+                search.filters.clone(),
+            )
             .await?;
         let unknown_word = has_unknown_word(typed, &search.groups, &corpus);
         let has_fuzzy = search
@@ -1448,7 +1356,7 @@ impl ShardManager {
             });
         }
         let (corpus, shards) = self
-            .collect_statistics_once(&search.groups, &search.plans_full)
+            .collect_statistics_once(&search.groups, &search.plans_full, search.filters.clone())
             .await?;
         Ok(ShardStatistics {
             corpus: Arc::new(corpus),
@@ -1463,13 +1371,20 @@ impl ShardManager {
         &self,
         groups: &Arc<Vec<QueryGroup>>,
         plans: &Arc<Vec<RankPlan>>,
+        filters: Option<Arc<std::collections::HashMap<String, FieldQuery>>>,
     ) -> Result<(CorpusStats, Vec<Arc<PreparedShardSearch>>), CorelamoError> {
         let mut set = JoinSet::new();
         for (index, handle) in self.shards.iter().enumerate() {
             let handle = handle.clone();
             let groups = Arc::clone(groups);
             let plans = Arc::clone(plans);
-            set.spawn_blocking(move || (index, handle.prepare_search(&groups, &plans)));
+            let filters = filters.clone();
+            set.spawn_blocking(move || {
+                (
+                    index,
+                    handle.prepare_search(&groups, &plans, filters.as_deref()),
+                )
+            });
         }
         let mut prepared: Vec<Option<Arc<PreparedShardSearch>>> = vec![None; self.shards.len()];
         let mut corpus = CorpusStats::new();
@@ -1539,7 +1454,6 @@ impl ShardManager {
             let corpus = Arc::clone(&stats.corpus);
             let groups = Arc::clone(&search.groups);
             let plans = Arc::clone(&stats.plans);
-            let filters = search.filters.clone();
             let sort_xpaths = search.sort_xpaths.clone();
             let (window, word_fetch, match_mode) =
                 (search.window, search.word_fetch, search.match_mode);
@@ -1549,20 +1463,13 @@ impl ShardManager {
                     &corpus,
                     &groups,
                     &plans,
-                    filters.as_deref(),
                     sort_xpaths,
                     window,
                     match_mode,
                 ),
-                None => handle.rank_top_k(
-                    &prepared,
-                    &corpus,
-                    &groups,
-                    &plans,
-                    filters.as_deref(),
-                    word_fetch,
-                    match_mode,
-                ),
+                None => {
+                    handle.rank_top_k(&prepared, &corpus, &groups, &plans, word_fetch, match_mode)
+                }
             });
         }
 
@@ -2215,8 +2122,14 @@ impl ShardManager {
         }
 
         let k = fetch.min(MAX_VECTOR_RESULTS);
+        //stupid but so that this works too insetead of passing filters
+        let empty_groups = Arc::new(Vec::<QueryGroup>::new());
+        let empty_plans = Arc::new(Vec::<RankPlan>::new());
+        let (_, prepared_shards) = self
+            .collect_statistics_once(&empty_groups, &empty_plans, filters)
+            .await?;
         let hits = self
-            .spawn_vector_search(request.text, xpaths, k, filters)
+            .spawn_vector_search(request.text, xpaths, k, prepared_shards)
             .await
             .map_err(|e| CorelamoError::Internal(format!("vector search task panicked: {e}")))?
             .ok_or_else(|| {
@@ -2224,6 +2137,7 @@ impl ShardManager {
                     "vector search unavailable: the embedding model could not be loaded".into(),
                 )
             })?;
+
         // one source: more exist if the vector search filled what it was asked for, or
         // returned more than this page needs
         let more = hits.len() >= k || hits.len() > fetch;
@@ -2266,7 +2180,7 @@ impl ShardManager {
         more: bool,
         command: &SearchCommand,
         policy: &IndexPolicy,
-        highlight: Option<Vec<(XPathId, String, Analyzer, HighlightFieldOptions, bool, bool)>>,
+        highlight: Option<HighlightSpec>,
         groups: Arc<Vec<QueryGroup>>,
         prepared: &[Arc<PreparedShardSearch>],
         corpus: Option<Arc<CorpusStats>>,
@@ -2368,8 +2282,8 @@ impl ShardManager {
         }
 
         //populate highlights from the matched spans
-        if let Some(fields) = &highlight {
-            let fields = fields.clone();
+        if let Some(spec) = &highlight {
+            let spec = spec.clone();
             let matched_by_doc = matched_by_doc;
             resolved = tokio::task::spawn_blocking(move || {
                 for slot in &mut resolved {
@@ -2380,61 +2294,79 @@ impl ShardManager {
                         .get(&hit.internal_id)
                         .map(|v| v.as_slice())
                         .unwrap_or(&[]);
-                    let mut highlights = Vec::new();
+                    let mut highlights: IndexMap<String, Vec<String>> = IndexMap::new();
                     if !matched.is_empty() {
+                        // explicit fields first, then auto fields ranked by this
+                        // document's best match weight (descending)
+                        let mut ordered: Vec<&FieldHighlight> = spec.explicit.iter().collect();
+                        if let Some(auto) = &spec.auto {
+                            let mut ranked: Vec<(f32, &FieldHighlight)> = auto
+                                .iter()
+                                .map(|f| {
+                                    let best = matched
+                                        .iter()
+                                        .filter(|m| m.xpath == f.xpath)
+                                        .map(|m| m.weight)
+                                        .fold(0.0f32, f32::max);
+                                    (best, f)
+                                })
+                                .collect();
+                            ranked.sort_unstable_by(|a, b| {
+                                b.0.total_cmp(&a.0).then(a.1.full_path.cmp(&b.1.full_path))
+                            });
+                            ordered.extend(ranked.into_iter().map(|(_, f)| f));
+                        }
                         let value = match &hit.full_doc {
-                            //smart shit to highlight non-returned fields
                             Some(full) => Cow::Borrowed(full),
                             None => match hit.doc.value() {
                                 Ok(v) => v,
-                                Err(_) => continue,
+                                Err(_) => {
+                                    continue;
+                                }
                             },
                         };
-                        for (xpath, full_path, analyzer, opts, flattened, row_keyed) in &fields {
+                        for f in ordered {
                             let field_matches: Vec<&MatchedTerm> =
-                                matched.iter().filter(|m| m.xpath == *xpath).collect();
+                                matched.iter().filter(|m| m.xpath == f.xpath).collect();
                             if field_matches.is_empty() {
                                 continue;
                             }
-
-                            //i love edgecases
-                            if *flattened && *row_keyed {
-                                //cast{name, surname, aliases:[..,..,..]}
-                                highlights.extend(highlight_field_row_keyed_flattened(
+                            let frags = if f.flattened && f.row_keyed {
+                                highlight_field_row_keyed_flattened(
                                     &value,
-                                    full_path,
-                                    analyzer,
+                                    &f.full_path,
+                                    &f.analyzer,
                                     &field_matches,
-                                    opts,
-                                ));
-                            } else if *flattened {
-                                //cast: ["tom holland", "kristians svikis"]
-                                let texts = field_texts(&value, full_path);
-                                highlights.extend(highlight_field_array(
-                                    &texts,
-                                    analyzer,
-                                    &field_matches,
-                                    opts,
-                                ));
-                            } else if *row_keyed {
-                                //cast: [{name, surname}, {name, surnames}]
-                                highlights.extend(highlight_field_row_keyed(
+                                    &f.opts,
+                                )
+                            } else if f.flattened {
+                                let texts = field_texts(&value, &f.full_path);
+                                highlight_field_array(&texts, &f.analyzer, &field_matches, &f.opts)
+                            } else if f.row_keyed {
+                                highlight_field_row_keyed(
                                     &value,
-                                    full_path,
-                                    analyzer,
+                                    &f.full_path,
+                                    &f.analyzer,
                                     &field_matches,
-                                    opts,
-                                ));
+                                    &f.opts,
+                                )
                             } else {
-                                //name: "..."
-                                for text in field_texts(&value, full_path) {
-                                    highlights.extend(highlight_field(
+                                let mut out = Vec::new();
+                                for text in field_texts(&value, &f.full_path) {
+                                    out.extend(highlight_field(
                                         &text,
-                                        analyzer,
+                                        &f.analyzer,
                                         &field_matches,
-                                        opts,
+                                        &f.opts,
                                     ));
                                 }
+                                out
+                            };
+                            if !frags.is_empty() {
+                                highlights
+                                    .entry(f.full_path.clone())
+                                    .or_default()
+                                    .extend(frags);
                             }
                         }
                     }
@@ -2447,6 +2379,7 @@ impl ShardManager {
         }
 
         let resolved: Vec<SearchDocumentHit> = resolved.into_iter().flatten().collect();
+
         let total = TotalHits {
             value: resolved.len() as u64,
             more,
@@ -2579,20 +2512,20 @@ impl ShardManager {
         text: String,
         xpaths: Vec<XPathId>,
         k: usize,
-        filters: Option<Arc<std::collections::HashMap<String, FieldQuery>>>,
+        prepared_shards: Vec<Arc<PreparedShardSearch>>,
     ) -> tokio::task::JoinHandle<Option<Vec<VectorHit>>> {
         let models = Arc::clone(&self.models);
         let shards = self.shards.clone();
         tokio::task::spawn_blocking(move || {
             let embedder = models.default_embedder().ok()?;
             let query = embedder.embed_query(&text).ok()?;
-            let filters = filters.as_deref();
             let lists: Vec<Vec<VectorHit>> = std::thread::scope(|scope| {
                 let jobs: Vec<_> = shards
                     .iter()
-                    .map(|shard| {
+                    .zip(&prepared_shards)
+                    .map(|(shard, prepared)| {
                         let (query, xpaths) = (&query, &xpaths);
-                        scope.spawn(move || shard.vector_search(xpaths, query, k, filters))
+                        scope.spawn(move || shard.vector_search(xpaths, query, k, prepared))
                     })
                     .collect();
                 jobs.into_iter()
@@ -2698,17 +2631,33 @@ struct PageRequest {
     fetch: usize,
 }
 
+#[derive(Clone)]
+struct FieldHighlight {
+    xpath: XPathId,
+    full_path: String,
+    analyzer: Analyzer,
+    opts: HighlightFieldOptions,
+    flattened: bool,
+    row_keyed: bool,
+}
+
+#[derive(Clone)]
+struct HighlightSpec {
+    explicit: Vec<FieldHighlight>,
+    auto: Option<Vec<FieldHighlight>>,
+}
+
 /// Everything a search decides before it asks a shard anything.
 /// holly porno
 struct CompiledSearch {
-    policy: IndexPolicy,
+    policy: Arc<IndexPolicy>,
     groups: Arc<Vec<QueryGroup>>,
     filters: Option<Arc<std::collections::HashMap<String, FieldQuery>>>,
     sorts: Option<ResolvedSort>,
     sort_xpaths: Option<Arc<Vec<XPathId>>>,
     semantic: Option<(String, Vec<XPathId>)>,
     //the bools are anything related to arrays
-    highlight: Option<Vec<(XPathId, String, Analyzer, HighlightFieldOptions, bool, bool)>>,
+    highlight: Option<HighlightSpec>,
     plans_full: Arc<Vec<RankPlan>>,
     plans_no_fuzzy: Arc<Vec<RankPlan>>,
     match_mode: MatchMode,
@@ -2777,40 +2726,78 @@ fn highlight_request(
     policy: &IndexPolicy,
     analyzers: &AnalyzerSet,
     searched: &HashSet<XPathId>,
-) -> Result<
-    Option<Vec<(XPathId, String, Analyzer, HighlightFieldOptions, bool, bool)>>,
-    CorelamoError,
-> {
+) -> Result<Option<HighlightSpec>, CorelamoError> {
     let Some(cmd) = &command.highlight else {
         return Ok(None);
     };
-    let mut fields = Vec::with_capacity(cmd.fields.len());
+
+    let star = cmd.fields.get("*");
+    let auto_opts = cmd.fields.get("$auto");
+
+    let mut explicit: Vec<FieldHighlight> = Vec::new();
+    let mut seen: HashSet<XPathId> = HashSet::new();
+
     for (name, opts) in &cmd.fields {
+        if name == "*" || name == "$auto" {
+            continue;
+        }
         let field = policy
             .field_by_path(name)
             .ok_or_else(|| CorelamoError::PathNotIndexed(name.clone()))?;
+        if field.kind != FieldKind::Text {
+            return Err(CorelamoError::InvalidData(format!(
+                "cannot highlight '{name}': only text fields support highlighting"
+            )));
+        }
         let xpath = field.xpath(policy);
-
-        //a field can only be highlighted if the query actually searched it
         if !searched.contains(&xpath) {
             return Err(CorelamoError::InvalidData(format!(
                 "cannot highlight '{name}': it is not a searched field"
             )));
         }
-
-        let analyzer = field_analyzer(field, analyzers).clone();
-        let flattened = field.repeated;
-        let row_keyed = field.row_keyed;
-        fields.push((
-            xpath,
-            field.full_path.clone(),
-            analyzer,
-            opts.clone(),
-            flattened,
-            row_keyed,
-        ));
+        if seen.insert(xpath) {
+            explicit.push(FieldHighlight {
+                xpath,
+                full_path: field.full_path.clone(),
+                analyzer: field_analyzer(field, analyzers).clone(),
+                opts: opts.clone(),
+                flattened: field.repeated,
+                row_keyed: field.row_keyed,
+            });
+        }
     }
-    Ok(Some(fields))
+
+    // remaining searched text fields, defaulted by "$auto" (preferred) or "*"
+    let default_opts = auto_opts.or(star);
+    let mut rest: Vec<FieldHighlight> = Vec::new();
+    if let Some(default_opts) = default_opts {
+        for field in policy.searchable_fields() {
+            let xpath = field.xpath(policy);
+            if !searched.contains(&xpath) || field.kind != FieldKind::Text {
+                continue;
+            }
+            if !seen.insert(xpath) {
+                continue;
+            }
+            rest.push(FieldHighlight {
+                xpath,
+                full_path: field.full_path.clone(),
+                analyzer: field_analyzer(field, analyzers).clone(),
+                opts: default_opts.clone(),
+                flattened: field.repeated,
+                row_keyed: field.row_keyed,
+            });
+        }
+    }
+
+    let auto = if auto_opts.is_some() {
+        Some(rest)
+    } else {
+        explicit.extend(rest);
+        None
+    };
+
+    Ok(Some(HighlightSpec { explicit, auto }))
 }
 
 /// A typed word, analyzed by a group's analyzer, is in no document of that group's fields.

@@ -28,7 +28,6 @@ use core_index::{
 
 use ahash::{HashSet, HashSetExt};
 
-use bincode::{Decode, Encode};
 use core_protocol::{
     command_reponse_definitions::LookupResponse,
     document_out::DocumentOut,
@@ -132,7 +131,7 @@ pub struct DeleteReport {
     pub failures: Vec<DocFailure>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Encode, Decode)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct DocumentInput {
     pub external_id: String,
     pub parsed: ParsedNode,
@@ -146,7 +145,7 @@ pub struct SearchDocumentHit {
     pub internal_id: DocId,
     pub score: f32,
     pub doc: DocumentOut,
-    pub highlights: Vec<String>,
+    pub highlights: IndexMap<String, Vec<String>>,
     //full doc for highlights
     pub full_doc: Option<OwnedValue>,
 }
@@ -311,27 +310,31 @@ impl<S: DocumentStore> SearchDatabase<S> {
 
     #[timed(inserting)]
     pub fn put_document(&mut self, input: DocumentInput, mode: IndexMode) -> io::Result<()> {
-        let internal_id = self.allocate_internal_id()?;
-        if mode == IndexMode::StoreAndIndex {
-            let indexed = index_document(
-                internal_id,
-                &input.parsed,
-                &self.policy,
-                &mut self.array_row_allocator,
-            );
-            self.index_worker
-                .add_indexed_documents_wait(vec![indexed.analyze(&self.analyzer_set)])?;
-        }
-        let doc = StoredDocument {
-            external_id: input.external_id,
-            internal_id,
-            source: Arc::from(input.source),
-            format: input.format,
-        };
-        self.store.put(doc)?;
-        self.store.sync()?;
-        Ok(())
-    }
+     let internal_id = self.allocate_internal_id()?;
+
+     
+
+     if mode == IndexMode::StoreAndIndex {
+         let indexed = index_document(
+             internal_id,
+             &input.parsed,
+             &self.policy,
+             &mut self.array_row_allocator
+         );
+         self.index_worker.add_indexed_documents_wait(
+             vec![indexed.analyze(&self.analyzer_set)]
+         )?;
+     }
+     let doc = StoredDocument {
+         external_id: input.external_id,
+         internal_id,
+         source: Arc::from(input.source),
+         format: input.format,
+     };
+     self.store.put(doc)?;
+     self.store.sync()?;
+     Ok(())
+ }
 
     pub fn begin_import(
         &mut self,
@@ -375,48 +378,95 @@ impl<S: DocumentStore> SearchDatabase<S> {
     }
 
     #[timed(modifying_documents)]
-    pub fn upsert_document(&mut self, input: DocumentInput, mode: IndexMode) -> io::Result<()> {
-        let internal_id = self.allocate_internal_id()?;
-        let external_id = if input.external_id.is_empty() {
-            internal_id.to_string()
-        } else {
-            input.external_id
-        };
-
-        if let Some(old_doc) = self.store.get(&external_id)? {
-            self.index_worker
-                .delete_document_wait(old_doc.internal_id)?;
+    pub fn upsert_documents(
+        &mut self,
+        inputs: Vec<DocumentInput>,
+        mode: IndexMode,
+    ) -> io::Result<()> {
+        if inputs.is_empty() {
+            return Ok(());
         }
+        let mut old_ids = Vec::new();
+        let mut indexed = Vec::with_capacity(inputs.len());
+        let mut stored = Vec::with_capacity(inputs.len());
 
-        if mode == IndexMode::StoreAndIndex {
-            let indexed = index_document(
+        for input in inputs {
+            let internal_id = self.allocate_internal_id()?;
+            let external_id = if input.external_id.is_empty() {
+                internal_id.to_string()
+            } else {
+                input.external_id
+            };
+            if let Some(old_doc) = self.store.get(&external_id)? {
+                old_ids.push(old_doc.internal_id);
+            }
+            if mode == IndexMode::StoreAndIndex {
+                indexed.push(index_document(
+                    internal_id,
+                    &input.parsed,
+                    &self.policy,
+                    &mut self.array_row_allocator,
+                ));
+            }
+            stored.push(StoredDocument {
+                external_id,
                 internal_id,
-                &input.parsed,
-                &self.policy,
-                &mut self.array_row_allocator,
-            );
-            self.index_worker
-                .add_indexed_documents_wait(vec![indexed.analyze(&self.analyzer_set)])?;
+                source: Arc::from(input.source),
+                format: input.format,
+            });
         }
 
-        let doc = StoredDocument {
-            external_id,
-            internal_id,
-            source: Arc::from(input.source),
-            format: input.format,
-        };
-        self.store.put(doc)?;
-        Ok(())
+        // earlier insert batches must reach the worker first
+        self.wait_index_in_flight()?;
+
+        if indexed.is_empty() {
+            // StoreOnly: nothing to add, so the delete publishes on its own
+            self.index_worker.delete_documents_wait(old_ids, true)?;
+        } else {
+            let analyzer = self.analyzer_set.clone();
+            let (analyzed, documents) = mpsc::channel();
+            rayon::spawn(move || {
+                if let Ok(docs) =
+                    panic::catch_unwind(AssertUnwindSafe(|| analyze_batch(&analyzer, &indexed)))
+                {
+                    let _ = analyzed.send(docs);
+                }
+            });
+            // delete without publishing; the add right after it publishes both together
+            let deleted = self
+                .index_worker
+                .delete_documents_deferred(old_ids, false)?;
+            let added = self
+                .index_worker
+                .add_indexed_documents_deferred(documents)?;
+            deleted.wait()?;
+            added.wait()?;
+        }
+
+        self.store.put_batch(stored)
     }
 
     #[timed(modifying_documents)]
-    pub fn delete_document(&mut self, external_id: &str) -> io::Result<()> {
-        if let Some(old_doc) = self.store.get(external_id)? {
-            self.index_worker
-                .delete_document_wait(old_doc.internal_id)?;
+    pub fn delete_documents(&mut self, external_ids: &[String]) -> io::Result<()> {
+        let mut found = Vec::with_capacity(external_ids.len());
+        let mut doc_ids = Vec::with_capacity(external_ids.len());
+        for external_id in external_ids {
+            if let Some(old_doc) = self.store.get(external_id)? {
+                doc_ids.push(old_doc.internal_id);
+                found.push(external_id);
+            }
+        }
+        if doc_ids.is_empty() {
+            return Ok(());
         }
 
-        self.store.delete(external_id)
+        self.wait_index_in_flight()?;
+        self.index_worker.delete_documents_wait(doc_ids, true)?;
+
+        for external_id in found {
+            self.store.delete(external_id)?;
+        }
+        Ok(())
     }
 
     pub fn get_document(&self, external_id: &str) -> io::Result<Option<StoredDocument>> {
