@@ -38,17 +38,6 @@ export default function UploadDocumentPanel({ db, initialMode = "insert" }: Prop
   const upsert = useUpsertDocument(db);
   const replace = useReplaceDocument(db);
 
-  const write = async (docs: JsonObject[]): Promise<number> => {
-    switch (mode) {
-      case "insert":
-        return (await insert.mutateAsync(docs)).data.inserted;
-      case "upsert":
-        return (await upsert.mutateAsync(docs)).data.upserted;
-      case "replace":
-        return (await replace.mutateAsync(docs)).data.replaced;
-    }
-  };
-
   const clearFiles = () => {
     setFiles([]);
     if (inputRef.current) inputRef.current.value = "";
@@ -77,23 +66,46 @@ export default function UploadDocumentPanel({ db, initialMode = "insert" }: Prop
 
     setBusy(true);
     let total = 0;
+    let failed =0;
     let filesDone = 0;
+    let response;
     try {
       for (const { name, docs } of parsedFiles) {
         try {
-          total += await write(docs);
+          switch (mode) {
+            case "insert":
+              response =await insert.mutateAsync(docs);
+              total+=response.data.inserted;
+              failed+=response.data.failed ?? 0;
+              break;
+            case "upsert":
+              response =await upsert.mutateAsync(docs);
+              total+=response.data.upserted;
+              failed+=response.data.failed ?? 0;
+              break;
+            case "replace":
+              response =await replace.mutateAsync(docs);
+              total+=response.data.replaced;
+              failed+=response.data.failed ?? 0;
+              break;
+          }
           filesDone++;
         } catch (err) {
           setError(err);
           setResult(
             filesDone > 0
-              ? `Stopped at ${name}. ${filesDone} file(s) with ${total} document(s) were written before it.`
+              ? `Stopped at ${name}. ${filesDone} file(s) written, ${total} document(s) written, ${failed} documents failed.`
               : null,
           );
           return;
         }
       }
-      setResult(`Wrote ${total} document(s) from ${filesDone} file(s).`);
+      setResult(`Wrote ${total} document(s), ${failed} documents failed, from ${filesDone} file(s).`);
+      setError(
+            failed > 0
+              ? `Failed documents:${response?.data.results?.map((res)=>" id: "+res.id+ "("+res.message+")")}`
+              : null,
+          );
       clearFiles();
     } finally {
       setBusy(false);

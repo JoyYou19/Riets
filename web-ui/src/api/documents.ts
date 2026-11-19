@@ -3,7 +3,7 @@ import type {
   DeleteResponse,
   InsertResponse,
   LookupRequest,
-  PartialReplaceRequest,
+  PartialReplace,
   PartialReplaceResponse,
   ReplaceResponse,
   RetrieveResponse,
@@ -26,7 +26,7 @@ export const deleteDocuments = (db: string, req: string[]) =>
 export const replaceDocument = (db: string, req: Record<string, unknown>[]) =>
   command<ReplaceResponse>(db, "replace", req);
 
-export const partialReplace = (db: string, req: PartialReplaceRequest) =>
+export const partialReplace = (db: string, req: PartialReplace[]) =>
   command<PartialReplaceResponse>(db, "partial-replace", req);
 
 export const upsertDocument = (db: string, req: Record<string, unknown>[]) =>

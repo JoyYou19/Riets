@@ -39,11 +39,10 @@ export interface LookupRequest{
 export type ReplaceResponse=ApiResponse<{
     replaced: number,
     database: string,
+    failed?:number,
+    results?:Results[]
 }>;
 
-export interface PartialReplaceRequest{
-    partial_replaces: PartialReplace[],
-}
 export interface PartialReplace{
     id:string,
     patch: Record<string, unknown>,
@@ -51,9 +50,13 @@ export interface PartialReplace{
 export type PartialReplaceResponse=ApiResponse<{
     partially_replaced: number,
     database: string,
+    failed?:number,
+    results?:Results[]
 }>;
 
 export type UpsertResponse=ApiResponse<{
     upserted: number,
     database: string,
+    failed?:number,
+    results?:Results[]
 }>;

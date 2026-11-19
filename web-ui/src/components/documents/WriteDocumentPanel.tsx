@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useInsertDocument, useReplaceDocument, useUpsertDocument } from "../../hooks/useDocuments";
+import { ApiError } from "../../api/client";
 import { parseJsonObjects, pretty, type JsonObject } from "../../utils/json";
 import Button from "../ui/Button";
 import ErrorMessage from "../ui/ErrorMessage";
@@ -37,6 +38,26 @@ const PLACEHOLDER =
   },
 ]`;
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+function getFailedDocumentsMessage(error: unknown): string | null {
+  if (!(error instanceof ApiError) || !isRecord(error.responseBody)) return null;
+
+  const data = error.responseBody.data;
+  if (!isRecord(data) || typeof data.failed !== "number" || data.failed <= 0) return null;
+
+  const results = Array.isArray(data.results)
+    ? data.results.filter(
+        (result): result is { id: string; message: string } =>
+          isRecord(result) && typeof result.id === "string" && typeof result.message === "string",
+      )
+    : [];
+  return results.length > 0
+    ? `Failed documents:${results.map((res) => ` id: ${res.id}(${res.message})`).join("")}`
+    : `Failed documents: ${data.failed}`;
+}
+
 interface Props {
   db: string;
   initialMode?: WriteMode;
@@ -47,6 +68,7 @@ export default function WriteDocumentPanel({ db, initialMode = "insert", initial
   const [mode, setMode] = useState<WriteMode>(initialMode);
   const [text, setText] = useState(initialDoc ? pretty(initialDoc) : "");
   const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   const insert = useInsertDocument(db);
   const upsert = useUpsertDocument(db);
@@ -58,12 +80,18 @@ export default function WriteDocumentPanel({ db, initialMode = "insert", initial
 
   const submit = async () => {
     if (!parsed.ok) return;
+    setResult(null);
+    setError(null);
     const m = mode === "insert" ? insert : mode === "upsert" ? upsert : replace;
     try {
-      const response =await m.mutateAsync( parsed.value );
-      setResult(response.title)
-    } catch {
-      setResult(`Error: ${m.error?.message || "Unknown error"}`);
+      const response = await m.mutateAsync(parsed.value);
+      setResult(response.title);
+      if (response.data.failed) {
+        const failures = response.data.results?.map((res) => ` id: ${res.id}(${res.message})`).join("");
+        setError(failures ? `Failed documents:${failures}` : `Failed documents: ${response.data.failed}`);
+      }
+    } catch (err) {
+      setError(getFailedDocumentsMessage(err) ?? err);
     }
   };
 
@@ -101,7 +129,7 @@ export default function WriteDocumentPanel({ db, initialMode = "insert", initial
           rows={12}
           placeholder={PLACEHOLDER}
         />
-        <ErrorMessage error={current.error} />
+        <ErrorMessage error={error} />
         {result && <SuccessMessage>{result}</SuccessMessage>}
         <div className="flex justify-end">
           <Button type="submit" variant="primary" disabled={!parsed.ok} loading={current.isPending}>

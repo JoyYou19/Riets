@@ -8,15 +8,20 @@ export class ApiError extends Error {
   status: number;
   title: string;
   requestId?: string;
+  responseBody?: unknown;
 
-  constructor(status: number, title: string, message: string, requestId?: string) {
+  constructor(status: number, title: string, message: string, requestId?: string, responseBody?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.title = title;
     this.requestId = requestId;
+    this.responseBody = responseBody;
   }
 }
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
 
 let authToken: string | null = null;
 let onUnauthorized: (() => void) | null = null;
@@ -65,17 +70,20 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     let title = res.statusText || "Request failed";
     let message = title;
     let requestId: string | undefined;
+    let responseBody: unknown;
     try {
-      const err = (await res.json()) as { title?: string; detail?: string; request_id?: string };
-      title = err.title ?? title;
-      message = err.detail ?? title;
-      requestId = err.request_id;
+      responseBody = await res.json();
+      if (isRecord(responseBody)) {
+        title = typeof responseBody.title === "string" ? responseBody.title : title;
+        message = typeof responseBody.detail === "string" ? responseBody.detail : title;
+        requestId = typeof responseBody.request_id === "string" ? responseBody.request_id : undefined;
+      }
     } catch {
       /* body wasn't JSON */
     }
 
     if (res.status === 401 && authToken && onUnauthorized) onUnauthorized();
-    throw new ApiError(res.status, title, message, requestId);
+    throw new ApiError(res.status, title, message, requestId, responseBody);
   }
 
   if (res.status === 204) return undefined as T;
