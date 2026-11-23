@@ -1,12 +1,11 @@
-import type { RetrieveDocument } from "../../types/document";
+import type { SearchHit } from "../../types/search";
 import DocumentCard from "../documents/DocumentCard";
 import EmptyState from "../ui/EmptyState";
 import Spinner from "../ui/Spinner";
 
 interface Props {
-  hits: RetrieveDocument[];
+  hits: SearchHit[];
   timeTaken: string;
-  /** True while a newer search is loading (old results stay visible meanwhile). */
   refreshing: boolean;
 }
 
@@ -20,7 +19,9 @@ export default function SearchResults({ hits, timeTaken, refreshing }: Props) {
       {hits.length === 0 ? (
         <EmptyState title="No matches">Try a different query.</EmptyState>
       ) : (
-        hits.map((doc, i) => <DocumentCard key={doc.id ?? i} doc={doc} label={`#${i + 1}`} />)
+        hits.map((hit, i) => (
+          <DocumentCard key={hit.id} doc={{ id: hit.id, data: hit.data }} label={`#${i + 1}`} />
+        ))
       )}
     </div>
   );

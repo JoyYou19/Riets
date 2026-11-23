@@ -11,6 +11,8 @@ import SearchPage from "./pages/SearchPage";
 import UsersPage from "./pages/UsersPage";
 import PolicyPage from "./pages/PolicyPage"
 import DatabaseConfigPage from "./pages/DatabaseConfigPage"
+import DatabaseBackupsPage from "./pages/DatabaseBackupsPage"
+import DatabaseLogsPage from "./pages/DatabaseLogsPage"
 import RietsConfigPage from "./pages/RietsConfigPage"
 
 
@@ -30,14 +32,15 @@ export default function App() {
       >
         <Route index element={<Navigate to="/databases" replace />} />
         <Route path="databases" element={<DatabasesPage />} />
-
-        {/* One database: shared header + tabs, the tab content goes in DatabaseLayout's <Outlet /> */}
         <Route path="databases/:name" element={<DatabaseLayout />}>
           <Route index element={<DatabaseOverviewPage />} />
           <Route path="documents" element={<DocumentsPage />} />
           <Route path="search" element={<SearchPage />} />
           <Route path="policy" element={<PolicyPage />} />
           <Route path="db_config" element={<DatabaseConfigPage />} />
+          <Route path="backups" element={<DatabaseBackupsPage />} />
+          <Route path="logs" element={<DatabaseLogsPage />} />
+
         </Route>
 
         <Route path="users" element={<UsersPage />} />

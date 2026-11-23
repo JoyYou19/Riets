@@ -6,7 +6,6 @@ import ErrorMessage from "../ui/ErrorMessage";
 import RunningBadge from "./RunningBadge";
 
 export default function DatabaseList({ databases }: { databases: DatabaseSummary[] }) {
-  // One mutation for the whole table; `variables` tells us which row it's working on.
   const action = useDatabaseAction();
   const busyName = action.isPending ? action.variables?.name : undefined;
 

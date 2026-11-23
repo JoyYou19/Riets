@@ -60,11 +60,16 @@ export default function DatabaseLayout() {
           <NavLink to={`${base}/search`} className={tabClass}>
             Search
           </NavLink>
+          <NavLink to={`${base}/backups`} className={tabClass}>
+            Backups
+          </NavLink>
+          <NavLink to={`${base}/logs`} className={tabClass}>
+            Logs
+          </NavLink>
         </nav>
       </header>
 
       <div className="px-4 py-6 sm:px-8">
-        {/* key={name}: switching databases gives the page fresh state (empty forms, no old results) */}
         <Outlet key={name} />
       </div>
     </div>

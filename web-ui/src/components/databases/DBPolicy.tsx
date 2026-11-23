@@ -32,8 +32,45 @@ export default function DBPolicy({ db_policy, db }: Props) {
 
   const [selectedCharFilter, setSelectedCharFilter]=useState<Record<string, CharFilter|undefined>>({});
 
-
   const [prevPolicy, setPrevPolicy] = useState(db_policy);
+
+  const defaultPolicy:Policy={
+    "analyzers": {
+      "$default": {
+        "tokenizer": "word_delimiter",
+        "stemming": "english",
+        "lowercase": true,
+        "ascii_folding": false,
+        "stopwords": null,
+        "min_length": 1,
+        "max_length": 40,
+        "preserve_original": true,
+        "literal_symbols": [
+          "_"
+        ],
+        "char_filters": []
+      }
+    },
+    "document": {
+      "body": {
+        "$type": "text"
+      },
+      "id": {
+        "$type": "id_auto"
+      },
+      "title": {
+        "$type": "text",
+        "$weight": {
+          "min": 65,
+          "max": 90
+        }
+      },
+      "year": {
+        "$type": "int",
+        "$searchable": true
+      }
+    }
+  }
 
   if (db_policy !== prevPolicy) {
     setPrevPolicy(db_policy);
@@ -139,6 +176,11 @@ export default function DBPolicy({ db_policy, db }: Props) {
             {dirty && <p className="text-xs text-amber-700">Unsaved changes</p>}
         </div>
         <div className="flex gap-2">
+            {((!same(policy, defaultPolicy)&&!same(defaultPolicy, db_policy))||literalSymbolsDirty||stopwordsDirty) && (
+            <Button onClick={() =>{ setPolicy(defaultPolicy); setAddFieldResult(null); setAddFieldError(null); setLiteralSymbols({}); setStopwords({}); setStopwordsCustom({});}} disabled={isSaving}>
+              Reset to default policy
+            </Button>
+            )}
             {dirty && (
             <Button onClick={() =>{ setPolicy(db_policy); setAddFieldResult(null); setAddFieldError(null); setLiteralSymbols({}); setStopwords({}); setStopwordsCustom({});}} disabled={isSaving}>
               Discard
@@ -271,7 +313,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
               <div key={name} className="min-w-0 rounded-xl border border-gray-200 p-4">
                 <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-gray-100 pb-3">
                   <p className="mb-2 break-all text-sm font-semibold text-gray-900">{name}</p>
-                  <Button variant="danger" size="sm" className="shrink-0" onClick={() => update((draft) => { delete draft.analyzers[name]; })}>Delete</Button>
+                  {name!="$default"&&<Button variant="danger" size="sm" className="shrink-0" onClick={() => update((draft) => { delete draft.analyzers[name]; })}>Delete</Button>}
                 </div>
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">

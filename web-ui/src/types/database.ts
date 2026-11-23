@@ -98,7 +98,7 @@ export interface Analyzer{
 }
 
 export const FIELD_TYPES = [
-  "none", "text", "integer", "float", "date",
+  "none", "text", "int", "float", "date",
   "id", "id_auto", "struct", "bool",
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
@@ -121,6 +121,7 @@ export interface DatabaseConfig {
     dead_file_treshold: number,//nakotne fix spelling
     bootable: boolean,
     sync_mode: SyncMode,
+    skip_unreplayable_wal_records: boolean,
     runtime: {
         flush_threshold: number,
         indexing_batch_size: number,

@@ -5,7 +5,7 @@ import { keys } from "./queryKeys";
 
 /**
  * data is { hits, timeTaken }: the result documents plus the server's time_taken.
- * - Doesn't fire for an empty query.
+ * - Doesn't fire while req.query is undefined (nothing to search yet).
  * - Keeps showing the previous results while a new query loads (no flicker).
  * - Cancels the in-flight request when the query changes (via `signal`).
  * Debounce the text in the page (useDebounce) before building `req`.
@@ -15,6 +15,6 @@ export const useSearch = (db: string, req: SearchRequest) =>
     queryKey: keys.search(db, req),
     queryFn: ({ signal }) => search(db, req, signal),
     select: (res) => ({ hits: res.data, timeTaken: res.time_taken }),
-    enabled: !!db && req.query.trim().length > 0,
+    enabled: !!db && req.query !== undefined, // undefined = nothing typed yet (an explicit match-all would be "")
     placeholderData: keepPreviousData,
   });

@@ -51,6 +51,64 @@ export default function DBConfig({ configuration, db }: Props) {
   const cascadeValues = Object.values(config.search.cascade);
   const cascadeHasDuplicates = new Set(cascadeValues).size !== cascadeValues.length;
 
+  const defaultConfig:DatabaseConfig={ 
+    "enable_background_compaction": true,
+    "dead_file_treshold": 0.5,
+    "bootable": true,
+    "sync_mode": "Manual",
+    "skip_unreplayable_wal_records": false,
+    "runtime": {
+      "flush_threshold": 134217728,
+      "indexing_batch_size": 100000,
+      "compaction": {
+        "max_segments_per_compaction": 16,
+        "compact_when_segments_at_least": 2,
+        "size_ratio": 2,
+        "min_width": 4,
+        "max_segments": 10,
+        "idle_merge_after": {
+          "secs": 10,
+          "nanos": 0
+        }
+      }
+    },
+    "compaction_interval": {
+      "secs": 30,
+      "nanos": 0
+    },
+    "incremental_backup_interval": {
+      "secs": 3600,
+      "nanos": 0
+    },
+    "full_backup_interval":{
+      "secs": 86400,
+      "nanos": 0
+    },
+    "backup_lifetime": {
+      "secs": 604800,
+      "nanos": 0 },
+      "embed": {
+        "max_docs_per_round": 10000,
+        "embed_batch": 1024,
+        "wait_for_load": true,
+        "round_time_budget": {
+          "secs": 120,
+          "nanos": 0
+        }
+      },
+      "search": {
+        "cascade": {
+          "name": 1,
+          "exact": 2,
+          "phrase": 3,
+          "fuzzy": 4,
+          "all": 5,
+          "all_but_one": 6,
+          "any": 7
+        }
+      }
+    };
+
   return (
     <form
       className="rounded-lg border border-gray-200 bg-white"
@@ -65,6 +123,11 @@ export default function DBConfig({ configuration, db }: Props) {
           {dirty && <p className="text-xs text-amber-700">Unsaved changes</p>}
         </div>
         <div className="flex gap-2">
+          {!same(config, defaultConfig)&& !same(defaultConfig, configuration) && (
+          <Button onClick={() =>{ setConfig(defaultConfig)}} disabled={isSaving}>
+            Reset to default configuration
+          </Button>
+          )}
           {dirty && (
             <Button onClick={() => setConfig(configuration)} disabled={isSaving}>
               Discard
@@ -101,6 +164,11 @@ export default function DBConfig({ configuration, db }: Props) {
             value={config.sync_mode}
             options={SYNC_MODES}
             onChange={(v) => update((c) => void (c.sync_mode = v))}
+          />
+          <CheckboxField
+            label="Skip unreplayable wal records"
+            checked={config.skip_unreplayable_wal_records}
+            onChange={(v) => update((c) => void (c.skip_unreplayable_wal_records = v))}
           />
         </Section>
 

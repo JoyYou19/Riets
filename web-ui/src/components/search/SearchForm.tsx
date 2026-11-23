@@ -1,66 +1,225 @@
+import { useId } from "react";
+import { FUZZINESS, type Fuzziness, type QueryNode } from "../../types/search";
+import {
+  childrenOf,
+  COMBINATOR_KINDS,
+  convert,
+  fuzzinessOf,
+  isCombinator,
+  KIND_LABELS,
+  kindOf,
+  LEAF_KINDS,
+  makeCombinator,
+  textOf,
+  withFuzziness,
+  withText,
+  type CombinatorKind,
+  type NodeKind,
+} from "../../utils/query";
+import Button from "../ui/Button";
+
 interface Props {
-  query: string;
-  onQueryChange: (q: string) => void;
+  query: QueryNode;
+  onQueryChange: (q: QueryNode) => void;
   docs: number;
   onDocsChange: (n: number) => void;
-  sortMode: string;
-  onSortModeChange: (mode: string) => void;
 }
 
-const DOC_COUNTS = [10, 20, 50, 100];
+const inputClass =
+  "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500";
 
-const fieldClass =
-  "rounded-md border border-gray-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500";
-
-/** Purely presentational: it holds no state, the page owns the values. */
-export default function SearchForm({ query, onQueryChange, docs, onDocsChange, sortMode, onSortModeChange }: Props) {
+export default function SearchForm({ query, onQueryChange, docs, onDocsChange }: Props) {
   return (
-    <div className="flex flex-wrap items-end gap-3">
-      <div className="min-w-64 flex-1">
-        <label htmlFor="search-query" className="mb-1 block text-sm font-medium text-gray-700">
-          Query
-        </label>
-        <input
-          id="search-query"
-          type="search"
-          value={query}
-          onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="Search…"
-          autoFocus
-          className={`w-full font-mono ${fieldClass}`}
-        />
-      </div>
+    <div className="flex flex-wrap items-start gap-4">
+      <fieldset className="min-w-0 flex-1 basis-96">
+        <legend className="mb-1 text-sm font-medium text-gray-700">Query</legend>
+        <QueryBox query={query} onQueryChange={onQueryChange} depth={0} />
+      </fieldset>
       <div>
         <label htmlFor="search-docs" className="mb-1 block text-sm font-medium text-gray-700">
           Results
         </label>
-        <select
+        <input
           id="search-docs"
+          className={`${inputClass} w-20`}
+          type="number"
+          min={1}
           value={docs}
-          onChange={(e) => onDocsChange(Number(e.target.value))}
-          className={fieldClass}
-        >
-          {DOC_COUNTS.map((n) => (
-            <option key={n} value={n}>
-              {n}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div>
-        <label htmlFor="search-sort" className="mb-1 block text-sm font-medium text-gray-700">
-          Sort mode
-        </label>
-        <select
-          id="search-sort"
-          value={sortMode}
-          onChange={(e) => onSortModeChange(e.target.value)}
-          className={`w-36 font-mono ${fieldClass}`}
-        >
-          <option value="blend">Blend</option>
-          <option value="strict">Strict</option>
-        </select>
+          onChange={(e) => {
+            const n = e.target.valueAsNumber;
+            if (Number.isInteger(n) && n >= 1) onDocsChange(n); // ignore "" and 0 mid-typing
+          }}
+        />
       </div>
     </div>
   );
 }
+
+interface QueryBoxProps {
+  query: QueryNode;
+  onQueryChange: (q: QueryNode) => void;
+  onRemove?: () => void;
+  depth: number;
+}
+
+/** One node of the query. Groups (AND/OR/WAND) render a QueryBox for each item, so it nests. */
+function QueryBox({ query, onQueryChange, onRemove, depth }: QueryBoxProps) {
+  const id = useId();
+  const kind = kindOf(query);
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor={`${id}-kind`} className="sr-only">
+          Match type
+        </label>
+        <select
+          id={`${id}-kind`}
+          value={kind}
+          onChange={(e) => {
+            const next = [...LEAF_KINDS, ...COMBINATOR_KINDS].find((k) => k === e.target.value);
+            if (next) onQueryChange(convert(query, next));
+          }}
+          className={`${inputClass} w-44`}
+        >
+          <optgroup label="Match">
+            {LEAF_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {KIND_LABELS[k]}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="Group">
+            {COMBINATOR_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {KIND_LABELS[k]}
+              </option>
+            ))}
+          </optgroup>
+        </select>
+
+        {!isCombinator(query) && (
+          <>
+            <label htmlFor={`${id}-text`} className="sr-only">
+              Search text
+            </label>
+            <input
+              id={`${id}-text`}
+              type="search"
+              value={textOf(query)}
+              onChange={(e) => onQueryChange(withText(query, e.target.value))}
+              placeholder={PLACEHOLDERS[kind]}
+              autoFocus={depth === 0}
+              className={`${inputClass} min-w-40 flex-1 font-mono`}
+            />
+          </>
+        )}
+
+        {kind === "fuzzy" && (
+          <>
+            <label htmlFor={`${id}-fuzz`} className="sr-only">
+              Fuzziness
+            </label>
+            <select
+              id={`${id}-fuzz`}
+              value={fuzzinessOf(query) ?? ""}
+              onChange={(e) => {
+                const f =
+                  e.target.value === ""
+                    ? undefined
+                    : FUZZINESS.find((value) => String(value) === e.target.value);
+                onQueryChange(withFuzziness(query, f));
+              }}
+              className={`${inputClass} w-32`}
+              title="Max edit distance"
+            >
+              <option value="">default</option>
+              {FUZZINESS.map((f) => (
+                <option key={f} value={f}>
+                  {f === "auto" ? "auto" : `${f} edit${f === 1 ? "" : "s"}`}
+                </option>
+              ))}
+            </select>
+            {/* TODO fuzzy optioni parejie */}
+            {/* <label htmlFor={`${id}-prefix`} className="sr-only">
+              Fuzziness
+            </label>
+            <select
+              id={`${id}-fuzz`}
+              value={fuzzinessOf(query) ?? ""}
+              onChange={(e) => {
+                const f =
+                  e.target.value === ""
+                    ? undefined
+                    : FUZZINESS.find((value) => String(value) === e.target.value);
+                onQueryChange(withFuzziness(query, f));
+              }}
+              className={`${inputClass} w-32`}
+              title="Max edit distance"
+            >
+              <option value="">default</option>
+              {FUZZINESS.map((f) => (
+                <option key={f} value={f}>
+                  {f === "auto" ? "auto" : `${f} edit${f === 1 ? "" : "s"}`}
+                </option>
+              ))}
+            </select> */}
+          </>
+        )}
+
+        {onRemove && (
+          <Button size="sm" variant="ghost" onClick={onRemove} aria-label="Remove this part" title="Remove">
+            ✕
+          </Button>
+        )}
+      </div>
+
+      {isCombinator(query) && (
+        <GroupItems query={query} kind={kind as CombinatorKind} onQueryChange={onQueryChange} depth={depth} />
+      )}
+    </div>
+  );
+}
+
+function GroupItems({
+  query,
+  kind,
+  onQueryChange,
+  depth,
+}: {
+  query: Parameters<typeof childrenOf>[0];
+  kind: CombinatorKind;
+  onQueryChange: (q: QueryNode) => void;
+  depth: number;
+}) {
+  const items = childrenOf(query);
+  const setItems = (next: QueryNode[]) => onQueryChange(makeCombinator(kind, next));
+
+  return (
+    <div className="ml-3 space-y-2 border-l-2 border-gray-200 pl-3">
+      {items.map((child, i) => (
+        <QueryBox
+          key={i}
+          query={child}
+          depth={depth + 1}
+          onQueryChange={(updated) => setItems(items.map((c, j) => (j === i ? updated : c)))}
+          onRemove={() => setItems(items.filter((_, j) => j !== i))}
+        />
+      ))}
+      {items.length === 0 && <p className="text-xs text-gray-500">Empty group, add something to match.</p>}
+      <Button size="sm" variant="ghost" className="text-blue-700" onClick={() => setItems([...items, ""])}>
+        + Add
+      </Button>
+    </div>
+  );
+}
+
+const PLACEHOLDERS: Record<NodeKind, string> = {
+  text: "spiderman tom holand",
+  exact: "Drama",
+  fuzzy: "braev",
+  phrase: "new york",
+  AND: "",
+  OR: "",
+  WAND: "",
+};
