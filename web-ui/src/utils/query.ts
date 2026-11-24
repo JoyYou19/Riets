@@ -101,14 +101,42 @@ export function fuzzinessOf(node: QueryNode): Fuzziness | undefined {
   if (typeof node === "object" && "fuzzy" in node && typeof node.fuzzy === "object") return node.fuzzy.fuzziness;
   return undefined;
 }
+export function prefixLenOf(node: QueryNode): number | undefined {
+  return typeof node === "object" && "fuzzy" in node && typeof node.fuzzy === "object"
+    ? node.fuzzy.prefix_length
+    : undefined;
+}
+export function maxExpansionsOf(node: QueryNode): number | undefined {
+  return typeof node === "object" && "fuzzy" in node && typeof node.fuzzy === "object"
+    ? node.fuzzy.max_expansions
+    : undefined;
+}
 
 export function withFuzziness(node: QueryNode, fuzziness: Fuzziness | undefined): QueryNode {
   const value = textOf(node);
-  if (fuzziness===undefined) return { fuzzy: value }; // back to the short string form
   const opts: FuzzyOptions =
     typeof node === "object" && "fuzzy" in node && typeof node.fuzzy === "object" ? node.fuzzy : { value };
+  if (fuzziness===undefined && opts.prefix_length===undefined &&opts.max_expansions===undefined) return { fuzzy: value }; // back to the short string form
   return { fuzzy: { ...opts, value, fuzziness } };
 }
+
+export function withPrefixLen(node: QueryNode, prefix_length: number|undefined): QueryNode {
+  const value = textOf(node);
+  const opts: FuzzyOptions =
+    typeof node === "object" && "fuzzy" in node && typeof node.fuzzy === "object" ? node.fuzzy : { value };
+  if (prefix_length===undefined&& opts.fuzziness===undefined &&opts.max_expansions===undefined) return { fuzzy: value }; // back to the short string form
+  return { fuzzy: { ...opts, value, prefix_length } };
+}
+
+export function withMaxExpansions(node: QueryNode, max_expansions: number|undefined): QueryNode {
+  const value = textOf(node);
+  const opts: FuzzyOptions =
+    typeof node === "object" && "fuzzy" in node && typeof node.fuzzy === "object" ? node.fuzzy : { value };
+  if (max_expansions===undefined&& opts.fuzziness===undefined &&opts.prefix_length===undefined) return { fuzzy: value }; // back to the short string form
+  return { fuzzy: { ...opts, value, max_expansions } };
+}
+
+
 
 /**
  * What's actually sent: blank leaves and empty groups are dropped, and text is trimmed.

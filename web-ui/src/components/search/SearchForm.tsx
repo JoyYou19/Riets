@@ -5,6 +5,8 @@ import {
   COMBINATOR_KINDS,
   convert,
   fuzzinessOf,
+  prefixLenOf,
+  maxExpansionsOf,
   isCombinator,
   KIND_LABELS,
   kindOf,
@@ -12,6 +14,8 @@ import {
   makeCombinator,
   textOf,
   withFuzziness,
+  withMaxExpansions,
+  withPrefixLen,
   withText,
   type CombinatorKind,
   type NodeKind,
@@ -140,30 +144,36 @@ function QueryBox({ query, onQueryChange, onRemove, depth }: QueryBoxProps) {
                 </option>
               ))}
             </select>
-            {/* TODO fuzzy optioni parejie */}
-            {/* <label htmlFor={`${id}-prefix`} className="sr-only">
-              Fuzziness
+            <label htmlFor={`${id}-prefix`} className="sr-only">
+              Prefix length
             </label>
-            <select
-              id={`${id}-fuzz`}
-              value={fuzzinessOf(query) ?? ""}
+            <input
+              type="number"
+              id={`${id}-prefix`}
+              value={prefixLenOf(query) ?? 0}
               onChange={(e) => {
-                const f =
-                  e.target.value === ""
-                    ? undefined
-                    : FUZZINESS.find((value) => String(value) === e.target.value);
-                onQueryChange(withFuzziness(query, f));
+                const f =Number(e.target.value) == 0 ? undefined: Number(e.target.value);
+                onQueryChange(withPrefixLen(query, f));
               }}
               className={`${inputClass} w-32`}
-              title="Max edit distance"
+              title="prefix length"
             >
-              <option value="">default</option>
-              {FUZZINESS.map((f) => (
-                <option key={f} value={f}>
-                  {f === "auto" ? "auto" : `${f} edit${f === 1 ? "" : "s"}`}
-                </option>
-              ))}
-            </select> */}
+            </input>
+            <label htmlFor={`${id}-expansions`} className="sr-only">
+              Max expansions
+            </label>
+            <input
+              type="number"
+              id={`${id}-expansions`}
+              value={maxExpansionsOf(query) ?? 50}
+              onChange={(e) => {
+                const f =Number(e.target.value) == 50 ? undefined: Number(e.target.value);
+                onQueryChange(withMaxExpansions(query, f));
+              }}
+              className={`${inputClass} w-32`}
+              title="prefix length"
+            >
+            </input>
           </>
         )}
 
