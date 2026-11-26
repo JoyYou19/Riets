@@ -15,6 +15,6 @@ export const useSearch = (db: string, req: SearchRequest) =>
     queryKey: keys.search(db, req),
     queryFn: ({ signal }) => search(db, req, signal),
     select: (res) => ({ hits: res.data, timeTaken: res.time_taken }),
-    enabled: !!db && req.query !== undefined, // undefined = nothing typed yet (an explicit match-all would be "")
+    enabled: !!db && req.query !== undefined,
     placeholderData: keepPreviousData,
   });

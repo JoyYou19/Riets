@@ -24,7 +24,6 @@ export interface FuzzyOptions {
 
 
 export type LeafQuery =
-  // | { term: string }
   | { exact: string }
   | { fuzzy: string | FuzzyOptions }
   | { phrase: string};
@@ -34,7 +33,8 @@ export type CombinatorQuery =
   | { OR: QueryNode[]}
   | { WAND: QueryNode[]};
 
-export type QueryNode = LeafQuery | CombinatorQuery | string;
+export type MatchAllQuery = Record<string, never>;
+export type QueryNode = LeafQuery | CombinatorQuery | MatchAllQuery | string;
 
 export type RangeString =
   | `${number}..${number}`
@@ -49,7 +49,7 @@ export type FilterValue =
   | string
   | number
   | boolean
-  | Exclude<LeafQuery, string>
+  | LeafQuery
   | { range: RangeString }
   | { same_element: Record<string, FilterValue> };
 

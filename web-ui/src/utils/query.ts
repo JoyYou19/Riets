@@ -1,17 +1,20 @@
-import type { CombinatorQuery, FuzzyOptions, Fuzziness, LeafQuery, QueryNode } from "../types/search";
+import type { CombinatorQuery, FuzzyOptions, Fuzziness, LeafQuery, MatchAllQuery, QueryNode } from "../types/search";
 
 // One "kind" per node, so the form needs a single type picker instead of two selects.
 export const LEAF_KINDS = ["text", "exact", "fuzzy", "phrase"] as const;
 export const COMBINATOR_KINDS = ["AND", "OR", "WAND"] as const;
+export const MATCH_ALL = ["all"] as const;
 export type LeafKind = (typeof LEAF_KINDS)[number];
 export type CombinatorKind = (typeof COMBINATOR_KINDS)[number];
-export type NodeKind = LeafKind | CombinatorKind;
+export type MatchAll = (typeof MATCH_ALL)[number];
+export type NodeKind = LeafKind | CombinatorKind | MatchAll;
 
 export const KIND_LABELS: Record<NodeKind, string> = {
   text: "Words",
   exact: "Exact",
   fuzzy: "Fuzzy",
   phrase: "Phrase",
+  all: "All",
   AND: "All of (AND)",
   OR: "Any of (OR)",
   WAND: "Best match (WAND)",
@@ -20,11 +23,16 @@ export const KIND_LABELS: Record<NodeKind, string> = {
 export const isCombinator = (node: QueryNode): node is CombinatorQuery =>
   typeof node === "object" && ("AND" in node || "OR" in node || "WAND" in node);
 
+export const isMatchAllQuery = (node: QueryNode): node is MatchAllQuery =>
+  typeof node === "object" && node !== null && Object.keys(node).length === 0;
+
 export const isCombinatorKind = (kind: NodeKind): kind is CombinatorKind =>
   (COMBINATOR_KINDS as readonly string[]).includes(kind);
 
 export function kindOf(node: QueryNode): NodeKind {
+  if (node === undefined) return "all";
   if (typeof node === "string") return "text";
+  if (isMatchAllQuery(node)) return "all";
   if ("AND" in node) return "AND";
   if ("OR" in node) return "OR";
   if ("WAND" in node) return "WAND";
@@ -51,14 +59,17 @@ export function makeCombinator(kind: CombinatorKind, children: QueryNode[]): Com
 }
 
 export function textOf(node: QueryNode): string {
+  if (node === undefined) return "";
   if (typeof node === "string") return node;
+  if (isMatchAllQuery(node)) return "";
   if (isCombinator(node)) {
     const first = childrenOf(node)[0];
     return first === undefined ? "" : textOf(first);
   }
   if ("exact" in node) return node.exact;
   if ("phrase" in node) return node.phrase;
-  return typeof node.fuzzy === "string" ? node.fuzzy : node.fuzzy.value;
+  if (typeof node.fuzzy === "string") return node.fuzzy;
+  return node.fuzzy?.value ?? "";
 }
 
 export function makeLeaf(kind: LeafKind, text: string): QueryNode {
@@ -75,7 +86,8 @@ export function makeLeaf(kind: LeafKind, text: string): QueryNode {
 }
 
 /** New text, same kind. Fuzzy keeps its options (fuzziness etc.). */
-export function withText(node: LeafQuery | string, text: string): QueryNode {
+export function withText(node: LeafQuery | string | undefined, text: string): QueryNode {
+  if (node === undefined) return text;
   if (typeof node === "object" && "fuzzy" in node && typeof node.fuzzy === "object") {
     return { fuzzy: { ...node.fuzzy, value: text } };
   }
@@ -90,8 +102,12 @@ export function withText(node: LeafQuery | string, text: string): QueryNode {
  * - group → leaf: takes the first item's text
  */
 export function convert(node: QueryNode, kind: NodeKind): QueryNode {
+  if (kind === "all") return {};
   if (isCombinatorKind(kind)) {
-    return makeCombinator(kind, isCombinator(node) ? childrenOf(node) : [node]);
+    return makeCombinator(
+      kind,
+      node === undefined || isMatchAllQuery(node) ? [] : isCombinator(node) ? childrenOf(node) : [node],
+    );
   }
   return makeLeaf(kind, textOf(node));
 }
@@ -143,6 +159,8 @@ export function withMaxExpansions(node: QueryNode, max_expansions: number|undefi
  * Returns undefined when nothing is left, i.e. nothing to search for yet.
  */
 export function cleanQuery(node: QueryNode): QueryNode | undefined {
+  if (node === undefined) return undefined;
+  if (isMatchAllQuery(node)) return {};
   if (isCombinator(node)) {
     const kids = childrenOf(node)
       .map(cleanQuery)
@@ -176,7 +194,7 @@ export function writeQuery(next: URLSearchParams, node: QueryNode) {
   next.delete("q");
   next.delete("query");
   if (typeof node === "string") {
-    if (node) next.set("q", node);
+    next.set("q", node);
   } else {
     next.set("query", JSON.stringify(node));
   }

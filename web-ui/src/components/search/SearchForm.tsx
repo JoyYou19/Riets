@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { FUZZINESS, type Fuzziness, type QueryNode } from "../../types/search";
+import { FUZZINESS, type QueryNode } from "../../types/search";
 import {
   childrenOf,
   COMBINATOR_KINDS,
@@ -8,10 +8,12 @@ import {
   prefixLenOf,
   maxExpansionsOf,
   isCombinator,
+  isMatchAllQuery,
   KIND_LABELS,
   kindOf,
   LEAF_KINDS,
   makeCombinator,
+  MATCH_ALL,
   textOf,
   withFuzziness,
   withMaxExpansions,
@@ -27,12 +29,14 @@ interface Props {
   onQueryChange: (q: QueryNode) => void;
   docs: number;
   onDocsChange: (n: number) => void;
+  offset: number;
+  onOffsetChange: (n: number) => void;
 }
 
 const inputClass =
   "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500";
 
-export default function SearchForm({ query, onQueryChange, docs, onDocsChange }: Props) {
+export default function SearchForm({ query, onQueryChange, docs, onDocsChange, offset, onOffsetChange }: Props) {
   return (
     <div className="flex flex-wrap items-start gap-4">
       <fieldset className="min-w-0 flex-1 basis-96">
@@ -52,6 +56,22 @@ export default function SearchForm({ query, onQueryChange, docs, onDocsChange }:
           onChange={(e) => {
             const n = e.target.valueAsNumber;
             if (Number.isInteger(n) && n >= 1) onDocsChange(n); // ignore "" and 0 mid-typing
+          }}
+        />
+      </div>
+      <div>
+        <label htmlFor="search-offset" className="mb-1 block text-sm font-medium text-gray-700">
+          Offset
+        </label>
+        <input
+          id="search-offset"
+          className={`${inputClass} w-20`}
+          type="number"
+          min={0}
+          value={offset}
+          onChange={(e) => {
+            const n = e.target.valueAsNumber;
+            if (Number.isInteger(n) && n >= 0) onOffsetChange(n);
           }}
         />
       </div>
@@ -79,14 +99,15 @@ function QueryBox({ query, onQueryChange, onRemove, depth }: QueryBoxProps) {
         </label>
         <select
           id={`${id}-kind`}
-          value={kind}
+          value={kind ?? "all"}
           onChange={(e) => {
-            const next = [...LEAF_KINDS, ...COMBINATOR_KINDS].find((k) => k === e.target.value);
+            const next = [...LEAF_KINDS, ...COMBINATOR_KINDS, ...MATCH_ALL].find((k) => k === e.target.value);
             if (next) onQueryChange(convert(query, next));
           }}
           className={`${inputClass} w-44`}
         >
           <optgroup label="Match">
+            <option value="all">All</option>
             {LEAF_KINDS.map((k) => (
               <option key={k} value={k}>
                 {KIND_LABELS[k]}
@@ -102,7 +123,7 @@ function QueryBox({ query, onQueryChange, onRemove, depth }: QueryBoxProps) {
           </optgroup>
         </select>
 
-        {!isCombinator(query) && (
+        {query !== undefined && !isMatchAllQuery(query) && !isCombinator(query) && (
           <>
             <label htmlFor={`${id}-text`} className="sr-only">
               Search text
@@ -112,7 +133,7 @@ function QueryBox({ query, onQueryChange, onRemove, depth }: QueryBoxProps) {
               type="search"
               value={textOf(query)}
               onChange={(e) => onQueryChange(withText(query, e.target.value))}
-              placeholder={PLACEHOLDERS[kind]}
+              placeholder={kind ? PLACEHOLDERS[kind] : ""}
               autoFocus={depth === 0}
               className={`${inputClass} min-w-40 flex-1 font-mono`}
             />
@@ -225,6 +246,7 @@ function GroupItems({
 }
 
 const PLACEHOLDERS: Record<NodeKind, string> = {
+  all: "",
   text: "spiderman tom holand",
   exact: "Drama",
   fuzzy: "braev",

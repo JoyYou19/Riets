@@ -6,10 +6,14 @@ import ErrorMessage from "../components/ui/ErrorMessage";
 import Loading from "../components/ui/Loading";
 import { useDebounce } from "../hooks/useDebounce";
 import { useSearch } from "../hooks/useSearch";
-import type { QueryNode } from "../types/search";
+import type { QueryNode, SearchRequest } from "../types/search";
 import { cleanQuery, readQuery, writeQuery } from "../utils/query";
 
-const DEFAULT_DOCS = 10; // the server's default
+const SEARCH_DEFAULTS = {
+  docs: 10,
+  offset: 0,
+  wildcard_enabled: true,
+} satisfies Partial<SearchRequest>;
 
 export default function SearchPage() {
   const { name = "" } = useParams();
@@ -17,8 +21,9 @@ export default function SearchPage() {
   // The search lives in the URL (?q=matrix or ?query={...}&docs=20), so refresh,
   // the back button and shared links all keep it.
   const [params, setParams] = useSearchParams();
-  const query = readQuery(params);
-  const docs = Number(params.get("docs")) || DEFAULT_DOCS;
+  const query= readQuery(params);
+  const docs = Number(params.get("docs")) || SEARCH_DEFAULTS.docs;
+  const offset = Number(params.get("offset")) || SEARCH_DEFAULTS.offset;
 
   const update = (change: (next: URLSearchParams) => void) =>
     setParams(
@@ -32,7 +37,9 @@ export default function SearchPage() {
 
   const setQuery = (q: QueryNode) => update((next) => writeQuery(next, q));
   const setDocs = (n: number) =>
-    update((next) => (n === DEFAULT_DOCS ? next.delete("docs") : next.set("docs", String(n))));
+    update((next) => (n === SEARCH_DEFAULTS.docs ? next.delete("docs") : next.set("docs", String(n))));
+  const setOffset = (n: number) =>
+    update((next) => (n === SEARCH_DEFAULTS.offset ? next.delete("offset") : next.set("offset", String(n))));
 
   // Debounce a string, not the object: readQuery returns a new object every render,
   // and useDebounce would restart its timer (and re-render) forever on an object.
@@ -40,11 +47,24 @@ export default function SearchPage() {
   const debounced = useDebounce(serialized, 300);
   const sendQuery = useMemo(() => cleanQuery(JSON.parse(debounced) as QueryNode), [debounced]);
 
-  const search = useSearch(name, { query: sendQuery, docs });
+  function withoutDefaults(req: SearchRequest): SearchRequest {
+    const out: SearchRequest = { ...req };
+    for (const [key, def] of Object.entries(SEARCH_DEFAULTS)) {
+      const k = key as keyof typeof SEARCH_DEFAULTS;
+      if (out[k] === def) delete out[k];
+    }
+    return out;
+  }
+
+  const search = useSearch(name, withoutDefaults({ query: sendQuery, docs, offset }));
 
   return (
     <div className="space-y-6">
-      <SearchForm query={query} onQueryChange={setQuery} docs={docs} onDocsChange={setDocs} />
+      <SearchForm 
+        query={query} onQueryChange={setQuery}
+        docs={docs} onDocsChange={setDocs} 
+        offset={offset} onOffsetChange={setOffset}
+      />
 
       {sendQuery === undefined ? (
         <p className="text-sm text-gray-500">
