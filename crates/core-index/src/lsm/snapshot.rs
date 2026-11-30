@@ -6,18 +6,11 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions},
-    mem::MemIndex,
-    numeric_values::{NumericBound, NumericValue},
-    posting::{
+    fuzzy::{FuzzyExpansion, FuzzyOptions}, mem::MemIndex, numeric_values::{NumericBound, NumericValue}, posting::{
         DeleteSet, PostingCursor, PostingList,
         cursor::{TermCursor, UnionCursor},
         ops::union_many,
-    },
-    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo},
-    types::{ArrayRowId, DocId, XPathId},
-    vector::{SegmentVectors, VectorFilter, VectorHit, search_segments},
-    wildcard::WildcardPattern,
+    }, search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo}, types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}, vector::{SegmentVectors, VectorFilter, VectorHit, search_segments}, wildcard::WildcardPattern,
 };
 
 /*
@@ -195,6 +188,32 @@ impl SearchIndex for IndexSnapshot {
     }
 }
 
+impl IndexSnapshot {
+    /// Every value of one field on a live document, as (document, value): a value on an
+    /// array row is reported for the row's document. One pass over each segment's column
+    /// instead of one lookup per document in every segment.
+    pub fn for_each_doc_value(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        let mut visit = |part: &dyn SearchReader| {
+            part.numeric_entries(xpath, &mut |owner, value| {
+                let doc = if owner & ARRAY_ROW_FLAG == 0 {
+                    Some(owner)
+                } else {
+                    // a row and its document are always in the same segment
+                    part.doc_of_row(ArrayRowId::from_raw(owner))
+                };
+                if let Some(doc) = doc
+                    && !self.deleted.contains(doc)
+                {
+                    f(doc, value);
+                }
+            });
+        };
+        visit(&*self.mem);
+        for segment in self.segments.iter() {
+            visit(&**segment);
+        }
+    }
+}
 impl SearchNumeric for IndexSnapshot {
         fn numeric_range(
         &self,
@@ -357,10 +376,10 @@ impl IndexSnapshot {
         postings
     }
 
-    fn apply_deletes_to_bitset(&self, mut bitset: RoaringTreemap) -> RoaringTreemap {
-        self.deleted.remove_from(&mut bitset);
-        bitset
-    }
+    // fn apply_deletes_to_bitset(&self, mut bitset: RoaringTreemap) -> RoaringTreemap {
+    //     self.deleted.remove_from(&mut bitset);
+    //     bitset
+    // }
         /// How many deleted documents have the field, and their total length in it.
     fn deleted_totals(&self, xpath: XPathId) -> (u64, u64) {
         if self.deleted.is_empty() {

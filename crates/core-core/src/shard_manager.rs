@@ -1,6 +1,6 @@
 //include ALL
 use crate::{ShardDb, aggregate};
-use crate::aggregate::{AggregatePlan, Dimensions};
+use crate::aggregate::{AggregatePlan, Dimensions, LinkCache};
 use crate::linking::{LinkTargets, TargetChange};
 use crate::metrics::{DbStats, EmbeddingStatus};
 
@@ -195,6 +195,7 @@ pub struct ShardManager {
     shutdown_done: AtomicBool,
     link_targets: tokio::sync::Mutex<Option<LinkTargets>>,
     link_targets_stale: AtomicBool,
+    label_caches: Vec<Arc<Mutex<LinkCache>>>
 }
 struct WordCorrection {
     suggestions: Vec<String>,
@@ -231,6 +232,7 @@ impl ShardManager {
         let mut joins = Vec::new();
         let mut boot_rxs = Vec::new();
         let all_fields = AllFields::new();
+        
         all_fields.save(&root)?;
         let synonyms = Arc::new(synonym_registry.open_database(&root)?);
 
@@ -259,6 +261,7 @@ impl ShardManager {
         }
 
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
+        let label_caches = shards.iter().map(|_| Arc::default()).collect();
         Ok(Self {
             shards,
             root,
@@ -274,6 +277,7 @@ impl ShardManager {
             models,
             link_targets: tokio::sync::Mutex::new(None),
             link_targets_stale: AtomicBool::new(false),
+            label_caches
         })
     }
 
@@ -386,6 +390,7 @@ impl ShardManager {
             })??;
         }
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
+        let label_caches = shards.iter().map(|_| Arc::default()).collect();
         Ok(Self {
             shards,
             joins: Mutex::new(joins),
@@ -401,6 +406,7 @@ impl ShardManager {
             models,
             link_targets: tokio::sync::Mutex::new(None),
             link_targets_stale: AtomicBool::new(false),
+            label_caches
         })
     }
     pub fn all_fields(&self) -> AllFields {
@@ -497,6 +503,7 @@ impl ShardManager {
         let policy = IndexPolicy::load(&self.root)?;
         let options = DatabaseOptions::load_from_file(&self.root)?;
         self.link_targets_stale.store(true, AtomicOrdering::Release);
+        self.clear_link_caches();
         *self.policy.write() = Arc::new(policy.clone());
         *self.options.write() = options.clone();
 
@@ -791,7 +798,7 @@ impl ShardManager {
         all_fields.save(&self.root)?;
         *self.all_fields.write() = all_fields;
         self.link_targets_stale.store(true, AtomicOrdering::Release);
-
+        self.clear_link_caches();
         for h in &self.shards {
             let handle = h.clone();
             set.spawn(async move { handle.clear().await });
@@ -2142,6 +2149,7 @@ impl ShardManager {
 
     pub fn finish_restore(&self, ok: bool) {
         self.link_targets_stale.store(true, AtomicOrdering::Release);
+        self.clear_link_caches();
         self.db_stats.finish_restore(ok);
     }
 
@@ -2692,17 +2700,24 @@ where W: FnOnce(Vec<Item>) -> F, F: Future<Output = Result<Report, CorelamoError
 }
 
 pub async fn aggregate(&self, cmd: &AggregateCommand) -> Result<AggregateResponse, CorelamoError> {
+     if self.label_caches.len() != self.shards.len() {
+        return Err(CorelamoError::Internal(format!(
+            "label caches: {} for {} shards", self.label_caches.len(), self.shards.len()
+        )));
+    }
     let policy = self.policy.read().clone();
     let plan = Arc::new(AggregatePlan::compile(cmd, &policy, &self.analyzer_set.read())?);
     let err = |e: tokio::task::JoinError| CorelamoError::Internal(e.to_string());
 
     let mut set = JoinSet::new();                 // round 1: pin snapshots, read targets
-    for shard in &self.shards {
+    for (shard, cache) in self.shards.iter().zip(&self.label_caches) {
         shard.ensure_readable()?;
-        let (shard, plan) = (shard.clone(), Arc::clone(&plan));
+        let (shard, plan, cache) = (shard.clone(), Arc::clone(&plan), Arc::clone(cache));
         set.spawn_blocking(move || {
             let snap = shard.shared().snapshot.get();
-            let part = aggregate::dimension_part(&plan, &snap, shard.query_analyzer(), shard.shared());
+            let part = aggregate::dimension_part(
+                &plan, &snap, shard.query_analyzer(), shard.shared(), &cache,
+            );
             (shard, snap, part)
         });
     }
@@ -2723,6 +2738,11 @@ pub async fn aggregate(&self, cmd: &AggregateCommand) -> Result<AggregateRespons
     while let Some(r) = set.join_next().await { parts.push(r.map_err(err)?); }
     Ok(aggregate::finish(&plan, parts))
 }
+    fn clear_link_caches(&self) {
+        for cache in &self.label_caches {
+            *cache.lock() = LinkCache::default();
+        }
+    }
 }
 
 //VECTOR

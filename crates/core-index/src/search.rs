@@ -132,6 +132,17 @@ pub trait SearchNumeric {
     //quick docid+xpath->numeric_value
     fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue>;
 
+    /// Every (document or row, value) pair of one field. Indexes that hold doc values
+    /// override this with one pass over the column; the default looks each one up.
+    fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        let mut ids = RoaringTreemap::new();
+        self.numeric_range(xpath, None, None, &mut ids);
+        for id in &ids {
+            if let Some(value) = self.numeric_value(xpath, id) {
+                f(id, value);
+            }
+        }
+    }
     //for min max value for order-blended
     fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>);
 
