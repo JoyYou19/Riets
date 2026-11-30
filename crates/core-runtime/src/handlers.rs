@@ -454,7 +454,7 @@ pub(crate) async fn search_handler(
 }
 
 #[timed(search)]
-pub async fn did_you_mean_handler(
+pub(crate) async fn did_you_mean_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,

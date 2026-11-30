@@ -73,7 +73,7 @@ pub struct DatabaseStats {
     pub restoring: bool,
 }
 //has it been quiet long enough to flush
-pub const IDLE_FLUSH_AFTER: Duration = Duration::from_secs(2);
+pub(crate) const IDLE_FLUSH_AFTER: Duration = Duration::from_secs(2);
 const RESTORE_STAGING: &str = "restore.new";
 const RESTORE_OLD: &str = "restore.old";
 const RESTORE_DATA_DIRS: [&str; 2] = ["index", "documents"];
