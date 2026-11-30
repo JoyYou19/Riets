@@ -1,11 +1,12 @@
 use std::collections::HashMap as StdHashMap;
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_index::{analyzer::Analyzer, analyzer::text_analyzer::AnalyzerSet, document::IndexPolicy,
-    lsm::IndexSnapshot, numeric_values::NumericValue, search::{SearchIndex, SearchNumeric, SearchStats},
-    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}};
+    lsm::IndexSnapshot, numeric_values::NumericValue, search::{SearchIndex, SearchStats},
+    types::{DocId, XPathId}};
 use core_protocol::{aggregate::{MeasureSpec, AggregateCommand, MeasureValue, AggregateResponse}, errors::CorelamoError};
 use core_query::{executor::QueryExecutor, resolver::{FieldQuery, resolve_filters}};
 use indexmap::IndexMap;
+use parking_lot::Mutex;
 use roaring::RoaringTreemap;
 use simd_json::{OwnedValue, prelude::*};
 use crate::shared_state::SharedShardState;
@@ -14,6 +15,42 @@ type Filters = StdHashMap<String, FieldQuery>;
 type Key = Vec<Option<String>>;
 
 struct LinkUse { link: XPathId, target: XPathId, filters: Option<Filters> }
+
+
+/// Labels of each target document, remembered between queries, keyed by
+/// (target field, label field). A DocId's stored document never changes (a replace makes
+/// a new DocId), so an entry is never stale; documents that are gone are dropped on the
+/// next query.
+#[derive(Default)]
+pub struct LinkCache {
+    fields: HashMap<(XPathId, String), HashMap<DocId, Vec<String>>>,
+}
+/// Reads `field` of one target document from the store. `None`: the document is gone, or
+/// its id already points at a newer version (replaced after the snapshot was taken).
+fn read_labels(
+    shared: &SharedShardState,
+    doc: DocId,
+    field: &str,
+) -> Result<Option<Vec<String>>, CorelamoError> {
+    let Some(stored) = shared.read_document_by_doc_id(doc)? else {
+        return Ok(None);
+    };
+    if stored.internal_id != doc {
+        return Ok(None);
+    }
+    let mut source = stored.source.to_vec();
+    let Ok(value) = simd_json::to_owned_value(&mut source) else {
+        return Ok(Some(Vec::new()));
+    };
+    Ok(Some(
+        value
+            .get(field)
+            .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned))
+            .into_iter()
+            .collect(),
+    ))
+}
+
 pub struct AggregatePlan {
     filters: Option<Filters>,
     links: Vec<LinkUse>,
@@ -80,9 +117,7 @@ impl AggregatePlan {
     }
 }
 
-fn key(s: &IndexSnapshot, x: XPathId, owner: u64) -> Option<i64> {
-    match s.numeric_value(x, owner)? { NumericValue::Int(k) => Some(k), NumericValue::Float(_) => None }
-}
+
 fn docs_or_all(s: &IndexSnapshot, a: &Analyzer, f: Option<&Filters>) -> RoaringTreemap {
     f.and_then(|f| QueryExecutor::new(s, a).filter_doc_ids(f))
         .or_else(|| s.live_doc_ids())
@@ -94,30 +129,64 @@ fn docs_or_all(s: &IndexSnapshot, a: &Analyzer, f: Option<&Filters>) -> RoaringT
 #[derive(Default)]
 pub struct Dimensions { allowed: Vec<Option<HashSet<i64>>>, labels: Vec<HashMap<i64, (DocId, Vec<String>)>> }
 
-pub fn dimension_part(p: &AggregatePlan, s: &IndexSnapshot, a: &Analyzer, shared: &SharedShardState) -> Result<Dimensions, CorelamoError> {
-    let mut d = Dimensions::default();
-    for l in &p.links {
-        d.allowed.push(l.filters.as_ref().map(|f| {
-            docs_or_all(s, a, Some(f)).iter().filter_map(|doc| key(s, l.target, doc)).collect()
+pub fn dimension_part(
+    plan: &AggregatePlan,
+    snapshot: &IndexSnapshot,
+    analyzer: &Analyzer,
+    shared: &SharedShardState,
+    cache: &Mutex<LinkCache>,
+) -> Result<Dimensions, CorelamoError> {
+    let mut dimensions = Dimensions::default();
+
+    // keys of the targets that pass each link's filters, read in one pass
+    for l in &plan.links {
+        dimensions.allowed.push(l.filters.as_ref().map(|f| {
+            let passed = docs_or_all(snapshot, analyzer, Some(f));
+            let mut keys = HashSet::default();
+            snapshot.for_each_doc_value(l.target, &mut |doc, value| {
+                if let NumericValue::Int(k) = value
+                    && passed.contains(doc)
+                {
+                    keys.insert(k);
+                }
+            });
+            keys
         }));
     }
-    for (link, field) in &p.groups {
+
+    for (link, field) in &plan.groups {
         let mut labels = HashMap::new();
-        let Some(l) = p.links.get(*link) else { continue };
-        let mut targets = RoaringTreemap::new();
-        s.numeric_range(l.target, None, None, &mut targets);
-        for doc in targets.iter().filter(|d| d & ARRAY_ROW_FLAG == 0) {
-            let Some(k) = key(s, l.target, doc) else { continue };
-            let values = shared.read_document_by_doc_id(doc)?.and_then(|stored| {
-                let mut src = stored.source.to_vec();
-                let v = simd_json::to_owned_value(&mut src).ok()?;
-                v.get(field.as_str()).map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned))
+        if let Some(l) = plan.links.get(*link) {
+            let cache_key = (l.target, field.clone());
+            // take this field's entries out, so the lock is not held while reading
+            let known = cache.lock().fields.remove(&cache_key).unwrap_or_default();
+            let mut seen = HashMap::with_capacity(known.len());
+
+            // every target document and its key, in one pass over each segment
+            let mut targets: Vec<(DocId, i64)> = Vec::new();
+            snapshot.for_each_doc_value(l.target, &mut |doc, value| {
+                if let NumericValue::Int(k) = value {
+                    targets.push((doc, k));
+                }
             });
-            newest(&mut labels, k, doc, values.into_iter().collect());
+
+            for (doc, k) in targets {
+                let values = match known.get(&doc) {
+                    Some(values) => values.clone(),
+                    None => match read_labels(shared, doc, field)? {
+                        Some(values) => values,
+                        None => continue,
+                    },
+                };
+                seen.insert(doc, values.clone());
+                newest(&mut labels, k, doc, values);
+            }
+            // only documents still in this snapshot stay cached
+            cache.lock().fields.insert(cache_key, seen);
         }
-        d.labels.push(labels);
+        dimensions.labels.push(labels);
     }
-    Ok(d)
+    Ok(dimensions)
 }
 
 /// duplicate target value (old data): the newer document wins, on every shard
@@ -178,44 +247,71 @@ impl Acc {
 #[derive(Default)]
 pub struct FactPart { groups: HashMap<Key, Acc>, total: Acc }
 
-pub fn fact_part(p: &AggregatePlan, d: &Dimensions, s: &IndexSnapshot, a: &Analyzer) -> FactPart {
-    let mut docs = docs_or_all(s, a, p.filters.as_ref());
-    // doc -> keys it links to, per link (one key per array row)
-    let entries: Vec<HashMap<DocId, Vec<i64>>> = p.links.iter().map(|l| {
-        let mut owners = RoaringTreemap::new();
-        s.numeric_range(l.link, None, None, &mut owners);
+pub fn fact_part(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+    snapshot: &IndexSnapshot,
+    analyzer: &Analyzer,
+) -> FactPart {
+    let mut docs = docs_or_all(snapshot, analyzer, plan.filters.as_ref());
+
+    // doc -> keys it links to, per link (one key per array row), one pass per segment
+    let entries: Vec<HashMap<DocId, Vec<i64>>> = plan.links.iter().map(|l| {
         let mut m: HashMap<DocId, Vec<i64>> = HashMap::new();
-        for o in &owners {
-            let doc = if o & ARRAY_ROW_FLAG == 0 { Some(o) } else { s.doc_of_row(ArrayRowId::from_raw(o)) };
-            if let (Some(doc), Some(k)) = (doc.filter(|d| docs.contains(*d)), key(s, l.link, o)) {
+        snapshot.for_each_doc_value(l.link, &mut |doc, value| {
+            if let NumericValue::Int(k) = value
+                && docs.contains(doc)
+            {
                 m.entry(doc).or_default().push(k);
             }
-        }
+        });
         m
     }).collect();
+
     // filter through a link: at least one row points at an allowed target
-    for (e, allowed) in entries.iter().zip(&d.allowed) {
+    for (e, allowed) in entries.iter().zip(&dimensions.allowed) {
         if let Some(allowed) = allowed {
-            docs = docs.iter().filter(|doc| e.get(doc).is_some_and(|ks| ks.iter().any(|k| allowed.contains(k)))).collect();
+            docs = docs.iter()
+                .filter(|doc| e.get(doc).is_some_and(|ks| ks.iter().any(|k| allowed.contains(k))))
+                .collect();
         }
     }
+
+    // each measure's column, read once for the documents that are left
+    let columns: Vec<Option<HashMap<DocId, f64>>> = plan.measures.iter().map(|(_, xpath)| {
+        xpath.map(|xpath| {
+            let mut column = HashMap::new();
+            snapshot.for_each_doc_value(xpath, &mut |doc, value| {
+                if docs.contains(doc) {
+                    column.insert(doc, value.as_f64());
+                }
+            });
+            column
+        })
+    }).collect();
+
     let mut out = FactPart::default();
     let none = Vec::new();
     for doc in &docs {
-        let vals: Vec<Option<f64>> = p.measures.iter()
-            .map(|(_, x)| x.and_then(|x| s.numeric_value(x, doc)).map(NumericValue::as_f64)).collect();
+        let vals: Vec<Option<f64>> = columns.iter()
+            .map(|column| column.as_ref().and_then(|c| c.get(&doc).copied()))
+            .collect();
         out.total.add(&vals);
+
         let mut keys: Vec<Key> = vec![Vec::new()];
-        for ((link, _), labels) in p.groups.iter().zip(&d.labels) {
-            let allowed = d.allowed.get(*link).and_then(Option::as_ref);
-            let mut found: Vec<Option<String>> = entries.get(*link).and_then(|e| e.get(&doc)).unwrap_or(&none).iter()
+        for ((link, _), labels) in plan.groups.iter().zip(&dimensions.labels) {
+            let allowed = dimensions.allowed.get(*link).and_then(Option::as_ref);
+            let mut found: Vec<Option<String>> = entries.get(*link)
+                .and_then(|e| e.get(&doc)).unwrap_or(&none).iter()
                 .filter(|k| allowed.is_none_or(|a| a.contains(*k)))   // same-link filter limits the groups
                 .flat_map(|k| labels.get(k).map(|(_, v)| v.clone()).unwrap_or_default())
                 .map(Some).collect();
             found.sort();
-            found.dedup();                       // a doc counts once per group
-            if found.is_empty() { found.push(None); }   // (Blank)
-            keys = keys.iter().flat_map(|k| found.iter().map(move |f| { let mut k = k.clone(); k.push(f.clone()); k })).collect();
+            found.dedup();                                  // a doc counts once per group
+            if found.is_empty() { found.push(None); }      // (Blank)
+            keys = keys.iter().flat_map(|k| found.iter().map(move |f| {
+                let mut k = k.clone(); k.push(f.clone()); k
+            })).collect();
         }
         for k in keys { out.groups.entry(k).or_default().add(&vals); }
     }
