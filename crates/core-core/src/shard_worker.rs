@@ -207,7 +207,7 @@ impl ShardHandle {
     pub fn shard_root(&self) -> &std::path::Path {
         &self.shared.root
     }
-    fn ensure_readable(&self) -> Result<(), CorelamoError> {
+    pub(crate) fn ensure_readable(&self) -> Result<(), CorelamoError> {
         if !self.is_running() {
             return Err(CorelamoError::DatabaseNotRunning(format!(
                 "shard {} is not running",
@@ -254,7 +254,8 @@ impl ShardHandle {
         self.shared.is_clearing.load(Ordering::Acquire)
     }
 
-  
+    pub(crate) const fn shared(&self) -> &Arc<SharedShardState> { &self.shared }
+    pub(crate) const fn query_analyzer(&self) -> &Analyzer { &self.analyzer }
 
     /// For each candidate, the documents of this shard holding it together with every context
     /// word, each word in any of `xpaths`. No context: the documents holding the candidate.

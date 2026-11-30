@@ -20,7 +20,12 @@ use core_protocol::{errors::CorelamoError, format::Format};
 use core_storage::binary_store::BinaryDocumentStore;
 use slog::{debug, error, info, warn};
 use std::{
-        fs::{File, OpenOptions, TryLockError}, io::{self, Seek, Write}, path::{Path, PathBuf}, process::{self, ExitCode}, sync::{Arc, RwLock}, time::Duration,
+    fs::{File, OpenOptions, TryLockError},
+    io::{self, Seek, Write},
+    path::{Path, PathBuf},
+    process::{self, ExitCode},
+    sync::{Arc, RwLock},
+    time::Duration,
 };
 
 use tokio::{
@@ -67,7 +72,7 @@ fn lock_root(root: &Path) -> io::Result<File> {
         .open(&path)?;
     match file.try_lock() {
         Ok(()) => {}
-         Err(TryLockError::WouldBlock) => {
+        Err(TryLockError::WouldBlock) => {
             // the pid is only for the message; a failed read must not hide the real error
             let holder = std::fs::read_to_string(&path).unwrap_or_default();
             let holder = holder.trim();
@@ -135,7 +140,10 @@ fn print_password(password: &str) {
 }
 /// First start only: prints the generated superuser password and, while someone is at the
 /// terminal, offers to replace it with their own.
-#[allow(clippy::print_stderr, reason = "interactive first-start prompt on the terminal")]
+#[allow(
+    clippy::print_stderr,
+    reason = "interactive first-start prompt on the terminal"
+)]
 async fn announce_superuser(auth: &mut AuthService, password: &str, log: &slog::Logger) {
     eprintln!("\n Inital start: superuser created.");
     print_password(password);
@@ -235,7 +243,10 @@ async fn shutdown_signal() {
 }
 
 fn main() -> ExitCode {
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(e) => return fatal(&e),
     };
@@ -258,19 +269,21 @@ fn fatal(e: &io::Error) -> ExitCode {
 }
 
 /// A second shutdown signal: exit at once, without waiting for databases or connections.
-#[allow(clippy::exit, reason = "the operator asked twice; skipping the orderly shutdown is the point")]
+#[allow(
+    clippy::exit,
+    reason = "the operator asked twice; skipping the orderly shutdown is the point"
+)]
 fn force_exit() -> ! {
     process::exit(FORCED_EXIT_CODE)
 }
 
 async fn run() -> io::Result<()> {
     //logging izmantojot slog lib
-     let cli_overrides = corelamo_settings::parse_args()
+    let cli_overrides = corelamo_settings::parse_args()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let settings = corelamo_settings::load_or_init_settings(cli_overrides)?;
     corelamo_settings::validate_settings(&settings)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-
 
     let root_path = PathBuf::from(corelamo_settings::get(&settings, "root-path"));
     let (log, _guard) = logger::program_logger(&root_path);
@@ -278,7 +291,7 @@ async fn run() -> io::Result<()> {
     info!(log, "Riets activated");
 
     //held until the process exits; must be taken before any database file is touched
-      let _root_lock = lock_root(&root_path).inspect_err(|e| {
+    let _root_lock = lock_root(&root_path).inspect_err(|e| {
         error!(log, "cannot start: data directory is in use"; "error" => %e);
     })?;
 
@@ -309,7 +322,7 @@ async fn run() -> io::Result<()> {
     let databases_dir = root_path.join("databases");
     info!(log, "databases_dir:";"databases_dir" => %databases_dir.display());
 
-     corelamo_settings::init_synonyms(&settings).map_err(|e| {
+    corelamo_settings::init_synonyms(&settings).map_err(|e| {
         error!(log, "error loading the synonym dictionary"; "error" => %e);
         io::Error::other(e)
     })?;
@@ -321,9 +334,10 @@ async fn run() -> io::Result<()> {
     //clear all directories that somehow didnt get deleted before restart
     sweep_trash(&databases_dir);
 
-    let databases = database_helpers::load_saved_shard_managers(&databases_dir).inspect_err(|e| {
-        error!(log, "error loading databases"; "error" => %e);
-    })?;
+    let databases =
+        database_helpers::load_saved_shard_managers(&databases_dir).inspect_err(|e| {
+            error!(log, "error loading databases"; "error" => %e);
+        })?;
 
     info!(log,"found and loaded database(s) in total"; "databases"=>%databases.len());
 
@@ -350,7 +364,7 @@ async fn run() -> io::Result<()> {
 
     let user_db = UserDatabase::new(store, index, analyzer)?;
     let auth = match AuthService::bootstrap(user_db) {
-         Ok((mut auth, created)) => {
+        Ok((mut auth, created)) => {
             if let Some(password) = created {
                 announce_superuser(&mut auth, &password, &log).await;
             }
@@ -544,7 +558,8 @@ async fn run() -> io::Result<()> {
         .route(
             "/api/databases/{db_name}/disk-usage",
             get(handlers::disk_usage_handler),
-        );
+        )
+        .route("/api/databases/{db_name}/aggregate", post(handlers::aggregate_handler));
 
     let protected_routes = if enable_auth {
         protected_routes.layer(from_fn_with_state(
@@ -572,7 +587,9 @@ async fn run() -> io::Result<()> {
         .merge(public_routes)
         .merge(protected_routes)
         .layer(RequestDecompressionLayer::new())
-        .layer(DefaultBodyLimit::max(max_payload_size.saturating_mul(1024 * 1024)))
+        .layer(DefaultBodyLimit::max(
+            max_payload_size.saturating_mul(1024 * 1024),
+        ))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(u64::try_from(max_request_timeout).unwrap_or(u64::MAX)),
@@ -594,13 +611,16 @@ async fn run() -> io::Result<()> {
     debug!(log,"listening on";"address"=>%addr);
 
     // first signal: graceful shutdown; a second signal: exit at once
-     let (stop_tx, stop_rx) = watch::channel(false);
+    let (stop_tx, stop_rx) = watch::channel(false);
     tokio::spawn(async move {
         shutdown_signal().await;
         // fails only when nothing is listening any more, which is fine at shutdown
         let _unheard = stop_tx.send(true);
         shutdown_signal().await;
-        error!(slog_scope::logger(), "second shutdown signal, exiting without waiting");
+        error!(
+            slog_scope::logger(),
+            "second shutdown signal, exiting without waiting"
+        );
         force_exit();
     });
 
@@ -655,7 +675,6 @@ async fn run() -> io::Result<()> {
             error!(log, "databases did not shut down in time, exiting anyway";
                 "timeout_secs" => DB_SHUTDOWN_TIMEOUT.as_secs());
         }
-        
     }
 
     //TODO: we might have extra stuff to do here later, for now i cant think of anything else

@@ -1,5 +1,7 @@
 //include ALL
-use crate::ShardDb;
+use crate::{ShardDb, aggregate};
+use crate::aggregate::{AggregatePlan, Dimensions};
+use crate::linking::{LinkTargets, TargetChange};
 use crate::metrics::{DbStats, EmbeddingStatus};
 
 use crate::shard_db::DatabaseStats;
@@ -21,10 +23,11 @@ use core_index::lsm::index_worker::Phase;
 use core_index::numeric_values::NumericValue;
 use core_index::types::{DocId, ShardId, XPathId, exact_len_marker, shard_of};
 use core_index::vector::{VectorHit, merge_hits};
+use core_protocol::aggregate::{AggregateCommand, AggregateResponse};
 use core_protocol::command_reponse_definitions::{
     DidYouMeanRequest, Fuzziness, HighlightFieldOptions, LookupCommand, LookupResponse, MatchMode, SearchCommand, SortMode, TotalHits,
 };
-use core_protocol::errors::CorelamoError;
+use core_protocol::errors::{CorelamoError, DocFailure};
 use core_query::dictionary::{
     DATABASE_FILE_NAME, DictionaryDocument, SynonymManager, SynonymRegistry,
 };
@@ -52,6 +55,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
+use std::sync::atomic::Ordering as AtomicOrdering;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -189,6 +193,8 @@ pub struct ShardManager {
     joins: Mutex<Vec<JoinHandle<()>>>, //JoinHandle atgriez kad thread uztaisits
     // main, delete and rename all reach shutdown(), so it has to be safe twice
     shutdown_done: AtomicBool,
+    link_targets: tokio::sync::Mutex<Option<LinkTargets>>,
+    link_targets_stale: AtomicBool,
 }
 struct WordCorrection {
     suggestions: Vec<String>,
@@ -266,6 +272,8 @@ impl ShardManager {
             backup_dir,
             synonyms,
             models,
+            link_targets: tokio::sync::Mutex::new(None),
+            link_targets_stale: AtomicBool::new(false),
         })
     }
 
@@ -391,6 +399,8 @@ impl ShardManager {
             backup_dir,
             synonyms,
             models,
+            link_targets: tokio::sync::Mutex::new(None),
+            link_targets_stale: AtomicBool::new(false),
         })
     }
     pub fn all_fields(&self) -> AllFields {
@@ -486,6 +496,7 @@ impl ShardManager {
     pub async fn start(&self) -> Result<(), CorelamoError> {
         let policy = IndexPolicy::load(&self.root)?;
         let options = DatabaseOptions::load_from_file(&self.root)?;
+        self.link_targets_stale.store(true, AtomicOrdering::Release);
         *self.policy.write() = Arc::new(policy.clone());
         *self.options.write() = options.clone();
 
@@ -622,12 +633,19 @@ impl ShardManager {
         user: String,
     ) -> Result<InsertReport, CorelamoError> {
         self.update_all_fields_for(&inputs)?;
-        self.fan_out_all_shards(
+        self.write_checking_links(
             inputs,
             |d| d.external_id.as_str(),
-            |shard, batch| {
-                let user = user.clone();
-                async move { shard.upsert(batch, user).await }
+            LinkTargets::changes_for_input,
+            |inputs| {
+                self.fan_out_all_shards(
+                    inputs,
+                    |d| d.external_id.as_str(),
+                    |shard, batch| {
+                        let user = user.clone();
+                        async move { shard.upsert(batch, user).await }
+                    },
+                )
             },
         )
         .await
@@ -643,18 +661,25 @@ impl ShardManager {
     }
 
     #[timed(shard_manager_doc_modifying)]
-    pub async fn replace(
+        pub async fn replace(
         &self,
         inputs: Vec<DocumentInput>,
         user: String,
     ) -> Result<ReplaceReport, CorelamoError> {
         self.update_all_fields_for(&inputs)?;
-        self.fan_out_all_shards(
+        self.write_checking_links(
             inputs,
             |d| d.external_id.as_str(),
-            |shard, batch| {
-                let user = user.clone();
-                async move { shard.replace(batch, user).await }
+            LinkTargets::changes_for_input,
+            |inputs| {
+                self.fan_out_all_shards(
+                    inputs,
+                    |d| d.external_id.as_str(),
+                    |shard, batch| {
+                        let user = user.clone();
+                        async move { shard.replace(batch, user).await }
+                    },
+                )
             },
         )
         .await
@@ -664,12 +689,19 @@ impl ShardManager {
         items: Vec<(String, OwnedValue)>,
         user: String,
     ) -> Result<ReplaceReport, CorelamoError> {
-        self.fan_out_all_shards(
+        self.write_checking_links(
             items,
             |(id, _)| id.as_str(),
-            |shard, batch| {
-                let user = user.clone();
-                async move { shard.partial_replace(batch, user).await }
+            |targets, (_, patch)| targets.changes_for_patch(patch),
+            |items| {
+                self.fan_out_all_shards(
+                    items,
+                    |(id, _)| id.as_str(),
+                    |shard, batch| {
+                        let user = user.clone();
+                        async move { shard.partial_replace(batch, user).await }
+                    },
+                )
             },
         )
         .await
@@ -684,12 +716,19 @@ impl ShardManager {
         if ids.is_empty() {
             return Ok(DeleteReport::empty());
         }
-        self.fan_out_all_shards(
+        self.write_checking_links(
             ids,
             |id| id.as_str(),
-            |shard, batch| {
-                let user = user.clone();
-                async move { shard.delete(batch, user).await }
+            |targets, _| targets.changes_for_delete(),
+            |ids| {
+                self.fan_out_all_shards(
+                    ids,
+                    |id| id.as_str(),
+                    |shard, batch| {
+                        let user = user.clone();
+                        async move { shard.delete(batch, user).await }
+                    },
+                )
             },
         )
         .await
@@ -716,12 +755,19 @@ impl ShardManager {
         let total_bytes: u64 = inputs.iter().map(|d| d.source.len() as u64).sum();
         self.update_all_fields_for(&inputs)?;
         let report = self
-            .fan_out_all_shards(
+            .write_checking_links(
                 inputs,
                 |d| d.external_id.as_str(),
-                |shard, batch| {
-                    let user = user.clone();
-                    async move { shard.insert(batch, user).await }
+                LinkTargets::changes_for_input,
+                |inputs| {
+                    self.fan_out_all_shards(
+                        inputs,
+                        |d| d.external_id.as_str(),
+                        |shard, batch| {
+                            let user = user.clone();
+                            async move { shard.insert(batch, user).await }
+                        },
+                    )
                 },
             )
             .await?;
@@ -744,6 +790,7 @@ impl ShardManager {
         let all_fields = AllFields::new();
         all_fields.save(&self.root)?;
         *self.all_fields.write() = all_fields;
+        self.link_targets_stale.store(true, AtomicOrdering::Release);
 
         for h in &self.shards {
             let handle = h.clone();
@@ -922,6 +969,7 @@ impl ShardManager {
 
         *self.analyzer_set.write() = AnalyzerSet::from_policy(&policy.analyzers);
         *self.policy.write() = Arc::new(policy);
+        self.link_targets_stale.store(true, AtomicOrdering::Release);
         self.update_all_fields_from_policy()?;
 
         Ok(changed
@@ -2093,6 +2141,7 @@ impl ShardManager {
     }
 
     pub fn finish_restore(&self, ok: bool) {
+        self.link_targets_stale.store(true, AtomicOrdering::Release);
         self.db_stats.finish_restore(ok);
     }
 
@@ -2594,6 +2643,86 @@ impl ShardManager {
             Some(merge_hits(lists, k))
         })
     }
+
+
+    //LINKING TEST
+    #[allow(clippy::significant_drop_tightening, reason = "locked from check to commit on purpose")]
+async fn write_checking_links<Item, Report: WriteReport, W, F>(
+    &self, items: Vec<Item>, id_of: fn(&Item) -> &str,
+    changes_of: impl Fn(&LinkTargets, &Item) -> Vec<TargetChange>, write: W,
+) -> Result<Report, CorelamoError>
+where W: FnOnce(Vec<Item>) -> F, F: Future<Output = Result<Report, CorelamoError>> {
+    let policy = self.policy.read().clone();
+    if policy.link_targets().is_empty() { return write(items).await; }
+    let mut guard = self.link_targets.lock().await;
+    if guard.is_none() || self.link_targets_stale.swap(false, AtomicOrdering::AcqRel) {
+        let mut t = LinkTargets::new(&policy);
+        for shard in &self.shards {
+            shard.ensure_readable()?;
+            let shared = Arc::clone(shard.shared());
+            t = tokio::task::spawn_blocking(move || t.load_shard(&shared).map(|()| t)).await
+                .map_err(|e| CorelamoError::Internal(e.to_string()))??;
+        }
+        *guard = Some(t);
+    }
+    let Some(targets) = guard.as_mut() else { return write(items).await };
+
+    let ids: Vec<String> = items.iter().map(|i| id_of(i).to_owned()).collect();
+    let changes: Vec<_> = items.iter().map(|i| changes_of(targets, i)).collect();
+    let verdicts = targets.check(ids.iter().map(String::as_str).zip(changes.iter().map(Vec::as_slice)));
+    let (mut accepted, mut positions, mut rejected) = (Vec::new(), Vec::new(), Vec::new());
+    for (pos, ((item, verdict), id)) in items.into_iter().zip(verdicts).zip(&ids).enumerate() {
+        if let Some(r) = verdict { rejected.push(DocFailure::with_id(pos, id.clone(), r)); }
+        else { positions.push(pos); accepted.push(item); }
+    }
+    let mut report = if accepted.is_empty() { Report::empty() } else { write(accepted).await? };
+    let mut failed = HashSet::new();
+    for f in report.failures_mut().iter_mut() {
+        f.index = f.index.and_then(|i| positions.get(i).copied());   // back to request positions
+        failed.extend(f.index.and_then(|i| ids.get(i).cloned()));
+        failed.extend(f.id.clone());
+    }
+    for pos in positions {
+        if let (Some(id), Some(c)) = (ids.get(pos), changes.get(pos)) && !failed.contains(id) {
+            targets.commit(id, c);
+        }
+    }
+    report.failures_mut().extend(rejected);
+    Ok(report)
+}
+
+pub async fn aggregate(&self, cmd: &AggregateCommand) -> Result<AggregateResponse, CorelamoError> {
+    let policy = self.policy.read().clone();
+    let plan = Arc::new(AggregatePlan::compile(cmd, &policy, &self.analyzer_set.read())?);
+    let err = |e: tokio::task::JoinError| CorelamoError::Internal(e.to_string());
+
+    let mut set = JoinSet::new();                 // round 1: pin snapshots, read targets
+    for shard in &self.shards {
+        shard.ensure_readable()?;
+        let (shard, plan) = (shard.clone(), Arc::clone(&plan));
+        set.spawn_blocking(move || {
+            let snap = shard.shared().snapshot.get();
+            let part = aggregate::dimension_part(&plan, &snap, shard.query_analyzer(), shard.shared());
+            (shard, snap, part)
+        });
+    }
+    let (mut pinned, mut parts) = (Vec::new(), Vec::new());
+    while let Some(r) = set.join_next().await {
+        let (shard, snap, part) = r.map_err(err)?;
+        pinned.push((shard, snap));
+        parts.push(part?);
+    }
+    let dims = Arc::new(Dimensions::merge(parts));
+
+    let mut set = JoinSet::new();                 // round 2: facts, same snapshots
+    for (shard, snap) in pinned {
+        let (plan, dims) = (Arc::clone(&plan), Arc::clone(&dims));
+        set.spawn_blocking(move || aggregate::fact_part(&plan, &dims, &snap, shard.query_analyzer()));
+    }
+    let mut parts = Vec::new();
+    while let Some(r) = set.join_next().await { parts.push(r.map_err(err)?); }
+    Ok(aggregate::finish(&plan, parts))
+}
 }
 
 //VECTOR

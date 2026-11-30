@@ -17,14 +17,12 @@ use core_backup::backup::{BackupType, is_valid_backup_id};
 use core_core::{DatabaseOptions, shard_manager::ShardManager};
 use core_index::{lsm::index_worker::ReindexStatus, types::MAX_SHARDS};
 use core_protocol::{
-    command_reponse_definitions::{
+    aggregate::AggregateCommand, command_reponse_definitions::{
         AnalyzeRequest, Command, CreateDatabaseRequest, DeleteCommand, DidYouMeanRequest,
         GetLogsRequest, InfoWordsRequest, LoginResponse, LookupCommand, PartialReplaceCommand,
         RenameDatabaseRequest, RetrieveCommand, RetrieveResponse, SearchCommand, SearchResponse,
         TimingsRequest,
-    },
-    document_out::DocumentOut,
-    errors::CorelamoError,
+    }, document_out::DocumentOut, errors::CorelamoError,
 };
 use core_query::dictionary::DictionaryDocument;
 use core_storage::document_projections::id_path_to_strip;
@@ -2710,6 +2708,25 @@ pub(crate) async fn reset_dictionary_handler(
 
     match handle.reload_dictionary().await {
         Ok(()) => HttpOk::new(format!("dictionary reloaded for '{db_name}'"), &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
+    }
+}
+pub(crate) async fn aggregate_handler(
+    State(state): State<AppState>, Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>, Extension(principal): Extension<Principal>, body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, Permission::Search) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x, Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let body = match require_body(body) { Ok(b) => b.clone(), Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response() };
+    let command = match AggregateCommand::parse(&body, ctx.format) {
+        Ok(c) => c, Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    match handle.aggregate(&command).await {
+        Ok(resp) => HttpOk::with_response(format!("{} group(s)", resp.groups.len()), resp, &ctx).into_response(),
         Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
