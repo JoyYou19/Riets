@@ -1,6 +1,6 @@
 //include ALL
-use crate::{ShardDb, aggregate};
-use crate::aggregate::{AggregatePlan, Dimensions, LinkCache};
+use crate::{ShardDb, aggregation};
+use crate::aggregation::{AggregatePlan, Dimensions, LinkCache};
 use crate::linking::{LinkTargets, TargetChange};
 use crate::metrics::{DbStats, EmbeddingStatus};
 
@@ -23,9 +23,9 @@ use core_index::lsm::index_worker::Phase;
 use core_index::numeric_values::NumericValue;
 use core_index::types::{DocId, ShardId, XPathId, exact_len_marker, shard_of};
 use core_index::vector::{VectorHit, merge_hits};
-use core_protocol::aggregate::{AggregateCommand, AggregateResponse};
+
 use core_protocol::command_reponse_definitions::{
-    DidYouMeanRequest, Fuzziness, HighlightFieldOptions, LookupCommand, LookupResponse, MatchMode, SearchCommand, SortMode, TotalHits,
+    AggregateCommand, AggregateResponse, DidYouMeanRequest, Fuzziness, HighlightFieldOptions, LookupCommand, LookupResponse, MatchMode, SearchCommand, SortMode, TotalHits,
 };
 use core_protocol::errors::{CorelamoError, DocFailure};
 use core_query::dictionary::{
@@ -2715,7 +2715,7 @@ pub async fn aggregate(&self, cmd: &AggregateCommand) -> Result<AggregateRespons
         let (shard, plan, cache) = (shard.clone(), Arc::clone(&plan), Arc::clone(cache));
         set.spawn_blocking(move || {
             let snap = shard.shared().snapshot.get();
-            let part = aggregate::dimension_part(
+            let part = aggregation::dimension_part(
                 &plan, &snap, shard.query_analyzer(), shard.shared(), &cache,
             );
             (shard, snap, part)
@@ -2732,12 +2732,12 @@ pub async fn aggregate(&self, cmd: &AggregateCommand) -> Result<AggregateRespons
     let mut set = JoinSet::new();                 // round 2: facts, same snapshots
     for (shard, snap) in pinned {
         let (plan, dims) = (Arc::clone(&plan), Arc::clone(&dims));
-        set.spawn_blocking(move || aggregate::fact_part(&plan, &dims, &snap, shard.query_analyzer()));
+        set.spawn_blocking(move || aggregation::fact_part(&plan, &dims, &snap, shard.query_analyzer()));
     }
     let mut parts = Vec::new();
     while let Some(r) = set.join_next().await { parts.push(r.map_err(err)?); }
     dims.check()?;
-     Ok(aggregate::finish(&plan, &dims, parts))
+     Ok(aggregation::finish(&plan, &dims, parts))
 }
     fn clear_link_caches(&self) {
         for cache in &self.label_caches {

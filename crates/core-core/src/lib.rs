@@ -13,7 +13,7 @@ pub mod background_worker;
 pub mod embed;
 pub mod shard_manager_helpers;
 pub mod linking;
-pub mod aggregate;
+pub mod aggregation;
 /// Returns the shard that owns `external_id` in a database with `num_shards` shards.
 ///
 /// Where every stored document lives depends on this function, so its output must never

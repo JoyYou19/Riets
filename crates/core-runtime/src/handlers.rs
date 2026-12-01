@@ -17,8 +17,8 @@ use core_backup::backup::{BackupType, is_valid_backup_id};
 use core_core::{DatabaseOptions, shard_manager::ShardManager};
 use core_index::{lsm::index_worker::ReindexStatus, types::MAX_SHARDS};
 use core_protocol::{
-    aggregate::AggregateCommand, command_reponse_definitions::{
-        AnalyzeRequest, Command, CreateDatabaseRequest, DeleteCommand, DidYouMeanRequest,
+    command_reponse_definitions::{
+        AggregateCommand, AnalyzeRequest, Command, CreateDatabaseRequest, DeleteCommand, DidYouMeanRequest,
         GetLogsRequest, InfoWordsRequest, LoginResponse, LookupCommand, PartialReplaceCommand,
         RenameDatabaseRequest, RetrieveCommand, RetrieveResponse, SearchCommand, SearchResponse,
         TimingsRequest,
