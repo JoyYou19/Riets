@@ -1,5 +1,5 @@
 import type { LookupRequest } from "../types/document";
-import type { SearchRequest } from "../types/search";
+import type { DidYouMeanRequest, SearchRequest } from "../types/search";
 
 // Keys are hierarchical: everything about one database starts with ["databases", db],
 // so invalidating keys.database(db) refreshes its status, fields, documents and searches at once.
@@ -20,4 +20,5 @@ export const keys = {
   lookup: (db: string, req: LookupRequest) => ["databases", db, "documents", "lookup", req] as const,
 
   search: (db: string, req: SearchRequest) => ["databases", db, "search", req] as const,
+  didYouMean: (db: string, req: DidYouMeanRequest) => ["databases", db, "did-you-mean", req] as const,
 };

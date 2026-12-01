@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { FUZZINESS, type QueryNode } from "../../types/search";
 import {
   childrenOf,
@@ -23,63 +23,103 @@ import {
   type NodeKind,
 } from "../../utils/query";
 import Button from "../ui/Button";
+import { useDebounce } from "../../hooks/useDebounce";
+import { useDidYouMean } from "../../hooks/useSearch";
 
 interface Props {
+  db_name: string,
   query: QueryNode;
   onQueryChange: (q: QueryNode) => void;
   docs: number;
   onDocsChange: (n: number) => void;
   offset: number;
   onOffsetChange: (n: number) => void;
+  wildcardEnabled: boolean,
+  onWildcardEnabledChange: (n: boolean) => void;
 }
 
 const inputClass =
   "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500";
 
-export default function SearchForm({ query, onQueryChange, docs, onDocsChange, offset, onOffsetChange }: Props) {
+export default function SearchForm({ db_name, query, onQueryChange, docs, onDocsChange, offset, onOffsetChange, wildcardEnabled, onWildcardEnabledChange }: Props) {
+  const [showOptions, setShowOptions]=useState(false);
+  const [boxQuery, setBoxQuery] =useState<QueryNode>(query);
   return (
-    <div className="flex flex-wrap items-start gap-4">
-      <fieldset className="min-w-0 flex-1 basis-96">
-        <legend className="mb-1 text-sm font-medium text-gray-700">Query</legend>
-        <QueryBox query={query} onQueryChange={onQueryChange} depth={0} />
-      </fieldset>
-      <div>
-        <label htmlFor="search-docs" className="mb-1 block text-sm font-medium text-gray-700">
-          Results
-        </label>
-        <input
-          id="search-docs"
-          className={`${inputClass} w-20`}
-          type="number"
-          min={1}
-          value={docs}
-          onChange={(e) => {
-            const n = e.target.valueAsNumber;
-            if (Number.isInteger(n) && n >= 1) onDocsChange(n); // ignore "" and 0 mid-typing
-          }}
-        />
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-start gap-2">
+        <fieldset className="min-w-0 flex-1 basis-96">
+          <legend className="mb-1 text-sm font-medium text-gray-700">Query</legend>
+          <QueryBox db_name={db_name} query={boxQuery} onQueryChange={setBoxQuery} depth={0} />
+        </fieldset>
+        <Button id="search-btn"  className="mt-6" onClick={()=>onQueryChange(boxQuery)}>⌕</Button>
+        <div>
+          <label htmlFor="search-docs" className="mb-1 block text-sm font-medium text-gray-700">
+            Results
+          </label>
+          <input
+            id="search-docs"
+            className={`${inputClass} w-20`}
+            type="number"
+            min={1}
+            value={docs}
+            onChange={(e) => {
+              const n = e.target.valueAsNumber;
+              if (Number.isInteger(n) && n >= 1) onDocsChange(n); // ignore "" and 0 mid-typing
+            }}
+          />
+        </div>
+        <div>
+          <label htmlFor="search-offset" className="mb-1 block text-sm font-medium text-gray-700">
+            Offset
+          </label>
+          <input
+            id="search-offset"
+            className={`${inputClass} w-20`}
+            type="number"
+            min={0}
+            value={offset}
+            onChange={(e) => {
+              const n = e.target.valueAsNumber;
+              if (Number.isInteger(n) && n >= 0) onOffsetChange(n);
+            }}
+          />
+        </div>
       </div>
-      <div>
-        <label htmlFor="search-offset" className="mb-1 block text-sm font-medium text-gray-700">
-          Offset
-        </label>
-        <input
-          id="search-offset"
-          className={`${inputClass} w-20`}
-          type="number"
-          min={0}
-          value={offset}
-          onChange={(e) => {
-            const n = e.target.valueAsNumber;
-            if (Number.isInteger(n) && n >= 0) onOffsetChange(n);
-          }}
-        />
+      <div className="flex flex-col">
+        {showOptions ? (
+            <>
+              <label className="flex justify-between">
+                <span className="mb-1 text-sm font-medium text-gray-700">Search options</span>
+                <Button size="sm" variant="ghost" title="hide options" onClick={()=>setShowOptions(false)}>
+                  hide
+                </Button>
+              </label>
+              <div className="flex flex-col rounded-lg border border-gray-300 bg-white p-4 text-center">
+                <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+                    <span>Wildcard enabled</span>
+                    <input className="size-4 accent-blue-600" type="checkbox" checked={wildcardEnabled} onChange={(e) => {
+                      const enabled = e.currentTarget.checked;
+                      onWildcardEnabledChange(enabled);
+                    }} />
+                  </label>
+              </div>
+            </>
+          ):(
+            <label className="flex justify-between">
+              <span className="mb-1 text-sm font-medium text-gray-700">Search options</span>
+              <Button size="sm" variant="ghost" title="show options" onClick={()=>setShowOptions(true)}>
+                show
+              </Button>
+            </label>
+          )
+        }
       </div>
     </div>
   );
 }
 
 interface QueryBoxProps {
+  db_name: string,
   query: QueryNode;
   onQueryChange: (q: QueryNode) => void;
   onRemove?: () => void;
@@ -87,10 +127,12 @@ interface QueryBoxProps {
 }
 
 /** One node of the query. Groups (AND/OR/WAND) render a QueryBox for each item, so it nests. */
-function QueryBox({ query, onQueryChange, onRemove, depth }: QueryBoxProps) {
+function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxProps) {
   const id = useId();
   const kind = kindOf(query);
-
+  const [text, setText]=useState("");
+  const debounced = useDebounce(text, 300);
+  const suggestions = useDidYouMean(db_name, {value: debounced});
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -132,13 +174,18 @@ function QueryBox({ query, onQueryChange, onRemove, depth }: QueryBoxProps) {
               id={`${id}-text`}
               type="search"
               value={textOf(query)}
-              onChange={(e) => onQueryChange(withText(query, e.target.value))}
+              onChange={(e) => {
+                setText(e.target.value);
+                onQueryChange(withText(query, e.target.value));
+              }}
               placeholder={kind ? PLACEHOLDERS[kind] : ""}
               autoFocus={depth === 0}
               className={`${inputClass} min-w-40 flex-1 font-mono`}
             />
+            <div>{suggestions.data?.suggestions?.join(", ")}</div>
           </>
-        )}
+        )//te kroc nostylot, un izdomat ka kombinet tos suggestions ta lai nav tikai viens, bet ari nav par daudz, mosh paprasit vinjiem ka bus
+        }
 
         {kind === "fuzzy" && (
           <>
@@ -206,18 +253,20 @@ function QueryBox({ query, onQueryChange, onRemove, depth }: QueryBoxProps) {
       </div>
 
       {isCombinator(query) && (
-        <GroupItems query={query} kind={kind as CombinatorKind} onQueryChange={onQueryChange} depth={depth} />
+        <GroupItems db_name={db_name} query={query} kind={kind as CombinatorKind} onQueryChange={onQueryChange} depth={depth} />
       )}
     </div>
   );
 }
 
 function GroupItems({
+  db_name,
   query,
   kind,
   onQueryChange,
   depth,
 }: {
+  db_name: string,
   query: Parameters<typeof childrenOf>[0];
   kind: CombinatorKind;
   onQueryChange: (q: QueryNode) => void;
@@ -230,6 +279,7 @@ function GroupItems({
     <div className="ml-3 space-y-2 border-l-2 border-gray-200 pl-3">
       {items.map((child, i) => (
         <QueryBox
+          db_name={db_name}
           key={i}
           query={child}
           depth={depth + 1}

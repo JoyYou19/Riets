@@ -204,7 +204,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
               <div key={field} className="min-w-0 rounded-xl border border-gray-200 bg-white p-4 ">
                 <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-gray-100 pb-3">
                   <p className="min-w-0 break-all text-sm font-semibold text-gray-900">{field}</p>
-                  <Button variant="danger" size="sm" className="shrink-0" onClick={() => update((draft) => { delete draft.document[field]; })}>Delete</Button>
+                  <Button variant="ghost" size="sm" className="shrink-0" onClick={() => update((draft) => { delete draft.document[field]; })}>✕</Button>
                 </div>
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
@@ -313,7 +313,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
               <div key={name} className="min-w-0 rounded-xl border border-gray-200 p-4">
                 <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-gray-100 pb-3">
                   <p className="mb-2 break-all text-sm font-semibold text-gray-900">{name}</p>
-                  {name!="$default"&&<Button variant="danger" size="sm" className="shrink-0" onClick={() => update((draft) => { delete draft.analyzers[name]; })}>Delete</Button>}
+                  {name!="$default"&&<Button variant="ghost" size="sm" className="shrink-0" onClick={() => update((draft) => { delete draft.analyzers[name]; })}>✕</Button>}
                 </div>
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
