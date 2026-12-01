@@ -686,7 +686,7 @@ pub fn expand_synonyms(query: Query, dictionary: &Synonyms, analyzer: &Analyzer)
     match query {
         Query::Term(text) if is_multi_word(&text) => expand_multi_word(text, dictionary, analyzer),
         Query::Term(word) => {
-            let expanded = expand_run(vec![word], dictionary, analyzer, Query::Wand);
+            let expanded = expand_run(&[word], dictionary, analyzer, Query::Wand);
             match <[Query; 1]>::try_from(expanded) {
                 Ok([only]) => only,
                 Err(many) => Query::Wand(many),
@@ -716,7 +716,7 @@ fn is_multi_word(text: &str) -> bool {
 /// was.
 fn expand_multi_word(text: String, dictionary: &Synonyms, analyzer: &Analyzer) -> Query {
     let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
-    let expanded = expand_run(words, dictionary, analyzer, Query::And);
+    let expanded = expand_run(&words, dictionary, analyzer, Query::And);
     if expanded.iter().all(|part| matches!(part, Query::Term(_))) {
         return Query::Term(text);
     }
@@ -737,7 +737,7 @@ fn expand_children(
             other => {
                 if !run.is_empty() {
                     out.extend(expand_run(
-                        std::mem::take(&mut run),
+                        &run,
                         dictionary,
                         analyzer,
                         wrap,
@@ -748,7 +748,7 @@ fn expand_children(
         }
     }
     if !run.is_empty() {
-        out.extend(expand_run(run, dictionary, analyzer, wrap));
+        out.extend(expand_run(&run, dictionary, analyzer, wrap));
     }
     out
 }
@@ -811,12 +811,12 @@ impl<'a> RunTokens<'a> {
 /// Expands consecutive sibling words, in query order. `wrap` is the parent combinator, used to
 /// rebuild the typed words of a multi-word match as one form.
 fn expand_run(
-    words: Vec<String>,
+    words: &[String],
     dictionary: &Synonyms,
     analyzer: &Analyzer,
     wrap: Combinator,
 ) -> Vec<Query> {
-    let tokens = RunTokens::new(&words, analyzer);
+    let tokens = RunTokens::new(words, analyzer);
     let mut out = Vec::with_capacity(words.len());
     let mut index = 0;
     while let Some(word) = words.get(index) {
@@ -830,7 +830,7 @@ fn expand_run(
             continue;
         }
 
-        if let Some((query, next)) = expand_matched(&words, index, start, &tokens, dictionary, wrap)
+        if let Some((query, next)) = expand_matched(words, index, start, &tokens, dictionary, wrap)
         {
             out.push(query);
             index = next;

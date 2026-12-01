@@ -1223,7 +1223,7 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared:& Arc<SharedShardStat
                 started,
             } => {
                 let generation = done.generation;
-                let result = shard.commit_reindex(done);
+                let result = shard.commit_reindex(&done);
                 if let Err(e) = &result {
                     slog::warn!(slog_scope::logger(), "reindex commit failed";
                         "shard" => %shard.shard_id(), "error" => %e);
@@ -1304,7 +1304,7 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared:& Arc<SharedShardStat
                 shared.is_backing_up.store(true, Ordering::Release);
                 let segment_dir = shard.root().join("documents");
                 let result =
-                    shard.backup_incremental(shard_backup_path, backup_id, user, segment_dir);
+                    shard.backup_incremental(&shard_backup_path, &backup_id, user, &segment_dir);
                 shared.is_backing_up.store(false, Ordering::Release);
                 if let Ok(Some(manifest)) = &result {
                     *shared

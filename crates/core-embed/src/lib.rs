@@ -2,10 +2,10 @@ use std::fmt;
 use std::io;
 
 mod config;
-mod device;
+pub mod device;
 mod embedder;
-mod encoder;
-mod model;
+pub mod encoder;
+pub mod model;
 mod registry;
 
 pub use config::ModelConfig;

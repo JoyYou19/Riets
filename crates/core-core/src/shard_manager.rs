@@ -463,13 +463,13 @@ impl ShardManager {
 
     pub fn get_logs(
         &self,
-        date: Option<String>,
+        date: Option<&String>,
         max_lines: usize,
     ) -> Result<String, CorelamoError> {
         const TIMESTAMP_LEN: usize = 29;
         let mut lines: Vec<String> = Vec::new();
         for h in &self.shards {
-            lines.extend(h.get_logs_direct(date.as_deref(), max_lines)?);
+            lines.extend(h.get_logs_direct(date.map(String::as_str), max_lines)?);
         }
 
         // every line starts with a fixed-width timestamp (`2026-11-11 16:58:03.123+02:00`), so
@@ -2736,7 +2736,8 @@ pub async fn aggregate(&self, cmd: &AggregateCommand) -> Result<AggregateRespons
     }
     let mut parts = Vec::new();
     while let Some(r) = set.join_next().await { parts.push(r.map_err(err)?); }
-    Ok(aggregate::finish(&plan, parts))
+    dims.check()?;
+     Ok(aggregate::finish(&plan, &dims, parts))
 }
     fn clear_link_caches(&self) {
         for cache in &self.label_caches {
@@ -2859,22 +2860,22 @@ struct HighlightSpec {
 /// Everything a search decides before it asks a shard anything.
 /// holly porno
 struct CompiledSearch {
-    policy: Arc<IndexPolicy>,
-    groups: Arc<Vec<QueryGroup>>,
     filters: Option<Arc<std::collections::HashMap<String, FieldQuery>>>,
-    sorts: Option<ResolvedSort>,
-    semantic: Option<(String, Vec<XPathId>)>,
+    groups: Arc<Vec<QueryGroup>>,
     //the bools are anything related to arrays
     highlight: Option<HighlightSpec>,
+    match_mode: MatchMode,
     plans_full: Arc<Vec<RankPlan>>,
     plans_no_fuzzy: Arc<Vec<RankPlan>>,
-    match_mode: MatchMode,
-    /// hits each shard ranks: the page, or the fusion depth when vectors are fused
-    word_fetch: usize,
-    /// hits each shard ranks for a sorted search
-    window: usize,
+    policy: Arc<IndexPolicy>,
+    semantic: Option<(String, Vec<XPathId>)>,
     //when pnly asked for example just the lasets movies..
     sort_only: bool,
+    sorts: Option<ResolvedSort>,
+    /// hits each shard ranks for a sorted search
+    window: usize,
+    /// hits each shard ranks: the page, or the fusion depth when vectors are fused
+    word_fetch: usize,
 }
 
 /// Every shard prepared for ranking, with the statistics of all of them merged.

@@ -110,6 +110,6 @@ pub(crate) fn open_device(
 
 fn new_cuda(device_id: i32) -> candle_core::Result<candle_core::Device> {
     let ordinal = usize::try_from(device_id)
-        .map_err(|_| candle_core::Error::Msg(format!("invalid CUDA device {device_id}")))?;
+        .map_err(|_invalid| candle_core::Error::Msg(format!("invalid CUDA device {device_id}")))?;
     candle_core::Device::new_cuda(ordinal)
 }

@@ -359,8 +359,8 @@ impl ShardDb {
         );
 
         let batch_size = self.options.runtime.indexing_batch_size;
-        let mut position = 0usize;
-        for item in self.wal.records().map_err(replay_err)? {
+        let position = 0usize;
+        for (mut position, item) in self.wal.records().map_err(replay_err)?.enumerate() {
             let (segment, n, payload) = item.map_err(replay_err)?;
             let at = position;
             position += 1;
@@ -486,10 +486,10 @@ impl ShardDb {
         let (reply, rx) = mpsc::channel();
         sender
             .send(IndexCommand::DiskSegments { reply })
-            .map_err(|_| CorelamoError::Internal("index worker stopped during recovery".into()))?;
+            .map_err(|_stop| CorelamoError::Internal("index worker stopped during recovery".into()))?;
         let segments = rx
             .recv()
-            .map_err(|_| CorelamoError::Internal("index worker dropped the segment list".into()))?
+            .map_err(|_drop| CorelamoError::Internal("index worker dropped the segment list".into()))?
             .map_err(|e| CorelamoError::Internal(format!("listing segments failed: {e}")))?;
         let snapshot = self.shared.snapshot.get();
         let mut stale: HashSet<DocId> = HashSet::new();
@@ -513,12 +513,12 @@ impl ShardDb {
                     publish: true,
                     ack: Some(ack),
                 })
-                .map_err(|_| {
+                .map_err(|_stop| {
                     CorelamoError::Internal("index worker stopped during recovery".into())
                 })?;
             acked
                 .recv()
-                .map_err(|_| CorelamoError::Internal("index worker dropped a delete".into()))?
+                .map_err(|_drop| CorelamoError::Internal("index worker dropped a delete".into()))?
                 .map_err(|e| {
                     CorelamoError::Internal(format!("removing stale entries failed: {e}"))
                 })?;
@@ -735,7 +735,7 @@ impl ShardDb {
 
     // =========write operations =========
     #[timed(wal)]
-    fn wal_append_record(&mut self, record: &WalRecordRef<'_>) -> Result<u64, CorelamoError> {
+    fn wal_append_record(&self, record: &WalRecordRef<'_>) -> Result<u64, CorelamoError> {
         let encoded = bincode::encode_to_vec(record, bincode::config::standard())
             .map_err(|e| CorelamoError::Internal(format!("wal encode failed: {e}")))?;
         self.wal
@@ -746,7 +746,7 @@ impl ShardDb {
         bincode::encode_to_vec(record, bincode::config::standard())
             .map_err(|e| CorelamoError::Internal(format!("wal encode failed: {e}")))
     }
-    fn wal_append_encoded(&mut self, encoded: &[u8]) -> Result<u64, CorelamoError> {
+    fn wal_append_encoded(&self, encoded: &[u8]) -> Result<u64, CorelamoError> {
         self.wal
             .append(encoded)
             .map_err(|e| CorelamoError::Internal(format!("wal append failed: {e}")))
@@ -1027,7 +1027,7 @@ impl ShardDb {
     }
 
     #[timed(reindex)]
-    pub fn commit_reindex(&mut self, done: CompletedShardReindex) -> Result<(), CorelamoError> {
+    pub fn commit_reindex(&mut self, done: &CompletedShardReindex) -> Result<(), CorelamoError> {
         if done.generation != self.generation {
             drop( fs::remove_dir_all(&done.staging_root));
             return Err(CorelamoError::Conflict(
@@ -1513,18 +1513,18 @@ impl ShardDb {
     #[timed(backup)]
     pub fn backup_incremental(
         &mut self,
-        shard_backup_path: PathBuf,
-        backup_id: String,
+        shard_backup_path: &Path,
+        backup_id: &str,
         user: String,
-        segment_dir: PathBuf,
+        segment_dir: &Path,
     ) -> Result<Option<BackupManifest>, CorelamoError> {
         info!(self.log, "Incremental backup made"; "user"=> user, "backup_id"=> backup_id.clone());
         let progress = self.stats.backup_progress().clone();
         self.backup
             .create_incremental_backup(
-                &shard_backup_path,
-                &backup_id,
-                &segment_dir,
+                shard_backup_path,
+                backup_id,
+                segment_dir,
                 self.document_count(),
                 &progress,
             )

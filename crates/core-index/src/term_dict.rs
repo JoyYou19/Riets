@@ -130,15 +130,15 @@ impl TermDict {
     {
         let mut builder = MapBuilder::memory();
         let mut metas: Vec<u8> = Vec::new();
-        let mut ord: u64 = 0;
+   
 
-        for (term, meta) in terms {
+        for (ord, (term, meta)) in (0_u64..).zip(terms) {
             // The ord is simply the position in sorted term order.
             builder
                 .insert(term.as_ref(), ord)
                 .map_err(|err: fst::Error| fst_err(&err))?;
             meta.encode(&mut metas);
-            ord += 1;
+   
         }
 
         if metas.is_empty() {

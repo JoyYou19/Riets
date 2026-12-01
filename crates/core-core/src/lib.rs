@@ -1,7 +1,7 @@
 pub mod metrics;
-mod options;
+pub mod options;
 pub mod reindex;
-mod shard_db;
+pub mod shard_db;
 pub mod shard_manager;
 pub mod shard_worker;
 pub mod shared_state;

@@ -34,10 +34,10 @@ pub struct ModelSpec {
 /// Loads one copy of `spec`'s model, downloading its files on first use.
 pub(crate) fn load_model(
     spec: &'static ModelSpec,
-    cache_dir: PathBuf,
+    cache_dir: &Path,
     config: &ModelConfig,
 ) -> io::Result<LoadedModel> {
-    let files = fetch_model_files(spec, &cache_dir)?;
+    let files = fetch_model_files(spec, cache_dir)?;
     LoadedModel::load(
         &files,
         spec.architecture,

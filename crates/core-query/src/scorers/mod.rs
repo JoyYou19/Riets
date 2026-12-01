@@ -3,10 +3,10 @@ use core_index::search::SearchStats;
 
 use crate::{scorer::BoxScorer, wand::FormRef};
 
-mod and;
-mod or;
-mod synonym;
-mod term;
+pub mod and;
+pub mod or;
+pub mod synonym;
+pub mod term;
 
 pub(crate) use and::AndScorer;
 pub(crate) use or::OrScorer;

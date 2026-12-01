@@ -127,8 +127,85 @@ fn docs_or_all(s: &IndexSnapshot, a: &Analyzer, f: Option<&Filters>) -> RoaringT
 
 // ── round 1, per shard: allowed target keys per link, and labels per group ──
 #[derive(Default)]
-pub struct Dimensions { allowed: Vec<Option<HashSet<i64>>>, labels: Vec<HashMap<i64, (DocId, Vec<String>)>> }
+pub struct Dimensions {
+    allowed: Vec<Option<HashSet<i64>>>,
+    /// per shard, per group: target key -> (target doc, labels). Only used before merge.
+    labels: Vec<HashMap<i64, (DocId, Vec<String>)>>,
+    /// after merge, per group: label number -> text. Number 0 is the blank group.
+    names: Vec<Vec<Option<String>>>,
+    /// after merge, per group: target key -> its label numbers
+    ids: Vec<HashMap<i64, Vec<u32>>>,
+    /// per group: what its label number is multiplied by in a group code
+    strides: Vec<u64>,
+    too_many: bool,
+}
+impl Dimensions {
+    pub fn merge(parts: Vec<Self>) -> Self {
+        let mut out = Self::default();
+        let mut merged: Vec<HashMap<i64, (DocId, Vec<String>)>> = Vec::new();
+        for part in parts {
+            if out.allowed.is_empty() {
+                out.allowed = part.allowed;
+            } else {
+                for (m, s) in out.allowed.iter_mut().zip(part.allowed) {
+                    if let (Some(m), Some(s)) = (m, s) { m.extend(s); }
+                }
+            }
+            if merged.is_empty() {
+                merged = part.labels;
+            } else {
+                for (m, s) in merged.iter_mut().zip(part.labels) {
+                    for (k, (doc, v)) in s { newest(m, k, doc, v); }
+                }
+            }
+        }
+        // give every distinct label one number per group (0 = blank)
+        for labels in merged {
+            let mut names: Vec<Option<String>> = vec![None];
+            let mut number: HashMap<String, u32> = HashMap::new();
+            let mut ids = HashMap::with_capacity(labels.len());
+            for (key, (_, values)) in labels {
+                let list: Vec<u32> = values.into_iter().map(|value| {
+                    *number.entry(value.clone()).or_insert_with(|| {
+                        names.push(Some(value));
+                        u32::try_from(names.len() - 1).unwrap_or(u32::MAX)
+                    })
+                }).collect();
+                ids.insert(key, list);
+            }
+            out.names.push(names);
+            out.ids.push(ids);
+        }
+        // a group combination is one number: sum of label number × stride
+        let mut stride: u64 = 1;
+        for names in &out.names {
+            out.strides.push(stride);
+            match stride.checked_mul(u64::try_from(names.len()).unwrap_or(u64::MAX)) {
+                Some(next) => stride = next,
+                None => out.too_many = true,
+            }
+        }
+        out
+    }
 
+    pub fn check(&self) -> Result<(), CorelamoError> {
+        if self.too_many {
+            return Err(CorelamoError::InvalidData(
+                "too many group combinations; group by fewer fields".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A group code back to one label per group_by path.
+    fn decode(&self, code: u64) -> Key {
+        self.names.iter().zip(&self.strides).map(|(names, stride)| {
+            let len = u64::try_from(names.len()).unwrap_or(1).max(1);
+            let id = usize::try_from(code / stride % len).unwrap_or(0);
+            names.get(id).cloned().flatten()
+        }).collect()
+    }
+}
 pub fn dimension_part(
     plan: &AggregatePlan,
     snapshot: &IndexSnapshot,
@@ -194,24 +271,6 @@ fn newest(m: &mut HashMap<i64, (DocId, Vec<String>)>, k: i64, doc: DocId, v: Vec
     if m.get(&k).is_none_or(|(old, _)| *old < doc) { m.insert(k, (doc, v)); }
 }
 
-impl Dimensions {
-    pub fn merge(parts: Vec<Self>) -> Self {
-        let mut out = Self::default();
-        for part in parts {
-            if out.allowed.is_empty() { out.allowed = part.allowed.clone(); } else {
-                for (m, s) in out.allowed.iter_mut().zip(part.allowed) {
-                    if let (Some(m), Some(s)) = (m, s) { m.extend(s); }
-                }
-            }
-            if out.labels.is_empty() { out.labels = part.labels; } else {
-                for (m, s) in out.labels.iter_mut().zip(part.labels) {
-                    for (k, (doc, v)) in s { newest(m, k, doc, v); }
-                }
-            }
-        }
-        out
-    }
-}
 
 // ── round 2, per shard: groups + partial measures (sum and count, so shards add) ──
 #[derive(Clone, Default)]
@@ -243,9 +302,46 @@ impl Acc {
         }).collect()
     }
 }
+/// Link keys of `docs`, sorted by document (several per document: one per array row).
+fn link_pairs(snapshot: &IndexSnapshot, xpath: XPathId, docs: &RoaringTreemap) -> Vec<(DocId, i64)> {
+    let mut pairs = Vec::new();
+    snapshot.for_each_doc_value(xpath, &mut |doc, value| {
+        if let NumericValue::Int(k) = value && docs.contains(doc) {
+            pairs.push((doc, k));
+        }
+    });
+    pairs.sort_unstable();
+    pairs
+}
 
+/// One measure's values for `docs`, sorted by document.
+fn measure_pairs(snapshot: &IndexSnapshot, xpath: XPathId, docs: &RoaringTreemap) -> Vec<(DocId, f64)> {
+    let mut pairs = Vec::new();
+    snapshot.for_each_doc_value(xpath, &mut |doc, value| {
+        if docs.contains(doc) {
+            pairs.push((doc, value.as_f64()));
+        }
+    });
+    pairs.sort_unstable_by_key(|pair| pair.0);
+    pairs
+}
+
+/// Walks sorted (doc, value) pairs alongside documents taken in ascending order.
+struct Cursor<T> { pairs: Vec<(DocId, T)>, at: usize }
+
+impl<T> Cursor<T> {
+    const fn new(pairs: Vec<(DocId, T)>) -> Self { Self { pairs, at: 0 } }
+
+    /// The pairs of `doc`. Documents must be asked for in ascending order.
+    fn take(&mut self, doc: DocId) -> &[(DocId, T)] {
+        while self.pairs.get(self.at).is_some_and(|p| p.0 < doc) { self.at += 1; }
+        let start = self.at;
+        while self.pairs.get(self.at).is_some_and(|p| p.0 == doc) { self.at += 1; }
+        self.pairs.get(start..self.at).unwrap_or_default()
+    }
+}
 #[derive(Default)]
-pub struct FactPart { groups: HashMap<Key, Acc>, total: Acc }
+pub struct FactPart { groups: HashMap<u64, Acc>, total: Acc }
 
 pub fn fact_part(
     plan: &AggregatePlan,
@@ -253,83 +349,80 @@ pub fn fact_part(
     snapshot: &IndexSnapshot,
     analyzer: &Analyzer,
 ) -> FactPart {
-    let mut docs = docs_or_all(snapshot, analyzer, plan.filters.as_ref());
+    let docs = docs_or_all(snapshot, analyzer, plan.filters.as_ref());
+    let mut links: Vec<Cursor<i64>> = plan.links.iter()
+        .map(|l| Cursor::new(link_pairs(snapshot, l.link, &docs)))
+        .collect();
+    let mut measures: Vec<Option<Cursor<f64>>> = plan.measures.iter()
+        .map(|(_, xpath)| xpath.map(|x| Cursor::new(measure_pairs(snapshot, x, &docs))))
+        .collect();
 
-    // doc -> keys it links to, per link (one key per array row), one pass per segment
-    let entries: Vec<HashMap<DocId, Vec<i64>>> = plan.links.iter().map(|l| {
-        let mut m: HashMap<DocId, Vec<i64>> = HashMap::new();
-        snapshot.for_each_doc_value(l.link, &mut |doc, value| {
-            if let NumericValue::Int(k) = value
-                && docs.contains(doc)
-            {
-                m.entry(doc).or_default().push(k);
+    // buffers reused for every document: no allocation per movie
+    let mut out = FactPart::default();
+    let mut values: Vec<Option<f64>> = vec![None; plan.measures.len()];
+    let mut doc_keys: Vec<Vec<i64>> = vec![Vec::new(); links.len()];
+    let mut found: Vec<Vec<u32>> = vec![Vec::new(); plan.groups.len()];
+    let mut codes: Vec<u64> = Vec::new();
+
+    'docs: for doc in &docs {
+        for (cursor, keys) in links.iter_mut().zip(&mut doc_keys) {
+            keys.clear();
+            keys.extend(cursor.take(doc).iter().map(|pair| pair.1));
+        }
+        // filter through a link: one row must point at an allowed target
+        for (keys, allowed) in doc_keys.iter().zip(&dimensions.allowed) {
+            if let Some(allowed) = allowed && !keys.iter().any(|k| allowed.contains(k)) {
+                continue 'docs;
             }
-        });
-        m
-    }).collect();
+        }
+        for (slot, cursor) in values.iter_mut().zip(&mut measures) {
+            *slot = cursor.as_mut().and_then(|c| c.take(doc).first().map(|pair| pair.1));
+        }
+        out.total.add(&values);
 
-    // filter through a link: at least one row points at an allowed target
-    for (e, allowed) in entries.iter().zip(&dimensions.allowed) {
-        if let Some(allowed) = allowed {
-            docs = docs.iter()
-                .filter(|doc| e.get(doc).is_some_and(|ks| ks.iter().any(|k| allowed.contains(k))))
+        // this movie's label numbers per group (same-link filter limits them)
+        for (((link, _), ids), labels) in plan.groups.iter().zip(&dimensions.ids).zip(&mut found) {
+            labels.clear();
+            let allowed = dimensions.allowed.get(*link).and_then(Option::as_ref);
+            for k in doc_keys.get(*link).into_iter().flatten() {
+                if allowed.is_none_or(|a| a.contains(k)) && let Some(list) = ids.get(k) {
+                    labels.extend_from_slice(list);
+                }
+            }
+            labels.sort_unstable();
+            labels.dedup();                          // once per group
+            if labels.is_empty() { labels.push(0); } // blank
+        }
+        // every combination of one label per group, as one number
+        codes.clear();
+        codes.push(0);
+        for (labels, stride) in found.iter().zip(&dimensions.strides) {
+            codes = codes.iter()
+                .flat_map(|code| labels.iter().map(move |id| code + u64::from(*id) * stride))
                 .collect();
         }
-    }
-
-    // each measure's column, read once for the documents that are left
-    let columns: Vec<Option<HashMap<DocId, f64>>> = plan.measures.iter().map(|(_, xpath)| {
-        xpath.map(|xpath| {
-            let mut column = HashMap::new();
-            snapshot.for_each_doc_value(xpath, &mut |doc, value| {
-                if docs.contains(doc) {
-                    column.insert(doc, value.as_f64());
-                }
-            });
-            column
-        })
-    }).collect();
-
-    let mut out = FactPart::default();
-    let none = Vec::new();
-    for doc in &docs {
-        let vals: Vec<Option<f64>> = columns.iter()
-            .map(|column| column.as_ref().and_then(|c| c.get(&doc).copied()))
-            .collect();
-        out.total.add(&vals);
-
-        let mut keys: Vec<Key> = vec![Vec::new()];
-        for ((link, _), labels) in plan.groups.iter().zip(&dimensions.labels) {
-            let allowed = dimensions.allowed.get(*link).and_then(Option::as_ref);
-            let mut found: Vec<Option<String>> = entries.get(*link)
-                .and_then(|e| e.get(&doc)).unwrap_or(&none).iter()
-                .filter(|k| allowed.is_none_or(|a| a.contains(*k)))   // same-link filter limits the groups
-                .flat_map(|k| labels.get(k).map(|(_, v)| v.clone()).unwrap_or_default())
-                .map(Some).collect();
-            found.sort();
-            found.dedup();                                  // a doc counts once per group
-            if found.is_empty() { found.push(None); }      // (Blank)
-            keys = keys.iter().flat_map(|k| found.iter().map(move |f| {
-                let mut k = k.clone(); k.push(f.clone()); k
-            })).collect();
+        for code in &codes {
+            out.groups.entry(*code).or_default().add(&values);
         }
-        for k in keys { out.groups.entry(k).or_default().add(&vals); }
     }
     out
 }
 
-pub fn finish(p: &AggregatePlan, parts: Vec<FactPart>) -> AggregateResponse {
-    let mut groups: HashMap<Key, Acc> = HashMap::new();
+pub fn finish(plan: &AggregatePlan, dimensions: &Dimensions, parts: Vec<FactPart>) -> AggregateResponse {
+    let mut groups: HashMap<u64, Acc> = HashMap::new();
     let mut total = Acc::default();
     for part in parts {
-        for (k, acc) in part.groups { groups.entry(k).or_default().merge(acc); }
+        for (code, acc) in part.groups { groups.entry(code).or_default().merge(acc); }
         total.merge(part.total);
     }
-    let mut groups: Vec<_> = groups.into_iter().collect();
+    let mut groups: Vec<(Key, Acc)> = groups.into_iter()
+        .map(|(code, acc)| (dimensions.decode(code), acc))
+        .collect();
     groups.sort_by_key(|(k, _)| k.iter().map(|l| (l.is_none(), l.clone())).collect::<Vec<_>>()); // blank last
     AggregateResponse {
-        group_by: p.group_by.clone(), measures: p.names.clone(),
-        groups: groups.into_iter().map(|(k, acc)| (k, acc.finish(p))).collect(),
-        total: total.finish(p),
+        group_by: plan.group_by.clone(),
+        measures: plan.names.clone(),
+        groups: groups.into_iter().map(|(k, acc)| (k, acc.finish(plan))).collect(),
+        total: total.finish(plan),
     }
 }

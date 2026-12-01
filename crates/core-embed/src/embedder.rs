@@ -43,7 +43,7 @@ impl Embedder {
     ) -> io::Result<Self> {
         let mut bulk = Vec::with_capacity(config.instances);
         for _ in 0..config.instances {
-            bulk.push(load_model(spec, cache_dir.clone(), config)?);
+            bulk.push(load_model(spec, &cache_dir.clone(), config)?);
         }
         let device = bulk.first().map_or(Device::Cpu, LoadedModel::device);
         let cpu_fallback = bulk
@@ -160,7 +160,7 @@ impl Embedder {
         if let Some(slot) = self.queries.get() {
             return Ok(slot);
         }
-        let model = load_model(self.spec, self.cache_dir.clone(), &self.config)?;
+        let model = load_model(self.spec, &self.cache_dir.clone(), &self.config)?;
         drop(self.queries.set(Mutex::new(model)));
         Ok(self.queries.get().expect("set above"))
     }

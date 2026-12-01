@@ -3,7 +3,7 @@ mod permission;
 pub mod principal;
 mod roles;
 mod token;
-mod users;
+pub mod users;
 
 use std::io;
 

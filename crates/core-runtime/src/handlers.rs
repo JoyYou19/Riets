@@ -992,7 +992,7 @@ pub(crate) async fn get_logs_handler(
 
     // file reads go to the blocking pool, not an async runtime thread
     let manager = Arc::clone(&handle);
-    match tokio::task::spawn_blocking(move || manager.get_logs(date, max_lines)).await {
+    match tokio::task::spawn_blocking(move || manager.get_logs(date.as_ref(), max_lines)).await {
         Ok(Ok(text)) => HttpOk::raw(StatusCode::OK, "text/plain", text, &ctx),
         Ok(Err(e)) => HttpError::from_corelamo(&e, &ctx).into_response(),
         Err(e) => HttpError::from_corelamo(
