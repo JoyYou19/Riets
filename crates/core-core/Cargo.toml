@@ -12,6 +12,7 @@ core-logs={path="../core-logs"}
 core-backup ={path ="../core-backup"}
 core-timing = { path = "../core-timing" }
 core-embed = { path = "../core-embed" }
+core-graph= {path ="../core-graph"}
 slog="2"
 serde_json = "1.0.154"
 slog-async="2"

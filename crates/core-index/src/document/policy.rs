@@ -48,23 +48,7 @@ impl ExactMode {
             _ => None,
         }
     }
-    /// Key used to match a link value to its target value. None = blank.
-    pub fn link_key(self, raw: &str) -> Option<i64> {
-        let words: Vec<String> = raw
-            .split_whitespace()
-            .map(|w| {
-                if self.lowercases() {
-                    w.to_lowercase()
-                } else {
-                    w.to_owned()
-                }
-            })
-            .collect();
-        if words.is_empty() {
-            return None;
-        }
-        i64::try_from(stable_hash64(words.join(" ").as_bytes()) >> 1).ok()
-    }
+   
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,9 +88,7 @@ pub struct FieldPolicy {
     pub depth: u32,
     pub vector: bool,
     pub date_format: Option<String>,
-    pub link: Option<String>,
-    /// set by resolve(): exact mode used for link keys (on $link fields and on their targets)
-    pub link_key: Option<ExactMode>,
+ 
 }
 
 impl Serialize for FieldPolicy {
@@ -163,9 +145,7 @@ impl Serialize for FieldPolicy {
             if let Some(fmt) = &self.date_format {
                 m.serialize_entry("$format", fmt)?;
             }
-             if let Some(target) = &self.link {
-                m.serialize_entry("$link", target)?;
-            }
+         
 
             for sub in &self.subfields {
                 m.serialize_entry(&sub.name, sub)?;
@@ -198,8 +178,7 @@ impl FieldPolicy {
             depth: 0,
             vector: false,
             date_format: defaults.date_format.map(str::to_owned),
-            link:None,
-            link_key:None
+         
         }
     }
 
@@ -220,8 +199,7 @@ impl FieldPolicy {
             depth: 0,
             vector: false,
             date_format: None,
-            link:None,
-            link_key:None
+            
         }
     }
 
@@ -282,8 +260,7 @@ impl FieldPolicy {
                 "$analyzer",
                 "$weight",
                 "$vector",
-                "$format",
-                "$link",
+                "$format"
             ],
             name,
         )?;
@@ -362,15 +339,7 @@ impl FieldPolicy {
         } else if kind == FieldKind::DateTime {
             f.date_format = Some("YYYY-MM-DD".into());
         }
-        if let Some(target) = obj.get("$link") {
-            if !matches!(kind, FieldKind::Text | FieldKind::Id) {
-                return Err(format!("field '{name}': $link is only valid on text or id fields"));
-            }
-            let target = target.as_str().filter(|t| !t.is_empty()).ok_or_else(|| {
-                format!("field '{name}': $link must be the name of a field in this policy")
-            })?;
-            f.link = Some(target.to_owned());
-        }
+        
 
         Ok(f)
     }
@@ -509,16 +478,7 @@ impl IndexPolicy {
     fn registry_path(root: &Path) -> PathBuf {
         root.join(Self::REGISTRY_FILE_NAME)
     }
-    pub fn link_fields(&self) -> Vec<&FieldPolicy> {
-        self.indexed_fields().into_iter().filter(|f| f.link.is_some()).collect()
-    }
-    pub fn link_targets(&self) -> Vec<&FieldPolicy> {
-        self.fields.iter().filter(|f| f.link.is_none() && f.link_key.is_some()).collect()
-    }
-    pub fn link_target_of(&self, f: &FieldPolicy) -> Option<&FieldPolicy> {
-        let name = f.link.as_ref()?;
-        self.fields.iter().find(|x| &x.name == name)
-    }
+   
     #[must_use]
     pub const fn new(
         analyzers: IndexMap<String, AnalyzerConfig>,
@@ -630,37 +590,7 @@ impl IndexPolicy {
                 }
             }
         }
-        for f in self.indexed_fields() {
-            let Some(name) = &f.link else { continue };
-            let invalid = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
-            if f.repeated {
-                return Err(invalid(format!(
-                    "field '{}': $link needs an array of objects, not a flat list",
-                    f.full_path
-                )));
-            }
-            let t = self
-                .fields
-                .iter()
-                .find(|x| &x.name == name)
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "field '{}': $link target '{name}' is not a top-level field",
-                        f.full_path
-                    ))
-                })?;
-            if t.full_path == f.full_path
-                || !matches!(t.kind, FieldKind::Text | FieldKind::Id)
-                || t.repeated
-                || t.exact.is_none()
-                || t.link.is_some()
-            {
-                return Err(invalid(format!(
-                    "field '{}': $link target '{name}' must be a single text/id field with $exact",
-                    f.full_path
-                )));
-            }
-        }
+        
         Ok(())
     }
 
@@ -785,7 +715,7 @@ impl IndexPolicy {
         for field in &mut self.fields {
             stamp_field(field, "", 0, &mut registry);
         }
-        stamp_link_keys(&mut self.fields);
+       
         if registry.len() != before {
             registry.save(&registry_path)?;
         }
@@ -1125,32 +1055,7 @@ fn stamp_field(
         }
     }
 }
-fn stamp_link_keys(fields: &mut [FieldPolicy]) {
-    fn targets(fields: &[FieldPolicy], out: &mut Vec<String>) {
-        for f in fields {
-            out.extend(f.link.clone());
-            targets(&f.subfields, out);
-        }
-    }
-    fn stamp(fields: &mut [FieldPolicy], modes: &HashMap<String, ExactMode>) {
-        for f in fields {
-            f.link_key = f.link.as_ref().and_then(|t| modes.get(t).copied());
-            stamp(&mut f.subfields, modes);
-        }
-    }
-    let mut names = Vec::new();
-    targets(fields, &mut names);
-    let mut modes = HashMap::new();
-    for f in fields.iter() {
-        if let (true, Some(mode)) = (names.contains(&f.name), f.exact) {
-            modes.insert(f.name.clone(), mode);
-        }
-    }
-    stamp(fields, &modes);
-    for f in fields.iter_mut().filter(|f| f.link.is_none() && modes.contains_key(&f.name)) {
-        f.link_key = f.exact;
-    }
-}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct FieldRegistry {
     next_id: XPathId,
@@ -1275,9 +1180,7 @@ impl Serialize for FullField<'_> {
         if let Some(mode) = f.exact {
             m.serialize_entry("$exact", mode.as_str())?;
         }
-        if let Some(target) = &f.link {
-            m.serialize_entry("$link", target)?;
-        }
+       
         m.serialize_entry("$repeated", &f.repeated)?;
         m.serialize_entry("$full_path", &f.full_path)?;
         m.serialize_entry("$row_keyed", &f.row_keyed)?;

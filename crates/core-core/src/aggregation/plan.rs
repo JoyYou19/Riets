@@ -1,7 +1,7 @@
 use chrono_tz::Tz;
 use core_index::{analyzer::AnalyzerSet, document::IndexPolicy, types::XPathId};
 use core_protocol::{
-    command_reponse_definitions::{AggregateCommand, GroupBySpec, GroupLevel, MeasureSpec},
+    command_reponse_definitions::{AggregateCommand, EdgeStep, GroupLevel, MeasureSpec},
     errors::CorelamoError,
 };
 use core_query::resolver::{FieldQuery, resolve_filters};
@@ -13,46 +13,57 @@ use crate::aggregation::calendar::CalendarUnit;
 
 pub(super) type Filters = StdHashMap<String, FieldQuery>;
 
-pub(crate) struct LinkUse {
-    pub(crate) link: XPathId,
-    pub(crate) target: XPathId,
-    pub(crate) filters: Option<Filters>,
-}
 pub(crate) struct PlannedRange {
     pub(crate) from: Option<f64>,
     pub(crate) to: Option<f64>,
     pub(crate) label: String,
 }
+
+/// A relationship type the request follows, in a group_by level or an edge filter.
+/// Listed once per type, so its edges are projected from the graph once.
+pub(crate) struct PlannedRelation {
+    pub(crate) relation: String,
+    /// From `edge_filters`: keep a document only if one of its targets through this type
+    /// passes these. `None`: no filter through this type.
+    pub(crate) target_filters: Option<Filters>,
+}
+
 pub(crate) enum PlannedLevel {
-    LinkedLabel {
-        link: usize,
+    /// Follow edges of `relations[relation]`, then group by `field` of the documents reached.
+    Edges {
+        relation: usize,
         field: String,
     },
     Histogram {
         field: XPathId,
         interval: f64,
     },
-    //DateHistogram
     DateHistogram {
         field: XPathId,
         unit: CalendarUnit,
         timezone: Tz,
     },
-    //Filters / segments datu
+    /// Named filters: a document goes into every segment whose filter it matches.
     Segments {
         segments: Vec<(String, Filters)>,
     },
     Range {
         field: XPathId,
         ranges: Vec<PlannedRange>,
-    }, //OwnField terms
+    },
 }
+
 pub struct AggregatePlan {
+    /// Filters on the documents themselves.
     pub(crate) filters: Option<Filters>,
-    pub(crate) links: Vec<LinkUse>,
-    pub(crate) groups: Vec<PlannedLevel>, // (link, field on the linked doc)
+    /// Every relationship type the request follows, each once.
+    pub(crate) relations: Vec<PlannedRelation>,
+    /// One per group_by entry, in request order.
+    pub(crate) groups: Vec<PlannedLevel>,
     pub(crate) measures: Vec<(MeasureSpec, Option<XPathId>)>,
+    /// A name per group_by entry, used as the key in the response.
     pub(crate) group_by: Vec<String>,
+    /// The measure names, in request order.
     pub(crate) names: Vec<String>,
 }
 
@@ -62,122 +73,74 @@ impl AggregatePlan {
         policy: &IndexPolicy,
         analyzers: &AnalyzerSet,
     ) -> Result<Self, CorelamoError> {
-        let bad = |m: String| CorelamoError::InvalidData(m);
-        let mut links: Vec<LinkUse> = Vec::new();
-        let link_of = |links: &mut Vec<LinkUse>, path: &str| -> Option<(usize, String)> {
-            let (f, rest) = policy.link_fields().into_iter().find_map(|f| {
-                path.strip_prefix(f.full_path.as_str())?
-                    .strip_prefix('/')
-                    .map(|r| (f, r.to_owned()))
-            })?;
-            let x = f.xpath(policy);
-            let i = if let Some(i) = links.iter().position(|l| l.link == x) {
-                i
-            } else {
-                let target = policy.link_target_of(f).map_or(x, |t| t.xpath(policy));
-                links.push(LinkUse {
-                    link: x,
-                    target,
-                    filters: None,
-                });
-                links.len() - 1
-            };
-            Some((i, rest))
+        let bad = |message: String| CorelamoError::InvalidData(message);
+
+        // filters on the documents themselves
+        let filters = match &cmd.filters {
+            Some(raw_filters) if !raw_filters.is_empty() => {
+                Some(resolve_filters(raw_filters, analyzers, policy, true)?)
+            }
+            _ => None,
         };
 
-        let mut own = IndexMap::new();
-        let mut linked: Vec<(usize, IndexMap<String, OwnedValue>)> = Vec::new();
-        for (path, v) in cmd.filters.iter().flatten() {
-            match link_of(&mut links, path) {
-                Some((i, rest)) => match linked.iter_mut().find(|(j, _)| *j == i) {
-                    Some((_, m)) => {
-                        m.insert(rest, v.clone());
+        // filters through edges: one per relationship type
+        let mut relations: Vec<PlannedRelation> = Vec::new();
+        for edge_filter in &cmd.edge_filters {
+            let relation = single_step(&edge_filter.path, "edge_filters")?;
+            let target_filters = resolve_filters(&edge_filter.where_filters, analyzers, policy, true)?;
+            let position = relation_index(&mut relations, &relation);
+            if let Some(planned) = relations.get_mut(position) {
+                if planned.target_filters.is_some() {
+                    return Err(bad(format!(
+                        "edge_filters: '{relation}' is filtered twice; put both conditions in one 'where'"
+                    )));
+                }
+                planned.target_filters = Some(target_filters);
+            }
+        }
+
+        let mut groups = Vec::with_capacity(cmd.group_by.len());
+        for level in &cmd.group_by {
+            match level {
+                GroupLevel::Edges { path, field } => {
+                    let relation = single_step(path, "group_by edges")?;
+                    if field.is_empty() {
+                        return Err(bad("group_by edges: needs a field of the target documents".to_owned()));
                     }
-                    None => linked.push((i, IndexMap::from([(rest, v.clone())]))),
-                },
-                None => {
-                    own.insert(path.clone(), v.clone());
+                    let position = relation_index(&mut relations, &relation);
+                    groups.push(PlannedLevel::Edges { relation: position, field: field.clone() });
                 }
-            }
-        }
-        for (i, raw) in linked {
-            let compiled = resolve_filters(&raw, analyzers, policy, true)?;
-            if let Some(l) = links.get_mut(i) {
-                l.filters = Some(compiled);
-            }
-        }
-        let filters = if own.is_empty() {
-            None
-        } else {
-            Some(resolve_filters(&own, analyzers, policy, true)?)
-        };
-
-        let mut groups = Vec::new();
-        for spec in &cmd.group_by {
-            match spec {
-                //Grupe pec ta kada gregacija attiecigi ko jadara
-                GroupBySpec::LinkedField(path) => {
-                    let (link, field) = link_of(&mut links, path).ok_or_else(|| {
-                        bad(format!(
-                            "group_by '{path}': must start with a field that has $link"
-                        ))
-                    })?;
-                    groups.push(PlannedLevel::LinkedLabel { link, field });
-                }
-                GroupBySpec::Level(GroupLevel::Histogram { field, interval }) => {
+                GroupLevel::Histogram { field, interval } => {
                     let xpath = policy
                         .field_by_path(field)
-                        .filter(|f| f.kind.is_numeric() || f.kind.is_date())
-                        .ok_or_else(|| {
-                            bad(format!(
-                                "field '{field}' must be number or date to make histogram"
-                            ))
-                        })?
+                        .filter(|field_policy| field_policy.kind.is_numeric() || field_policy.kind.is_date())
+                        .ok_or_else(|| bad(format!("field '{field}' must be number or date to make histogram")))?
                         .xpath(policy);
                     if !interval.is_finite() || *interval <= 0.0 {
                         return Err(bad(format!(
                             "group_by histogram on '{field}': interval must be a number above 0"
                         )));
                     }
-                    groups.push(PlannedLevel::Histogram {
-                        field: xpath,
-                        interval: *interval,
-                    });
+                    groups.push(PlannedLevel::Histogram { field: xpath, interval: *interval });
                 }
-                GroupBySpec::Level(GroupLevel::DateHistogram {
-                    field,
-                    interval,
-                    timezone,
-                }) => {
+                GroupLevel::DateHistogram { field, interval, timezone } => {
                     let xpath = policy
                         .field_by_path(field)
                         .filter(|field_policy| field_policy.kind.is_date())
-                        .ok_or_else(|| {
-                            bad(format!(
-                                "field '{field}' must be a date to make a date histogram"
-                            ))
-                        })?
+                        .ok_or_else(|| bad(format!("field '{field}' must be a date to make a date histogram")))?
                         .xpath(policy);
                     let unit = CalendarUnit::parse(interval).ok_or_else(|| {
-                     bad(format!("interval '{interval}' is not valid; use day, week, month, quarter or year"))
-                        })?;
-                    let time_zone_name = timezone.as_deref().unwrap_or("UTC");
-                    let timezone = time_zone_name.parse::<Tz>().map_err(|_timezone| {
-                        bad(format!(
-                            "time zone '{time_zone_name}' is not known, e.g. 'Europe/Riga'"
-                        ))
+                        bad(format!("interval '{interval}' is not valid; use day, week, month, quarter or year"))
                     })?;
-                    groups.push(PlannedLevel::DateHistogram {
-                        field: xpath,
-                        unit,
-                        timezone,
-                    });
+                    let time_zone_name = timezone.as_deref().unwrap_or("UTC");
+                    let timezone = time_zone_name.parse::<Tz>().map_err(|_unknown_zone| {
+                        bad(format!("time zone '{time_zone_name}' is not known, e.g. 'Europe/Riga'"))
+                    })?;
+                    groups.push(PlannedLevel::DateHistogram { field: xpath, unit, timezone });
                 }
-                GroupBySpec::Level(GroupLevel::Segments(named_filters)) => {
+                GroupLevel::Segments(named_filters) => {
                     if named_filters.is_empty() {
-                        return Err(bad(
-                            "group_by segments: needs at least one segment".to_owned()
-                        ));
+                        return Err(bad("group_by segments: needs at least one segment".to_owned()));
                     }
                     let mut segments = Vec::with_capacity(named_filters.len());
                     for (segment_name, filter_value) in named_filters {
@@ -190,37 +153,18 @@ impl AggregatePlan {
                             .iter()
                             .map(|(path, value)| (path.clone(), value.clone()))
                             .collect();
-                        if raw_filters
-                            .keys()
-                            .any(|path| link_of(&mut links, path).is_some())
-                        {
-                            return Err(bad(format!(
-                                "group_by segments: '{segment_name}' filters through a link, not supported yet"
-                            )));
-                        }
-                        segments.push((
-                            segment_name.clone(),
-                            resolve_filters(&raw_filters, analyzers, policy, true)?,
-                        ));
+                        segments.push((segment_name.clone(), resolve_filters(&raw_filters, analyzers, policy, true)?));
                     }
                     groups.push(PlannedLevel::Segments { segments });
                 }
-                GroupBySpec::Level(GroupLevel::Range { field, ranges }) => {
+                GroupLevel::Range { field, ranges } => {
                     let xpath = policy
                         .field_by_path(field)
-                        .filter(|field_policy| {
-                            field_policy.kind.is_numeric() || field_policy.kind.is_date()
-                        })
-                        .ok_or_else(|| {
-                            bad(format!(
-                                "field '{field}' must be a number or date to make ranges"
-                            ))
-                        })?
+                        .filter(|field_policy| field_policy.kind.is_numeric() || field_policy.kind.is_date())
+                        .ok_or_else(|| bad(format!("field '{field}' must be a number or date to make ranges")))?
                         .xpath(policy);
                     if ranges.is_empty() {
-                        return Err(bad(format!(
-                            "group_by range on '{field}': needs at least one range"
-                        )));
+                        return Err(bad(format!("group_by range on '{field}': needs at least one range")));
                     }
                     let mut planned_ranges = Vec::with_capacity(ranges.len());
                     for (position, range) in ranges.iter().enumerate() {
@@ -236,62 +180,36 @@ impl AggregatePlan {
                                 "group_by range on '{field}': range {position} has 'from' >= 'to'"
                             )));
                         }
-                        let label = range
-                            .label
-                            .clone()
-                            .unwrap_or_else(|| range_label(range.from, range.to));
-                        planned_ranges.push(PlannedRange {
-                            from: range.from,
-                            to: range.to,
-                            label,
-                        });
+                        let label = range.label.clone().unwrap_or_else(|| range_label(range.from, range.to));
+                        planned_ranges.push(PlannedRange { from: range.from, to: range.to, label });
                     }
-                    groups.push(PlannedLevel::Range {
-                        field: xpath,
-                        ranges: planned_ranges,
-                    });
+                    groups.push(PlannedLevel::Range { field: xpath, ranges: planned_ranges });
                 }
-                // GroupBySpec::Level(GroupLevel::Terms { field, size }) =>{
-
-                // }
-                GroupBySpec::Level(_) => {
-                    return Err(bad("group_by: this kind is not supported yet".to_owned()));
+                GroupLevel::Terms { .. } => {
+                    return Err(bad("group_by terms: not supported yet".to_owned()));
                 }
             }
         }
-        let mut measures = Vec::new();
+
+        let mut measures = Vec::with_capacity(cmd.measures.len());
         for (name, spec) in &cmd.measures {
             let xpath = match spec {
-                MeasureSpec::Count(fields) if fields == "*" => None,
-                MeasureSpec::Count(field) | MeasureSpec::Sum(field) | MeasureSpec::Avg(field) => {
-                    Some(
-                        policy
-                            .field_by_path(field)
-                            .filter(|policy| policy.kind.is_numeric() || policy.kind.is_date())
-                            .ok_or_else(|| {
-                                bad(format!("measure '{name}': '{field}' is not a number field"))
-                            })?
-                            .xpath(policy),
-                    )
-                }
+                MeasureSpec::Count(field) if field == "*" => None,
+                MeasureSpec::Count(field) | MeasureSpec::Sum(field) | MeasureSpec::Avg(field) => Some(
+                    policy
+                        .field_by_path(field)
+                        .filter(|field_policy| field_policy.kind.is_numeric() || field_policy.kind.is_date())
+                        .ok_or_else(|| bad(format!("measure '{name}': '{field}' is not a number field")))?
+                        .xpath(policy),
+                ),
             };
             measures.push((spec.clone(), xpath));
         }
-        let group_by = cmd
-            .group_by
-            .iter()
-            .map(|spec| match spec {
-                GroupBySpec::LinkedField(path) => path.clone(),
-                GroupBySpec::Level(
-                    GroupLevel::Histogram { field, .. } | GroupLevel::DateHistogram { field, .. },
-                ) => field.clone(),
-                GroupBySpec::Level(GroupLevel::Segments(_)) => "segment".to_owned(),
-                GroupBySpec::Level(_) => String::new(),
-            })
-            .collect();
+
+        let group_by = cmd.group_by.iter().map(level_name).collect();
         Ok(Self {
             filters,
-            links,
+            relations,
             groups,
             measures,
             group_by,
@@ -299,6 +217,48 @@ impl AggregatePlan {
         })
     }
 }
+
+/// The key a group_by entry gets in the response.
+fn level_name(level: &GroupLevel) -> String {
+    match level {
+        GroupLevel::Edges { path, field } => {
+            let relations: Vec<&str> = path.iter().map(|step| step.relation.as_str()).collect();
+            format!("{}/{field}", relations.join("/"))
+        }
+        GroupLevel::Histogram { field, .. }
+        | GroupLevel::DateHistogram { field, .. }
+        | GroupLevel::Range { field, .. }
+        | GroupLevel::Terms { field, .. } => field.clone(),
+        GroupLevel::Segments(_) => "segment".to_owned(),
+    }
+}
+
+/// The relationship type of a one-step path (multi-step paths come later).
+fn single_step(path: &[EdgeStep], context: &str) -> Result<String, CorelamoError> {
+    let [step] = path else {
+        return Err(CorelamoError::InvalidData(format!("{context}: only one step is supported yet")));
+    };
+    if step.direction.as_deref().is_some_and(|direction| direction != "out") {
+        return Err(CorelamoError::InvalidData(format!(
+            "{context}: only direction \"out\" is supported yet"
+        )));
+    }
+    if step.relation.is_empty() {
+        return Err(CorelamoError::InvalidData(format!("{context}: needs a relationship type")));
+    }
+    Ok(step.relation.clone())
+}
+
+/// Position of `relation` in `relations`, adding it the first time it's used.
+fn relation_index(relations: &mut Vec<PlannedRelation>, relation: &str) -> usize {
+    if let Some(existing) = relations.iter().position(|planned| planned.relation == relation) {
+        return existing;
+    }
+    relations.push(PlannedRelation { relation: relation.to_owned(), target_filters: None });
+    relations.len() - 1
+}
+
+/// "500-1500", "*-500", "1500-*": * means no limit on that side.
 fn range_label(from: Option<f64>, to: Option<f64>) -> String {
     let side = |limit: Option<f64>| limit.map_or_else(|| "*".to_owned(), |number| number.to_string());
     format!("{}-{}", side(from), side(to))

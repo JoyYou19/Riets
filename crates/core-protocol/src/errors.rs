@@ -167,8 +167,7 @@ pub enum FailReason {
 
     #[error("internal error: {0}")]
     Internal(String),
-    #[error("another document already has {field} ='{value}'")]
-    DuplicateLinkTarget {field:String,value:String}
+   
 }
 
 impl FailReason {
@@ -182,7 +181,7 @@ impl FailReason {
             Self::NotFound => "not_found",
             Self::Internal { .. } => "internal_error",
             Self::InvalidField { .. } => "invalid_field",
-            Self::DuplicateLinkTarget { ..} => "duplicate_link_target"
+            
         }
     }
 
@@ -190,7 +189,7 @@ impl FailReason {
     pub const fn status(&self) -> u16 {
         match self {
             Self::InvalidJson(_) | Self::MissingId { .. } | Self::InvalidField { .. } | Self::NoIdField => 400,
-            Self::DuplicatePrimaryId|Self::DuplicateLinkTarget{..} => 409,
+            Self::DuplicatePrimaryId => 409,
             Self::NotFound => 404,
             Self::Internal { .. } => 500,
           

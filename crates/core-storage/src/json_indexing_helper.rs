@@ -223,9 +223,7 @@ fn index_leaves(
         let Some(field) = policy.leaf_by_path(&leaf.path) else {
             continue;
         };
-        if let Some(mode)= field.link_key && let Some(key) = leaf.data.as_str().and_then(|t| mode.link_key(t)){
-            numeric.push(NumericPoint{xpath:field.xpath(policy), value:NumericValue::Int(key)});
-        }
+      
         match field.kind {
             FieldKind::Text => index_text_leaf(field, policy, leaf, parts),
             FieldKind::Id | FieldKind::IdAuto => index_id_leaf(field, policy, leaf, parts),

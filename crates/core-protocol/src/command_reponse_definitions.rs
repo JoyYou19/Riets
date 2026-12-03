@@ -647,15 +647,36 @@ pub struct DidYouMeanRequest {
 }
 
 impl Command for DidYouMeanRequest {}
+
+/// One step of an edge path: the relationship type to follow.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeStep {
+    #[serde(rename = "type")]
+    pub relation: String,
+    /// "out" (default): follow edges from the document. "in": not supported yet.
+    pub direction: Option<String>,
+}
+/// Keeps a document only if a document it reaches through `path` passes `where`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeFilter {
+    pub path: Vec<EdgeStep>,
+    #[serde(rename = "where")]
+    pub where_filters: IndexMap<String, OwnedValue>,
+}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AggregateCommand {
+    /// Filters on the documents themselves.
     pub filters: Option<IndexMap<String, OwnedValue>>,
+    /// Filters through edges: keep a document only if one of its targets passes.
     #[serde(default)]
-    pub group_by: Vec<GroupBySpec>,
+    pub edge_filters: Vec<EdgeFilter>,
+    #[serde(default)]
+    pub group_by: Vec<GroupLevel>,
     pub measures: IndexMap<String, MeasureSpec>,
 }
-
 
 impl Command for AggregateCommand {}
 #[derive(Debug, Clone, Deserialize)]
@@ -681,6 +702,7 @@ pub enum GroupLevel {
     DateHistogram { field: String, interval: String, timezone: Option<String> },
     Range { field: String, ranges: Vec<RangeSpec> },
     Segments(IndexMap<String, OwnedValue>),
+    Edges {path:Vec<EdgeStep>, field:String}
 }
 //this is for the Range aggregation
 #[derive(Debug, Clone, Deserialize)]

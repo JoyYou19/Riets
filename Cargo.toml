@@ -24,6 +24,7 @@ members = [
   "crates/core-timing",
   "crates/core-timing-macros",
   "crates/core-embed",
+  "crates/core-graph"
   ]
 
 [workspace.package]
