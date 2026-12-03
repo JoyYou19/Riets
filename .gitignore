@@ -27,6 +27,11 @@
 /scripts/beir
 /scripts/beir_test
 /scripts
+__pycache__/
+*.pyc
+scripts/*.jsonl
+scripts/big_test.py
+scripts/upload.py
 # If all fixtures are generated and should never be committed:
 
 .fastembed_cache
