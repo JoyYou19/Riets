@@ -63,7 +63,7 @@ const fn error_to_status(err: &CorelamoError) -> StatusCode {
         }
 }
 
-pub struct HttpError {
+pub(crate) struct HttpError {
     pub error_type: String,
     pub title: String,
     pub status: StatusCode,

@@ -81,6 +81,9 @@ impl SearchNumeric for DiskSegment {
     fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
         self.numeric_fields.bounds(xpath)
     }
+    fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        self.numeric_fields.for_each(xpath, f);
+    }
 }
 
 impl DiskSegment {
@@ -833,9 +836,9 @@ fn read_u8(&mut self) -> io::Result<u8> {
     self.read_array().map(u8::from_le_bytes)
 }
 
-fn read_u16(&mut self) -> io::Result<u16> {
-    self.read_array().map(u16::from_le_bytes)
-}
+// fn read_u16(&mut self) -> io::Result<u16> {
+//     self.read_array().map(u16::from_le_bytes)
+// }
 
 fn read_u32(&mut self) -> io::Result<u32> {
     self.read_array().map(u32::from_le_bytes)
@@ -853,7 +856,7 @@ fn take(&mut self, len: usize) -> io::Result<&'a [u8]> {
     Ok(slice)
 }
 
-    const fn remaining(&self) -> usize {
-        self.bytes.len().saturating_sub(self.offset)
-    }
+    // const fn remaining(&self) -> usize {
+    //     self.bytes.len().saturating_sub(self.offset)
+    // }
 }

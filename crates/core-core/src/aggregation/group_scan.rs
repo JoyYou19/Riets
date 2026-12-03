@@ -1,0 +1,259 @@
+use ahash::HashMap;
+use core_index::analyzer::Analyzer;
+use core_index::lsm::IndexSnapshot;
+use core_index::types::DocId;
+use core_index::types::XPathId;
+use roaring::RoaringTreemap;
+
+use crate::aggregation::AggregatePlan;
+use crate::aggregation::Dimensions;
+use crate::aggregation::bucket_setup::LevelLookup;
+use crate::aggregation::calendar;
+use crate::aggregation::docs_or_all;
+use crate::aggregation::edge_projection::EdgeProjection;
+use crate::aggregation::measure_totals::MeasureTotals;
+use crate::aggregation::plan::PlannedLevel;
+
+/// One numeric field's values for `documents`, sorted by document.
+fn field_value_pairs(
+    snapshot: &IndexSnapshot,
+    xpath: XPathId,
+    documents: &RoaringTreemap,
+) -> Vec<(DocId, f64)> {
+    let mut pairs = Vec::new();
+    snapshot.for_each_doc_value(xpath, &mut |document, value| {
+        if documents.contains(document) {
+            pairs.push((document, value.as_f64()));
+        }
+    });
+    pairs.sort_unstable_by_key(|pair| pair.0);
+    pairs
+}
+
+/// Walks sorted (document, value) pairs alongside documents taken in ascending order.
+struct Cursor<'pairs, T> {
+    pairs: &'pairs [(DocId, T)],
+    position: usize,
+}
+
+impl<'pairs, T> Cursor<'pairs, T> {
+    const fn new(pairs: &'pairs [(DocId, T)]) -> Self {
+        Self { pairs, position: 0 }
+    }
+
+    /// The pairs of `document`. Documents must be asked for in ascending order.
+    fn take(&mut self, document: DocId) -> &'pairs [(DocId, T)] {
+        while self.pairs.get(self.position).is_some_and(|pair| pair.0 < document) {
+            self.position += 1;
+        }
+        let start = self.position;
+        while self.pairs.get(self.position).is_some_and(|pair| pair.0 == document) {
+            self.position += 1;
+        }
+        self.pairs.get(start..self.position).unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+pub struct FactPart {
+    pub(crate) groups: HashMap<u64, MeasureTotals>,
+    pub(crate) total: MeasureTotals,
+}
+
+#[allow(clippy::cast_possible_truncation)]
+pub fn fact_part(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+    snapshot: &IndexSnapshot,
+    analyzer: &Analyzer,
+    projections: &[EdgeProjection],
+    shard_index: usize,
+) -> FactPart {
+    let documents = docs_or_all(snapshot, analyzer, plan.filters.as_ref());
+
+    // edges of this shard, one cursor per relationship type in plan.relations
+    let mut relation_cursors: Vec<Cursor<'_, i64>> = projections
+        .iter()
+        .map(|projection| {
+            Cursor::new(
+                projection
+                    .pairs_by_shard
+                    .get(shard_index)
+                    .map_or(&[][..], Vec::as_slice),
+            )
+        })
+        .collect();
+
+    let measure_pair_lists: Vec<Option<Vec<(DocId, f64)>>> = plan
+        .measures
+        .iter()
+        .map(|(_, xpath)| xpath.map(|field| field_value_pairs(snapshot, field, &documents)))
+        .collect();
+    let mut measure_cursors: Vec<Option<Cursor<'_, f64>>> = measure_pair_lists
+        .iter()
+        .map(|pairs| pairs.as_deref().map(Cursor::new))
+        .collect();
+
+    // values of the field a numeric level groups on (histogram, date histogram, range)
+    let level_value_lists: Vec<Option<Vec<(DocId, f64)>>> = plan
+        .groups
+        .iter()
+        .map(|planned_level| match planned_level {
+            PlannedLevel::Histogram { field, .. }
+            | PlannedLevel::DateHistogram { field, .. }
+            | PlannedLevel::Range { field, .. } => {
+                Some(field_value_pairs(snapshot, *field, &documents))
+            }
+            PlannedLevel::Edges { .. } | PlannedLevel::Segments { .. } => None,
+        })
+        .collect();
+    let mut level_value_cursors: Vec<Option<Cursor<'_, f64>>> = level_value_lists
+        .iter()
+        .map(|pairs| pairs.as_deref().map(Cursor::new))
+        .collect();
+
+    let segment_document_sets: Vec<Option<Vec<RoaringTreemap>>> = plan
+        .groups
+        .iter()
+        .map(|planned_level| match planned_level {
+            PlannedLevel::Segments { segments } => Some(
+                segments
+                    .iter()
+                    .map(|(_, segment_filters)| docs_or_all(snapshot, analyzer, Some(segment_filters)))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+
+    // buffers reused for every document: no allocation per document
+    let mut fact_part = FactPart::default();
+    let mut measure_values: Vec<Option<f64>> = vec![None; plan.measures.len()];
+    let mut target_numbers_per_relation: Vec<Vec<i64>> = vec![Vec::new(); relation_cursors.len()];
+    let mut label_numbers_per_level: Vec<Vec<u32>> = vec![Vec::new(); plan.groups.len()];
+    let mut group_codes: Vec<u64> = Vec::new();
+
+    'documents: for document in &documents {
+        for (cursor, target_numbers) in relation_cursors.iter_mut().zip(&mut target_numbers_per_relation) {
+            target_numbers.clear();
+            target_numbers.extend(cursor.take(document).iter().map(|pair| pair.1));
+        }
+
+        // edge filter: at least one edge of that type must reach an allowed target
+        for (target_numbers, allowed_targets) in target_numbers_per_relation.iter().zip(&dimensions.allowed) {
+            if let Some(allowed_targets) = allowed_targets
+                && !target_numbers.iter().any(|target_number| allowed_targets.contains(target_number))
+            {
+                continue 'documents;
+            }
+        }
+
+        for (measure_value, measure_cursor) in measure_values.iter_mut().zip(&mut measure_cursors) {
+            *measure_value = measure_cursor
+                .as_mut()
+                .and_then(|cursor| cursor.take(document).first().map(|pair| pair.1));
+        }
+        fact_part.total.add_document(&measure_values);
+
+        // this document's label numbers per level
+        for ((((planned_level, level_lookup), label_numbers), level_value_cursor), segment_documents) in plan
+            .groups
+            .iter()
+            .zip(&dimensions.lookups)
+            .zip(&mut label_numbers_per_level)
+            .zip(&mut level_value_cursors)
+            .zip(&segment_document_sets)
+        {
+            label_numbers.clear();
+            match (planned_level, level_lookup) {
+                (PlannedLevel::Edges { relation, .. }, LevelLookup::Labels(label_numbers_by_target)) => {
+                    // an edge filter on the same type also limits which targets give labels
+                    let allowed_targets = dimensions.allowed.get(*relation).and_then(Option::as_ref);
+                    for target_number in target_numbers_per_relation.get(*relation).into_iter().flatten() {
+                        if allowed_targets.is_none_or(|allowed| allowed.contains(target_number))
+                            && let Some(target_label_numbers) = label_numbers_by_target.get(target_number)
+                        {
+                            label_numbers.extend_from_slice(target_label_numbers);
+                        }
+                    }
+                }
+                (PlannedLevel::Histogram { .. }, LevelLookup::Histogram { first_bucket, interval }) => {
+                    if let Some(cursor) = level_value_cursor {
+                        for (_, value) in cursor.take(document) {
+                            let bucket = (value / interval).floor() as i64;
+                            // + 1 because number 0 is the blank bucket
+                            if let Ok(bucket_number) = u32::try_from(bucket - first_bucket + 1) {
+                                label_numbers.push(bucket_number);
+                            }
+                        }
+                    }
+                }
+                (
+                    PlannedLevel::DateHistogram { .. },
+                    LevelLookup::DateHistogram { first_bucket, unit, timezone },
+                ) => {
+                    if let Some(cursor) = level_value_cursor {
+                        for (_, value) in cursor.take(document) {
+                            if let Some(bucket) = calendar::bucket_index(*value as i64, *unit, *timezone)
+                                && let Ok(bucket_number) = u32::try_from(bucket - first_bucket + 1)
+                            {
+                                label_numbers.push(bucket_number);
+                            }
+                        }
+                    }
+                }
+                (PlannedLevel::Segments { .. }, LevelLookup::Segments) => {
+                    if let Some(segment_sets) = segment_documents {
+                        for (segment_position, segment_set) in segment_sets.iter().enumerate() {
+                            if segment_set.contains(document)
+                                && let Ok(bucket_number) = u32::try_from(segment_position + 1)
+                            {
+                                label_numbers.push(bucket_number);
+                            }
+                        }
+                    }
+                }
+                (PlannedLevel::Range { ranges, .. }, LevelLookup::Range) => {
+                    if let Some(cursor) = level_value_cursor {
+                        for (_, value) in cursor.take(document) {
+                            for (range_position, range) in ranges.iter().enumerate() {
+                                let above_from = range.from.is_none_or(|from| *value >= from);
+                                let below_to = range.to.is_none_or(|to| *value < to);
+                                if above_from
+                                    && below_to
+                                    && let Ok(bucket_number) = u32::try_from(range_position + 1)
+                                {
+                                    label_numbers.push(bucket_number);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            label_numbers.sort_unstable();
+            label_numbers.dedup();
+            if label_numbers.is_empty() {
+                label_numbers.push(0);
+            }
+        }
+
+        // every combination of one label per level, as one number
+        group_codes.clear();
+        group_codes.push(0);
+        for (label_numbers, stride) in label_numbers_per_level.iter().zip(&dimensions.strides) {
+            group_codes = group_codes
+                .iter()
+                .flat_map(|group_code| {
+                    label_numbers
+                        .iter()
+                        .map(move |label_number| group_code + u64::from(*label_number) * stride)
+                })
+                .collect();
+        }
+        for group_code in &group_codes {
+            fact_part.groups.entry(*group_code).or_default().add_document(&measure_values);
+        }
+    }
+    fact_part
+}

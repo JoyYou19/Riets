@@ -95,7 +95,7 @@ impl ModelRegistry {
                     // releases the lock while asleep, takes it back when woken
                     let (guard, wait) = self.loaded_changed
                         .wait_timeout(status, LOAD_WAIT)
-                        .map_err(|_| io::Error::other("model registry lock poisoned"))?;
+                        .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
                     status = guard;
                     if wait.timed_out() && matches!(status.get(spec.id), Some(ModelState::Loading)) {
                         return Err(
@@ -133,7 +133,7 @@ impl ModelRegistry {
             });
         let mut status = self.model_status
             .lock()
-            .map_err(|_| io::Error::other("model registry lock poisoned"))?;
+            .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
         let outcome = match result {
             Ok(embedder) => {
                 let embedder = Arc::new(embedder);
@@ -162,7 +162,7 @@ impl ModelRegistry {
 
         let mut status = self.model_status
             .lock()
-            .map_err(|_| io::Error::other("model registry lock poisoned"))?;
+            .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
         match status.get(spec.id) {
             Some(ModelState::Ready(embedder)) => {
                 return Ok(Some(Arc::clone(embedder)));
@@ -196,7 +196,7 @@ impl ModelRegistry {
             let message = format!("starting the model load thread: {e}");
             let mut status = self.model_status
                 .lock()
-                .map_err(|_| io::Error::other("model registry lock poisoned"))?;
+                .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
             status.insert(spec.id, ModelState::Failed {
                 error: message.clone(),
                 at: Instant::now(),

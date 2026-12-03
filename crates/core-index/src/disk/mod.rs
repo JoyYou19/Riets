@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use memmap2::Mmap;
 
-use crate::disk::SegmentBytes::Owned;
 
 
 /// Bytes built in memory, or a range of a segment's mmap.

@@ -1,7 +1,7 @@
 pub mod metrics;
-mod options;
+pub mod options;
 pub mod reindex;
-mod shard_db;
+pub mod shard_db;
 pub mod shard_manager;
 pub mod shard_worker;
 pub mod shared_state;
@@ -12,6 +12,10 @@ pub use shard_db::{DatabaseStats, ShardDb};
 pub mod background_worker;
 pub mod embed;
 pub mod shard_manager_helpers;
+pub mod graph_edges;
+pub mod graph_journal;
+pub mod aggregation;
+pub mod graph_relationships;
 /// Returns the shard that owns `external_id` in a database with `num_shards` shards.
 ///
 /// Where every stored document lives depends on this function, so its output must never

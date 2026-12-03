@@ -1,6 +1,13 @@
 //include ALL
-use crate::ShardDb;
+use crate::aggregation::{AggregatePlan, Dimensions, EdgeProjection, LabelCache};
+use crate::graph_edges::{GraphWriteReport, write_explicit_edges};
+use crate::graph_journal::GraphJournal;
+use crate::graph_relationships::{
+    apply_relationships, read_relationships, relationships_of_inputs, remove_relationships,
+};
+
 use crate::metrics::{DbStats, EmbeddingStatus};
+use crate::{ShardDb, aggregation, graph_relationships};
 
 use crate::shard_db::DatabaseStats;
 use crate::shard_worker::{self, PreparedShardSearch, ShardCmd, ShardHandle};
@@ -9,6 +16,7 @@ use ahash::{HashMap, HashMapExt};
 use core_backup::backup::{BackupManifest, BackupType};
 use core_backup::backup::{compress_file, is_valid_backup_id};
 use core_backup::progress::BackupProgress;
+use core_graph::{GraphError, GraphRecord, GraphStore};
 use core_index::analyzer::Analyzer;
 use core_index::analyzer::text_analyzer::AnalyzerSet;
 use core_index::document::IndexPolicy;
@@ -21,10 +29,11 @@ use core_index::lsm::index_worker::Phase;
 use core_index::numeric_values::NumericValue;
 use core_index::types::{DocId, ShardId, XPathId, exact_len_marker, shard_of};
 use core_index::vector::{VectorHit, merge_hits};
+
 use core_protocol::command_reponse_definitions::{
-    DidYouMeanRequest, Fuzziness, HighlightFieldOptions, LookupCommand, LookupResponse, MatchMode, SearchCommand, SortMode, TotalHits,
+    AggregateCommand, AggregateResponse, DidYouMeanRequest, Fuzziness, HighlightFieldOptions, LinkEdge, LookupCommand, LookupResponse, MatchMode, SearchCommand, SortMode, TotalHits, UnlinkEdge,
 };
-use core_protocol::errors::CorelamoError;
+use core_protocol::errors::{CorelamoError, DocFailure, FailReason};
 use core_query::dictionary::{
     DATABASE_FILE_NAME, DictionaryDocument, SynonymManager, SynonymRegistry,
 };
@@ -189,6 +198,11 @@ pub struct ShardManager {
     joins: Mutex<Vec<JoinHandle<()>>>, //JoinHandle atgriez kad thread uztaisits
     // main, delete and rename all reach shutdown(), so it has to be safe twice
     shutdown_done: AtomicBool,
+
+    label_caches: Vec<Arc<Mutex<LabelCache>>>,
+    /// Relationships between documents, built from their `relationships` arrays.
+    graph: Arc<RwLock<GraphStore>>,
+    graph_journal: Arc<GraphJournal>,
 }
 struct WordCorrection {
     suggestions: Vec<String>,
@@ -225,6 +239,7 @@ impl ShardManager {
         let mut joins = Vec::new();
         let mut boot_rxs = Vec::new();
         let all_fields = AllFields::new();
+
         all_fields.save(&root)?;
         let synonyms = Arc::new(synonym_registry.open_database(&root)?);
 
@@ -253,6 +268,8 @@ impl ShardManager {
         }
 
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
+        let label_caches = shards.iter().map(|_| Arc::default()).collect();
+        let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         Ok(Self {
             shards,
             root,
@@ -266,6 +283,9 @@ impl ShardManager {
             backup_dir,
             synonyms,
             models,
+            label_caches,
+            graph: Arc::new(RwLock::new(GraphStore::new())),
+            graph_journal,
         })
     }
 
@@ -378,6 +398,8 @@ impl ShardManager {
             })??;
         }
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
+        let label_caches = shards.iter().map(|_| Arc::default()).collect();
+        let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         Ok(Self {
             shards,
             joins: Mutex::new(joins),
@@ -391,6 +413,10 @@ impl ShardManager {
             backup_dir,
             synonyms,
             models,
+
+            label_caches,
+            graph: Arc::new(RwLock::new(GraphStore::new())),
+            graph_journal,
         })
     }
     pub fn all_fields(&self) -> AllFields {
@@ -447,13 +473,13 @@ impl ShardManager {
 
     pub fn get_logs(
         &self,
-        date: Option<String>,
+        date: Option<&String>,
         max_lines: usize,
     ) -> Result<String, CorelamoError> {
         const TIMESTAMP_LEN: usize = 29;
         let mut lines: Vec<String> = Vec::new();
         for h in &self.shards {
-            lines.extend(h.get_logs_direct(date.as_deref(), max_lines)?);
+            lines.extend(h.get_logs_direct(date.map(String::as_str), max_lines)?);
         }
 
         // every line starts with a fixed-width timestamp (`2026-11-11 16:58:03.123+02:00`), so
@@ -486,6 +512,8 @@ impl ShardManager {
     pub async fn start(&self) -> Result<(), CorelamoError> {
         let policy = IndexPolicy::load(&self.root)?;
         let options = DatabaseOptions::load_from_file(&self.root)?;
+
+        self.clear_label_caches();
         *self.policy.write() = Arc::new(policy.clone());
         *self.options.write() = options.clone();
 
@@ -509,7 +537,10 @@ impl ShardManager {
                 }
             }
         }
-        first_err.map_or(Ok(()), Err)
+        if let Some(error) = first_err {
+            return Err(error);
+        }
+        self.rebuild_graph().await
     }
 
     pub fn all_running(&self) -> bool {
@@ -527,7 +558,8 @@ impl ShardManager {
             let handle = h.clone();
             set.spawn(async move { handle.stop().await });
         }
-
+        // fewer WAL records to replay on the next start; the WAL is complete either way
+        let snapshot_result = self.snapshot_graph().await;
         let mut first_err = None;
         while let Some(res) = set.join_next().await {
             match res {
@@ -548,7 +580,7 @@ impl ShardManager {
         }
         match first_err {
             Some(e) => Err(e),
-            None => Ok(()),
+            None => snapshot_result.map(|_written| ()),
         }
     }
 
@@ -616,21 +648,35 @@ impl ShardManager {
         Ok(merged)
     }
     #[timed(shard_manager_doc_modifying)]
+    #[timed(shard_manager_doc_modifying)]
     pub async fn upsert(
         &self,
         inputs: Vec<DocumentInput>,
         user: String,
     ) -> Result<InsertReport, CorelamoError> {
         self.update_all_fields_for(&inputs)?;
-        self.fan_out_all_shards(
-            inputs,
-            |d| d.external_id.as_str(),
-            |shard, batch| {
-                let user = user.clone();
-                async move { shard.upsert(batch, user).await }
-            },
-        )
-        .await
+        // read before the write, so a bad `relationships` list rejects the request with nothing stored
+        let relationships = relationships_of_inputs(&inputs)?;
+        let ids: Vec<String> = inputs
+            .iter()
+            .map(|input| input.external_id.clone())
+            .collect();
+        let mut report = self
+            .fan_out_all_shards(
+                inputs,
+                |document| document.external_id.as_str(),
+                |shard, batch| {
+                    let user = user.clone();
+                    async move { shard.upsert(batch, user).await }
+                },
+            )
+            .await?;
+        self.update_graph_after_write(&mut report, &ids, |graph, position, id| {
+            relationships
+                .get(position)
+                .map_or(Ok(()), |field| apply_relationships(graph, id, field))
+        });
+        Ok(report)
     }
 
     #[timed(retrieve_opps)]
@@ -649,30 +695,58 @@ impl ShardManager {
         user: String,
     ) -> Result<ReplaceReport, CorelamoError> {
         self.update_all_fields_for(&inputs)?;
-        self.fan_out_all_shards(
-            inputs,
-            |d| d.external_id.as_str(),
-            |shard, batch| {
-                let user = user.clone();
-                async move { shard.replace(batch, user).await }
-            },
-        )
-        .await
+        // read before the write, so a bad `relationships` list rejects the request with nothing stored
+        let relationships = relationships_of_inputs(&inputs)?;
+        let ids: Vec<String> = inputs
+            .iter()
+            .map(|input| input.external_id.clone())
+            .collect();
+        let mut report = self
+            .fan_out_all_shards(
+                inputs,
+                |document| document.external_id.as_str(),
+                |shard, batch| {
+                    let user = user.clone();
+                    async move { shard.replace(batch, user).await }
+                },
+            )
+            .await?;
+        self.update_graph_after_write(&mut report, &ids, |graph, position, id| {
+            relationships
+                .get(position)
+                .map_or(Ok(()), |field| apply_relationships(graph, id, field))
+        });
+        Ok(report)
     }
+
+    #[timed(shard_manager_doc_modifying)]
     pub async fn partial_replace(
         &self,
         items: Vec<(String, OwnedValue)>,
         user: String,
     ) -> Result<ReplaceReport, CorelamoError> {
-        self.fan_out_all_shards(
-            items,
-            |(id, _)| id.as_str(),
-            |shard, batch| {
-                let user = user.clone();
-                async move { shard.partial_replace(batch, user).await }
-            },
-        )
-        .await
+        let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+        // a patch without `relationships` leaves the document's edges as they are
+        let relationships = items
+            .iter()
+            .map(|(id, patch)| read_relationships(id, patch).map_err(CorelamoError::InvalidData))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut report = self
+            .fan_out_all_shards(
+                items,
+                |(id, _)| id.as_str(),
+                |shard, batch| {
+                    let user = user.clone();
+                    async move { shard.partial_replace(batch, user).await }
+                },
+            )
+            .await?;
+        self.update_graph_after_write(&mut report, &ids, |graph, position, id| {
+            relationships
+                .get(position)
+                .map_or(Ok(()), |field| apply_relationships(graph, id, field))
+        });
+        Ok(report)
     }
 
     #[timed(shard_manager_doc_modifying)]
@@ -684,15 +758,22 @@ impl ShardManager {
         if ids.is_empty() {
             return Ok(DeleteReport::empty());
         }
-        self.fan_out_all_shards(
-            ids,
-            |id| id.as_str(),
-            |shard, batch| {
-                let user = user.clone();
-                async move { shard.delete(batch, user).await }
-            },
-        )
-        .await
+        let deleted_ids = ids.clone();
+        let mut report = self
+            .fan_out_all_shards(
+                ids,
+                |id| id.as_str(),
+                |shard, batch| {
+                    let user = user.clone();
+                    async move { shard.delete(batch, user).await }
+                },
+            )
+            .await?;
+        // the deleted documents' own edges go; edges from other documents to them stay as placeholders
+        self.update_graph_after_write(&mut report, &deleted_ids, |graph, _, id| {
+            remove_relationships(graph, id)
+        });
+        Ok(report)
     }
 
     //just analyzez a document and returns results
@@ -713,18 +794,32 @@ impl ShardManager {
         user: String,
     ) -> Result<InsertReport, CorelamoError> {
         let started = std::time::Instant::now();
-        let total_bytes: u64 = inputs.iter().map(|d| d.source.len() as u64).sum();
+        let total_bytes: u64 = inputs
+            .iter()
+            .map(|document| document.source.len() as u64)
+            .sum();
         self.update_all_fields_for(&inputs)?;
-        let report = self
+        // read before the write, so a bad `relationships` list rejects the request with nothing stored
+        let relationships = relationships_of_inputs(&inputs)?;
+        let ids: Vec<String> = inputs
+            .iter()
+            .map(|input| input.external_id.clone())
+            .collect();
+        let mut report = self
             .fan_out_all_shards(
                 inputs,
-                |d| d.external_id.as_str(),
+                |document| document.external_id.as_str(),
                 |shard, batch| {
                     let user = user.clone();
                     async move { shard.insert(batch, user).await }
                 },
             )
             .await?;
+        self.update_graph_after_write(&mut report, &ids, |graph, position, id| {
+            relationships
+                .get(position)
+                .map_or(Ok(()), |field| apply_relationships(graph, id, field))
+        });
         core_timing::add_bytes("inserting", "insert", file!(), total_bytes);
         self.db_stats.record_indexing(false, started.elapsed());
         Ok(report)
@@ -745,6 +840,12 @@ impl ShardManager {
         all_fields.save(&self.root)?;
         *self.all_fields.write() = all_fields;
 
+        self.clear_label_caches();
+        {
+            let mut graph = self.graph.write();
+            self.graph_journal.clear()?;
+            *graph = GraphStore::new();
+        }
         for h in &self.shards {
             let handle = h.clone();
             set.spawn(async move { handle.clear().await });
@@ -922,6 +1023,7 @@ impl ShardManager {
 
         *self.analyzer_set.write() = AnalyzerSet::from_policy(&policy.analyzers);
         *self.policy.write() = Arc::new(policy);
+
         self.update_all_fields_from_policy()?;
 
         Ok(changed
@@ -1396,7 +1498,6 @@ impl ShardManager {
                 corpus: Arc::new(corpus),
                 shards: shards.into_iter().map(Arc::new).collect(),
                 plans: Arc::clone(&search.plans_no_fuzzy),
-         
             });
         }
         // only the fuzzy leaves are new: everything else is already in `shards`
@@ -1412,7 +1513,6 @@ impl ShardManager {
             corpus: Arc::new(corpus),
             shards: shards.into_iter().map(Arc::new).collect(),
             plans: Arc::clone(&search.plans_full),
-     
         })
     }
 
@@ -2089,10 +2189,12 @@ impl ShardManager {
         if needs_reindex {
             self.reindex()?;
         }
+
         Ok(())
     }
 
     pub fn finish_restore(&self, ok: bool) {
+        self.clear_label_caches();
         self.db_stats.finish_restore(ok);
     }
 
@@ -2125,10 +2227,16 @@ impl ShardManager {
         Ok(merged.into_values().collect())
     }
 
-     #[timed(backup)]
-    pub async fn delete_backup(&self, backup_id: String, user: String) -> Result<(), CorelamoError> {
+    #[timed(backup)]
+    pub async fn delete_backup(
+        &self,
+        backup_id: String,
+        user: String,
+    ) -> Result<(), CorelamoError> {
         if !is_valid_backup_id(&backup_id) {
-            return Err(CorelamoError::InvalidData(format!("invalid backup id '{backup_id}'")));
+            return Err(CorelamoError::InvalidData(format!(
+                "invalid backup id '{backup_id}'"
+            )));
         }
         // each shard deletes its part and keeps its own chain state right
         for shard in &self.shards {
@@ -2580,7 +2688,6 @@ impl ShardManager {
             let embedder = models.default_embedder().ok()?;
             let query = embedder.embed_query(&text).ok()?;
             let lists: Vec<Vec<VectorHit>> = std::thread::scope(|scope| {
-                
                 shards
                     .iter()
                     .zip(&prepared_shards)
@@ -2593,6 +2700,248 @@ impl ShardManager {
             });
             Some(merge_hits(lists, k))
         })
+    }
+
+    /// Rebuilds the graph: explicit edges from the journal (snapshot + WAL), then the embedded
+    /// edges from every shard's stored documents.
+    async fn rebuild_graph(&self) -> Result<(), CorelamoError> {
+        let shared_states: Vec<_> = self
+            .shards
+            .iter()
+            .map(|shard| Arc::clone(shard.shared()))
+            .collect();
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        tokio::task::spawn_blocking(move || -> Result<(), CorelamoError> {
+            let mut graph = graph.write();
+            *graph = journal.load()?;
+            let _skipped_documents: usize = shared_states
+                .iter()
+                .map(|shared| graph_relationships::load_shard(&mut graph, shared))
+                .sum();
+            Ok(())
+        })
+        .await
+        .map_err(|error| CorelamoError::Internal(format!("graph rebuild panicked: {error}")))?
+    }
+
+    fn accepted_positions<Report: WriteReport>(report: &mut Report, ids: &[String]) -> Vec<usize> {
+        let mut failed_positions = HashSet::new();
+        let mut failed_ids = HashSet::new();
+        for failure in report.failures_mut().iter() {
+            failed_positions.extend(failure.index);
+            failed_ids.extend(failure.id.clone());
+        }
+        ids.iter()
+            .enumerate()
+            .filter(|(position, id)| {
+                !failed_positions.contains(position) && !failed_ids.contains(*id)
+            })
+            .map(|(position, _)| position)
+            .collect()
+    }
+
+    /// Updates the graph for every document the shards accepted. A graph error is reported as
+    /// that document's failure, so the response says its relationships were not applied.
+    fn update_graph_after_write<Report: WriteReport>(
+        &self,
+        report: &mut Report,
+        ids: &[String],
+        mut update: impl FnMut(&mut GraphStore, usize, &str) -> Result<(), GraphError>,
+    ) {
+        let accepted = Self::accepted_positions(report, ids);
+        let mut graph_failures = Vec::new();
+        {
+            let mut graph = self.graph.write();
+            for position in accepted {
+                let Some(id) = ids.get(position) else {
+                    continue;
+                };
+                if let Err(error) = update(&mut graph, position, id) {
+                    graph_failures.push(DocFailure::with_id(
+                        position,
+                        id.clone(),
+                        FailReason::Internal(format!(
+                            "stored, but its relationships were not applied: {error}"
+                        )),
+                    ));
+                }
+            }
+        }
+        report.failures_mut().extend(graph_failures);
+    }
+    pub async fn aggregate(
+        &self,
+        cmd: &AggregateCommand,
+    ) -> Result<AggregateResponse, CorelamoError> {
+        if self.label_caches.len() != self.shards.len() {
+            return Err(CorelamoError::Internal(format!(
+                "label caches: {} for {} shards",
+                self.label_caches.len(),
+                self.shards.len()
+            )));
+        }
+        let policy = self.policy.read().clone();
+        let plan = Arc::new(AggregatePlan::compile(
+            cmd,
+            &policy,
+            &self.analyzer_set.read(),
+        )?);
+        let err = |e: tokio::task::JoinError| CorelamoError::Internal(e.to_string());
+
+        // edges of every relation the request follows, taken under one short read lock
+        let projections: Arc<Vec<EdgeProjection>> = {
+            let graph = self.graph.read();
+            Arc::new(
+                plan.relations
+                    .iter()
+                    .map(|planned_relation| {
+                        EdgeProjection::build(
+                            &graph,
+                            &planned_relation.relation,
+                            self.shards.len(),
+                            |external_id| self.shard_index_for(external_id),
+                            |shard_index, external_id| {
+                                self.shards
+                                    .get(shard_index)?
+                                    .shared()
+                                    .locations
+                                    .get(external_id)
+                                    .map(|location| location.internal_id)
+                            },
+                        )
+                    })
+                    .collect(),
+            )
+        };
+
+        // round 1: pin snapshots, read bounds, labels and allowed targets
+        let mut round_one = JoinSet::new();
+        for (shard_index, (shard, cache)) in self.shards.iter().zip(&self.label_caches).enumerate()
+        {
+            shard.ensure_readable()?;
+            let (shard, plan, cache, projections) = (
+                shard.clone(),
+                Arc::clone(&plan),
+                Arc::clone(cache),
+                Arc::clone(&projections),
+            );
+            round_one.spawn_blocking(move || {
+                let snapshot = shard.shared().snapshot.get();
+                let part = aggregation::dimension_part(
+                    &plan,
+                    &snapshot,
+                    shard.query_analyzer(),
+                    shard.shared(),
+                    &cache,
+                    &projections,
+                    shard_index,
+                );
+                (shard_index, shard, snapshot, part)
+            });
+        }
+        let mut pinned = Vec::with_capacity(self.shards.len());
+        let mut dimension_parts = Vec::with_capacity(self.shards.len());
+        while let Some(joined) = round_one.join_next().await {
+            let (shard_index, shard, snapshot, part) = joined.map_err(err)?;
+            pinned.push((shard_index, shard, snapshot));
+            dimension_parts.push(part?);
+        }
+        let dimensions = Arc::new(Dimensions::merge(&plan, dimension_parts)?);
+        dimensions.check()?;
+
+        // round 2: groups and measures, on the same snapshots and the same edges
+        let mut round_two = JoinSet::new();
+        for (shard_index, shard, snapshot) in pinned {
+            let (plan, dimensions, projections) = (
+                Arc::clone(&plan),
+                Arc::clone(&dimensions),
+                Arc::clone(&projections),
+            );
+            round_two.spawn_blocking(move || {
+                aggregation::fact_part(
+                    &plan,
+                    &dimensions,
+                    &snapshot,
+                    shard.query_analyzer(),
+                    &projections,
+                    shard_index,
+                )
+            });
+        }
+        let mut fact_parts = Vec::with_capacity(self.shards.len());
+        while let Some(joined) = round_two.join_next().await {
+            fact_parts.push(joined.map_err(err)?);
+        }
+        Ok(aggregation::finish(&plan, &dimensions, fact_parts))
+    }
+    fn clear_label_caches(&self) {
+        for cache in &self.label_caches {
+            *cache.lock() = LabelCache::default();
+        }
+    }
+    //graph methods
+        /// Creates explicit edges, or replaces their properties. Missing documents become
+    /// placeholders. Each entry succeeds or fails on its own.
+    #[timed(shard_manager_doc_modifying)]
+    pub async fn link(&self, edges: Vec<LinkEdge>) -> Result<GraphWriteReport, CorelamoError> {
+        let records = edges
+            .into_iter()
+            .map(|edge| GraphRecord::Link {
+                from: edge.from,
+                to: edge.to,
+                relation: edge.relation,
+                edge_key: edge.key,
+                props: edge.props.map(|props| props.to_string().into_bytes().into_boxed_slice()),
+            })
+            .collect();
+        self.write_graph_records(records).await
+    }
+
+    /// Removes explicit edges. An edge that isn't there is a `not_found` failure. Embedded
+    /// edges are never removed here: change the document's `relationships` instead.
+    #[timed(shard_manager_doc_modifying)]
+    pub async fn unlink(&self, edges: Vec<UnlinkEdge>) -> Result<GraphWriteReport, CorelamoError> {
+        let records = edges
+            .into_iter()
+            .map(|edge| GraphRecord::Unlink {
+                from: edge.from,
+                to: edge.to,
+                relation: edge.relation,
+                edge_key: edge.key,
+            })
+            .collect();
+        self.write_graph_records(records).await
+    }
+
+    async fn write_graph_records(&self, records: Vec<GraphRecord>) -> Result<GraphWriteReport, CorelamoError> {
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        let report = tokio::task::spawn_blocking(move || write_explicit_edges(&graph, &journal, records))
+            .await
+            .map_err(|error| CorelamoError::Internal(format!("graph write panicked: {error}")))?;
+        if self.graph_journal.wants_snapshot() {
+            self.start_graph_snapshot();
+        }
+        Ok(report)
+    }
+
+    /// Writes a graph snapshot if anything changed since the last one.
+    async fn snapshot_graph(&self) -> Result<bool, CorelamoError> {
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        tokio::task::spawn_blocking(move || journal.take_snapshot(&graph))
+            .await
+            .map_err(|error| CorelamoError::Internal(format!("graph snapshot panicked: {error}")))?
+            .map_err(CorelamoError::from)
+    }
+
+    /// Starts a snapshot in the background. A failure only means more WAL to replay on the
+    /// next start, so it isn't reported to the request that triggered it.
+    fn start_graph_snapshot(&self) {
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        drop(tokio::task::spawn_blocking(move || journal.take_snapshot(&graph)));
     }
 }
 
@@ -2710,22 +3059,22 @@ struct HighlightSpec {
 /// Everything a search decides before it asks a shard anything.
 /// holly porno
 struct CompiledSearch {
-    policy: Arc<IndexPolicy>,
-    groups: Arc<Vec<QueryGroup>>,
     filters: Option<Arc<std::collections::HashMap<String, FieldQuery>>>,
-    sorts: Option<ResolvedSort>,
-    semantic: Option<(String, Vec<XPathId>)>,
+    groups: Arc<Vec<QueryGroup>>,
     //the bools are anything related to arrays
     highlight: Option<HighlightSpec>,
+    match_mode: MatchMode,
     plans_full: Arc<Vec<RankPlan>>,
     plans_no_fuzzy: Arc<Vec<RankPlan>>,
-    match_mode: MatchMode,
-    /// hits each shard ranks: the page, or the fusion depth when vectors are fused
-    word_fetch: usize,
-    /// hits each shard ranks for a sorted search
-    window: usize,
+    policy: Arc<IndexPolicy>,
+    semantic: Option<(String, Vec<XPathId>)>,
     //when pnly asked for example just the lasets movies..
     sort_only: bool,
+    sorts: Option<ResolvedSort>,
+    /// hits each shard ranks for a sorted search
+    window: usize,
+    /// hits each shard ranks: the page, or the fusion depth when vectors are fused
+    word_fetch: usize,
 }
 
 /// Every shard prepared for ranking, with the statistics of all of them merged.
@@ -2734,10 +3083,7 @@ struct ShardStatistics {
     /// the plans the shards were prepared with: rank with exactly these
     plans: Arc<Vec<RankPlan>>,
     //a typed word is in at most TYPO MAX DOC FREQ documents it may be a typo
-
     shards: Vec<Arc<PreparedShardSearch>>,
-
-  
 }
 
 /// Every shard's ranked hits, before they are merged into one order.

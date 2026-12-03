@@ -504,9 +504,9 @@ fn write_u8(out: &mut impl Write, value: u8) -> io::Result<()> {
     out.write_all(&[value])
 }
 
-fn write_u16(out: &mut impl Write, value: u16) -> io::Result<()> {
-    out.write_all(&value.to_le_bytes())
-}
+// fn write_u16(out: &mut impl Write, value: u16) -> io::Result<()> {
+//     out.write_all(&value.to_le_bytes())
+// }
 
 fn write_u32(out: &mut impl Write, value: u32) -> io::Result<()> {
     out.write_all(&value.to_le_bytes())

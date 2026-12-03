@@ -95,7 +95,7 @@ impl Bkd {
     }
 
     //Doc ids whose value lies inside the bounds, ascending and deduped.
-        #[must_use]
+        
         pub fn range(
         &self,
         lo: Option<NumericBound>,

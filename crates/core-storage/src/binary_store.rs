@@ -831,7 +831,12 @@ impl DocumentStore for BinaryDocumentStore {
         let external_id: ExternalId = Arc::from(doc.external_id);
         self.internal_to_external
             .insert(doc.internal_id, Arc::clone(&external_id));
-        self.locations.insert(external_id, location);
+        self.docs.invalidate(&*external_id);
+        if let Some(old) = self.locations.insert(external_id, location)
+            && old.internal_id != doc.internal_id
+        {
+            self.internal_to_external.remove(&old.internal_id);
+        }
         Ok(())
     }
 
@@ -854,9 +859,10 @@ impl DocumentStore for BinaryDocumentStore {
             self.highest_id
                 .fetch_max(doc.internal_id, Ordering::Relaxed);
              let external_id: ExternalId = Arc::from(doc.external_id);
-            self.internal_to_external
+              self.internal_to_external
                 .insert(doc.internal_id, Arc::clone(&external_id));
-            self.locations.insert(
+            self.docs.invalidate(&*external_id);
+            if let Some(old) = self.locations.insert(
                 external_id,
                 DocLocation {
                     internal_id: doc.internal_id,
@@ -864,7 +870,10 @@ impl DocumentStore for BinaryDocumentStore {
                     segment: current_segment,
                     len,
                 },
-            );
+            ) && old.internal_id != doc.internal_id
+            {
+                self.internal_to_external.remove(&old.internal_id);
+            }
         }
 
         writer.flush()?;

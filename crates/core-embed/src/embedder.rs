@@ -43,7 +43,7 @@ impl Embedder {
     ) -> io::Result<Self> {
         let mut bulk = Vec::with_capacity(config.instances);
         for _ in 0..config.instances {
-            bulk.push(load_model(spec, cache_dir.clone(), config)?);
+            bulk.push(load_model(spec, &cache_dir.clone(), config)?);
         }
         let device = bulk.first().map_or(Device::Cpu, LoadedModel::device);
         let cpu_fallback = bulk
@@ -160,7 +160,7 @@ impl Embedder {
         if let Some(slot) = self.queries.get() {
             return Ok(slot);
         }
-        let model = load_model(self.spec, self.cache_dir.clone(), &self.config)?;
+        let model = load_model(self.spec, &self.cache_dir.clone(), &self.config)?;
         drop(self.queries.set(Mutex::new(model)));
         Ok(self.queries.get().expect("set above"))
     }
@@ -263,7 +263,7 @@ fn try_lock_model(slot: &Mutex<LoadedModel>) -> Option<MutexGuard<'_, LoadedMode
 /// give the same vectors for the same model and settings (the pooled one pools inside ONNX
 /// Runtime instead of in fastembed), so neither the backend nor the device is part of the id:
 /// switching between them never forces a re-embed.
-pub fn vector_id(spec: &ModelSpec, config: &ModelConfig) -> String {
+pub(crate) fn vector_id(spec: &ModelSpec, config: &ModelConfig) -> String {
     format!("{}/t{}", spec.id, config.max_tokens)
 }
 

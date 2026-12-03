@@ -101,6 +101,12 @@ impl NumericFields {
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty()
     }
+    /// Every (document, value) pair of one field, in document order.
+    pub fn for_each(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        if let Some(field) = self.field(xpath) {
+            field.doc_values.for_each(f);
+        }
+    }
 }
 
 //sits only in ram, cause documents come in docid order so btree map is faster in ram for ranges n
@@ -216,6 +222,12 @@ impl NumericPoints {
         };
         let vals = points.iter().map(|(_, v)| *v);
         (vals.clone().min(), vals.max())
+    }
+    /// Every (document, value) pair of one field, in document order.
+    pub fn for_each(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        for &(doc_id, value) in self.points.get(&xpath).into_iter().flatten() {
+            f(doc_id, value);
+        }
     }
 }
 

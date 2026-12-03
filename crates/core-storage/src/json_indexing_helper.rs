@@ -223,7 +223,7 @@ fn index_leaves(
         let Some(field) = policy.leaf_by_path(&leaf.path) else {
             continue;
         };
-
+      
         match field.kind {
             FieldKind::Text => index_text_leaf(field, policy, leaf, parts),
             FieldKind::Id | FieldKind::IdAuto => index_id_leaf(field, policy, leaf, parts),

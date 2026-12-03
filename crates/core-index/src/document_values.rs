@@ -118,4 +118,9 @@ impl DocValues {
         let offset = in_block.binary_search_by_key(&doc_id, |entry| entry.0).ok()?;
         in_block.get(offset).map(|entry| unpack(entry.1, self.kind))
     }
+    pub fn for_each(&self, f: &mut dyn FnMut(DocId, NumericValue)) {
+        for &(doc_id, packed) in &self.entries {
+            f(doc_id, unpack(packed, self.kind));
+        }
+    }
 }

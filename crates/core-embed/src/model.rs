@@ -14,7 +14,7 @@ use crate::config::ModelConfig;
 use crate::encoder::{Architecture, ModelFiles, Pooling};
 use crate::model_error;
 
-pub use crate::encoder::LoadedModel;
+pub(crate) use crate::encoder::LoadedModel;
 
 /// A supported embedding model. `id` is what settings and vector file headers store.
 pub struct ModelSpec {
@@ -32,12 +32,12 @@ pub struct ModelSpec {
 }
 
 /// Loads one copy of `spec`'s model, downloading its files on first use.
-pub fn load_model(
+pub(crate) fn load_model(
     spec: &'static ModelSpec,
-    cache_dir: PathBuf,
+    cache_dir: &Path,
     config: &ModelConfig,
 ) -> io::Result<LoadedModel> {
-    let files = fetch_model_files(spec, &cache_dir)?;
+    let files = fetch_model_files(spec, cache_dir)?;
     LoadedModel::load(
         &files,
         spec.architecture,
@@ -134,7 +134,7 @@ pub fn find_model(id: &str) -> Option<&'static ModelSpec> {
     MODELS.iter().find(|spec| spec.id == id)
 }
 
-pub fn known_model_ids() -> String {
+pub(crate) fn known_model_ids() -> String {
     MODELS
         .iter()
         .map(|spec| spec.id)

@@ -142,6 +142,9 @@ impl SearchNumeric for ImmutableSegment {
     fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
         self.numeric_fields.bounds(xpath)
     }
+      fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        self.numeric_fields.for_each(xpath, f);
+    }
 }
 
 impl SearchStats for ImmutableSegment {

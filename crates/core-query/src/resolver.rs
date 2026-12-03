@@ -199,7 +199,7 @@ fn resolve_search_fields<'a>(
     Ok(out)
 }
 
-fn default_search_fields<'a>(policy: &'a IndexPolicy, needs_exact: bool) -> Vec<&'a FieldPolicy> {
+fn default_search_fields(policy: &IndexPolicy, needs_exact: bool) -> Vec<&FieldPolicy> {
     let mut fields = policy.searchable_fields();
     if needs_exact {
         for leaf in policy.indexed_fields() {
