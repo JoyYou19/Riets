@@ -359,11 +359,11 @@ impl ShardDb {
         );
 
         let batch_size = self.options.runtime.indexing_batch_size;
-        let position = 0usize;
-        for (mut position, item) in self.wal.records().map_err(replay_err)?.enumerate() {
+        // let position = 0usize;
+        for (position, item) in self.wal.records().map_err(replay_err)?.enumerate() {
             let (segment, n, payload) = item.map_err(replay_err)?;
             let at = position;
-            position += 1;
+            // position += 1;
             if last_clear.is_some_and(|clear| at <= clear) {
                 continue;
             }

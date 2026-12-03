@@ -2727,7 +2727,7 @@ pub async fn aggregate(&self, cmd: &AggregateCommand) -> Result<AggregateRespons
         pinned.push((shard, snap));
         parts.push(part?);
     }
-    let dims = Arc::new(Dimensions::merge(parts));
+    let dims = Arc::new(Dimensions::merge(&plan,parts)?);
 
     let mut set = JoinSet::new();                 // round 2: facts, same snapshots
     for (shard, snap) in pinned {

@@ -652,17 +652,44 @@ impl Command for DidYouMeanRequest {}
 pub struct AggregateCommand {
     pub filters: Option<IndexMap<String, OwnedValue>>,
     #[serde(default)]
-    pub group_by: Vec<String>,
+    pub group_by: Vec<GroupBySpec>,
     pub measures: IndexMap<String, MeasureSpec>,
 }
-impl Command for AggregateCommand {}
 
+
+impl Command for AggregateCommand {}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MeasureSpec { Count(String), Sum(String), Avg(String) }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MeasureValue { Count(u64), Number(f64), Empty }
+
+//this is for aggregation structure 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum GroupBySpec{
+    LinkedField(String), //group by 
+    Level(GroupLevel) //histograms, range utt
+}
+//this is for what are the levels of aggregation
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupLevel {
+    Terms { field: String, size: Option<usize> },
+    Histogram { field: String, interval: f64 },
+    DateHistogram { field: String, interval: String, timezone: Option<String> },
+    Range { field: String, ranges: Vec<RangeSpec> },
+    Segments(IndexMap<String, OwnedValue>),
+}
+//this is for the Range aggregation
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RangeSpec {
+    pub from: Option<f64>,      // included; None = no lower limit
+    pub to: Option<f64>,        // not included; None = no upper limit
+    pub label: Option<String>,  // name in the response; None = make one like "5–7"
+}
 
 pub struct AggregateResponse {
     pub group_by: Vec<String>,
