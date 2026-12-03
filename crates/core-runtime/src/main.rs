@@ -559,8 +559,15 @@ async fn run() -> io::Result<()> {
             "/api/databases/{db_name}/disk-usage",
             get(handlers::disk_usage_handler),
         )
-        .route("/api/databases/{db_name}/aggregate", post(handlers::aggregate_handler));
-
+        .route("/api/databases/{db_name}/aggregate", post(handlers::aggregate_handler))
+        .route(
+            "/api/databases/{db_name}/graph/link",
+            post(handlers::link_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/unlink",
+            post(handlers::unlink_handler),
+        );
     let protected_routes = if enable_auth {
         protected_routes.layer(from_fn_with_state(
             state.clone(),

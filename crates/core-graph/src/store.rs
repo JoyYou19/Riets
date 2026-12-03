@@ -94,6 +94,16 @@ pub struct GraphStore {
     relations: RelationTable,
 }
 
+/// One explicit edge with its ends and type by name, as the snapshot writes it.
+/// Borrowed from the store, so listing every explicit edge copies nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplicitEdgeView<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    pub relation: &'a str,
+    pub edge_key: Option<&'a str>,
+    pub props: Option<&'a [u8]>,
+}
 /// Largest list a position fits in.
 const MAXIMUM_LIST_LENGTH: usize = u32::MAX as usize;
 
@@ -120,7 +130,7 @@ impl GraphStore {
         Self::default()
     }
 
-    // ───────────────────────────── writes ─────────────────────────────
+    
 
     /// Creates or updates an explicit edge. Missing documents become placeholder nodes.
     /// Writing the same edge again only replaces its properties.
@@ -225,7 +235,7 @@ impl GraphStore {
         true
     }
 
-    // ───────────────────────────── reads ─────────────────────────────
+    
 
     /// The in-memory handle of a document's node, if the graph knows it.
     pub fn node_key(&self, external_id: &str) -> Option<NodeKey> {
@@ -275,8 +285,26 @@ impl GraphStore {
     pub fn edge_count(&self) -> usize {
         self.edges.len()
     }
+     /// Every explicit edge (created with `link`), for writing a snapshot. Embedded edges are
+    /// left out: they are rebuilt from the documents. Edges to placeholder nodes are included,
+    /// because the edge outlives the missing document. The order is not meaningful.
+    pub fn explicit_edges(&self) -> impl Iterator<Item = ExplicitEdgeView<'_>>{
+        self.edges
+            .values()
+            .filter(|edge| edge.origin == EdgeOrigin::Explicit)
+            .filter_map(|edge| {
+                // an edge's nodes and type exist as long as the edge does; skip rather than panic
+                Some(ExplicitEdgeView {
+                    from: self.nodes.get(edge.from)?.external_id.as_ref(),
+                    to: self.nodes.get(edge.to)?.external_id.as_ref(),
+                    relation: self.relations.name_of(edge.relation)?,
+                    edge_key: edge.edge_key.as_deref(),
+                    props: edge.props.as_deref(),
+                })
+            })
+    }
 
-    // ───────────────────────────── internals ─────────────────────────────
+    
 
     fn check_endpoints(from: &str, to: &str) -> Result<(), GraphError> {
         if from.is_empty() || to.is_empty() {
@@ -469,7 +497,7 @@ mod tests {
     /// Every stored position points back at its edge, every node has an edge, and the id map
     /// matches the nodes. Run after each test's changes.
     fn assert_consistent(store: &GraphStore) {
-        for (edge_key, edge) in store.edges.iter() {
+        for (edge_key, edge) in &store.edges {
             let from_entry = store.nodes.get(edge.from).and_then(|node| {
                 node.outgoing.get(usize::try_from(edge.position_in_outgoing).unwrap_or(usize::MAX))
             });
@@ -486,7 +514,7 @@ mod tests {
         }
         let listed: usize = store.edges_by_relation.iter().map(Vec::len).sum();
         assert_eq!(listed, store.edges.len(), "edges_by_relation holds exactly the edges");
-        for (_, node) in store.nodes.iter() {
+        for (_, node) in &store.nodes {
             assert!(!node.outgoing.is_empty() || !node.incoming.is_empty(), "node without edges");
         }
         assert_eq!(store.node_by_id.len(), store.nodes.len(), "id map matches nodes");
@@ -653,5 +681,45 @@ mod tests {
         assert_eq!(store.edge_count(), 0);
         assert_eq!(store.node_count(), 0);
         assert_consistent(&store);
+    }
+        #[test]
+    fn explicit_edges_lists_only_explicit_ones() {
+        let mut store = GraphStore::new();
+        assert!(store.link("m1", "a7", "ACTED_IN", Some("role-1"), Some(Box::from(&b"lead"[..]))).is_ok());
+        assert!(store.link("a7", "a9", "KNOWS", None, None).is_ok());
+        // same ends and type as the first explicit edge, but embedded: must not be listed
+        let embedded = EmbeddedEdge { target: "a7", relation: "ACTED_IN", edge_key: Some("role-1"), props: None };
+        assert!(store.set_embedded("m1", vec![embedded]).is_ok());
+
+        let mut listed: Vec<ExplicitEdgeView<'_>> = store.explicit_edges().collect();
+        listed.sort_by_key(|edge| (edge.from, edge.to));
+        assert_eq!(
+            listed,
+            vec![
+                ExplicitEdgeView { from: "a7", to: "a9", relation: "KNOWS", edge_key: None, props: None },
+                ExplicitEdgeView {
+                    from: "m1",
+                    to: "a7",
+                    relation: "ACTED_IN",
+                    edge_key: Some("role-1"),
+                    props: Some(&b"lead"[..]),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_edges_keeps_edges_to_placeholders_and_drops_unlinked() {
+        let mut store = GraphStore::new();
+        assert!(store.link("m1", "not-inserted-yet", "ACTED_IN", None, None).is_ok());
+        assert!(store.link("m1", "a7", "ACTED_IN", None, None).is_ok());
+        assert!(store.unlink("m1", "a7", "ACTED_IN", None));
+        let targets: Vec<&str> = store.explicit_edges().map(|edge| edge.to).collect();
+        assert_eq!(targets, vec!["not-inserted-yet"]);
+    }
+
+    #[test]
+    fn explicit_edges_of_an_empty_store_is_empty() {
+        assert_eq!(GraphStore::new().explicit_edges().count(), 0);
     }
 }

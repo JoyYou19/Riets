@@ -648,6 +648,66 @@ pub struct DidYouMeanRequest {
 
 impl Command for DidYouMeanRequest {}
 
+#[derive(Debug,Clone,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkEdge{
+    pub from:String,
+    pub to:String,
+    #[serde(rename="type")]
+    pub relation:String,
+    //Tells apart several edges of the same type between
+    pub key: Option<String>,
+    pub props:Option<OwnedValue>
+}
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub struct LinkCommand {
+    pub edges: Vec<LinkEdge>,
+}
+
+impl Command for LinkCommand {
+    fn from_json(body: &str) -> Result<Self, CorelamoError> {
+        let command: Self = parse_json_command(body)?;
+        if command.edges.is_empty() {
+            return Err(CorelamoError::InvalidData("graph/link requires at least one edge".into()));
+        }
+        Ok(command)
+    }
+}
+
+/// One explicit edge to remove. `key` must match the key it was linked with.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnlinkEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(rename = "type")]
+    pub relation: String,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub struct UnlinkCommand {
+    pub edges: Vec<UnlinkEdge>,
+}
+
+impl Command for UnlinkCommand {
+    fn from_json(body: &str) -> Result<Self, CorelamoError> {
+        let command: Self = parse_json_command(body)?;
+        if command.edges.is_empty() {
+            return Err(CorelamoError::InvalidData("graph/unlink requires at least one edge".into()));
+        }
+        Ok(command)
+    }
+}
+
+
+
+
+
+
+
 /// One step of an edge path: the relationship type to follow.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

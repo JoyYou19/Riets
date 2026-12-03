@@ -772,6 +772,7 @@ name = "core-graph"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "crc32fast",
  "slotmap",
  "thiserror 2.0.21",
 ]

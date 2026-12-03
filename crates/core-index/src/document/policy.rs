@@ -11,7 +11,6 @@ use crate::{
         text_analyzer::AnalyzerSet,
     },
     datetimes::validate_date_format,
-    hash::stable_hash64,
     numeric_values::{parse_float, parse_integer},
     types::XPathId,
     write_atomically,

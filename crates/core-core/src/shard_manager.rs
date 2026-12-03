@@ -1,5 +1,7 @@
 //include ALL
 use crate::aggregation::{AggregatePlan, Dimensions, EdgeProjection, LabelCache};
+use crate::graph_edges::{GraphWriteReport, write_explicit_edges};
+use crate::graph_journal::GraphJournal;
 use crate::graph_relationships::{
     apply_relationships, read_relationships, relationships_of_inputs, remove_relationships,
 };
@@ -14,7 +16,7 @@ use ahash::{HashMap, HashMapExt};
 use core_backup::backup::{BackupManifest, BackupType};
 use core_backup::backup::{compress_file, is_valid_backup_id};
 use core_backup::progress::BackupProgress;
-use core_graph::{GraphError, GraphStore};
+use core_graph::{GraphError, GraphRecord, GraphStore};
 use core_index::analyzer::Analyzer;
 use core_index::analyzer::text_analyzer::AnalyzerSet;
 use core_index::document::IndexPolicy;
@@ -29,8 +31,7 @@ use core_index::types::{DocId, ShardId, XPathId, exact_len_marker, shard_of};
 use core_index::vector::{VectorHit, merge_hits};
 
 use core_protocol::command_reponse_definitions::{
-    AggregateCommand, AggregateResponse, DidYouMeanRequest, Fuzziness, HighlightFieldOptions,
-    LookupCommand, LookupResponse, MatchMode, SearchCommand, SortMode, TotalHits,
+    AggregateCommand, AggregateResponse, DidYouMeanRequest, Fuzziness, HighlightFieldOptions, LinkEdge, LookupCommand, LookupResponse, MatchMode, SearchCommand, SortMode, TotalHits, UnlinkEdge,
 };
 use core_protocol::errors::{CorelamoError, DocFailure, FailReason};
 use core_query::dictionary::{
@@ -200,7 +201,8 @@ pub struct ShardManager {
 
     label_caches: Vec<Arc<Mutex<LabelCache>>>,
     /// Relationships between documents, built from their `relationships` arrays.
-    graph: RwLock<GraphStore>,
+    graph: Arc<RwLock<GraphStore>>,
+    graph_journal: Arc<GraphJournal>,
 }
 struct WordCorrection {
     suggestions: Vec<String>,
@@ -267,6 +269,7 @@ impl ShardManager {
 
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
         let label_caches = shards.iter().map(|_| Arc::default()).collect();
+        let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         Ok(Self {
             shards,
             root,
@@ -280,9 +283,9 @@ impl ShardManager {
             backup_dir,
             synonyms,
             models,
-
             label_caches,
-            graph: RwLock::new(GraphStore::new()),
+            graph: Arc::new(RwLock::new(GraphStore::new())),
+            graph_journal,
         })
     }
 
@@ -396,6 +399,7 @@ impl ShardManager {
         }
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
         let label_caches = shards.iter().map(|_| Arc::default()).collect();
+        let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         Ok(Self {
             shards,
             joins: Mutex::new(joins),
@@ -411,7 +415,8 @@ impl ShardManager {
             models,
 
             label_caches,
-            graph: RwLock::new(GraphStore::new()),
+            graph: Arc::new(RwLock::new(GraphStore::new())),
+            graph_journal,
         })
     }
     pub fn all_fields(&self) -> AllFields {
@@ -553,7 +558,8 @@ impl ShardManager {
             let handle = h.clone();
             set.spawn(async move { handle.stop().await });
         }
-
+        // fewer WAL records to replay on the next start; the WAL is complete either way
+        let snapshot_result = self.snapshot_graph().await;
         let mut first_err = None;
         while let Some(res) = set.join_next().await {
             match res {
@@ -574,7 +580,7 @@ impl ShardManager {
         }
         match first_err {
             Some(e) => Err(e),
-            None => Ok(()),
+            None => snapshot_result.map(|_written| ()),
         }
     }
 
@@ -835,7 +841,11 @@ impl ShardManager {
         *self.all_fields.write() = all_fields;
 
         self.clear_label_caches();
-        *self.graph.write() = GraphStore::new();
+        {
+            let mut graph = self.graph.write();
+            self.graph_journal.clear()?;
+            *graph = GraphStore::new();
+        }
         for h in &self.shards {
             let handle = h.clone();
             set.spawn(async move { handle.clear().await });
@@ -2179,12 +2189,12 @@ impl ShardManager {
         if needs_reindex {
             self.reindex()?;
         }
-       
+
         Ok(())
     }
 
     pub fn finish_restore(&self, ok: bool) {
-       self.clear_label_caches();
+        self.clear_label_caches();
         self.db_stats.finish_restore(ok);
     }
 
@@ -2692,25 +2702,27 @@ impl ShardManager {
         })
     }
 
-    /// Rebuilds the relationship graph from every shard's stored documents.
+    /// Rebuilds the graph: explicit edges from the journal (snapshot + WAL), then the embedded
+    /// edges from every shard's stored documents.
     async fn rebuild_graph(&self) -> Result<(), CorelamoError> {
         let shared_states: Vec<_> = self
             .shards
             .iter()
             .map(|shard| Arc::clone(shard.shared()))
             .collect();
-        let (graph, _skipped_documents) = tokio::task::spawn_blocking(move || {
-            let mut graph = GraphStore::new();
-            let skipped_documents: usize = shared_states
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        tokio::task::spawn_blocking(move || -> Result<(), CorelamoError> {
+            let mut graph = graph.write();
+            *graph = journal.load()?;
+            let _skipped_documents: usize = shared_states
                 .iter()
                 .map(|shared| graph_relationships::load_shard(&mut graph, shared))
                 .sum();
-            (graph, skipped_documents)
+            Ok(())
         })
         .await
-        .map_err(|error| CorelamoError::Internal(error.to_string()))?;
-        *self.graph.write() = graph;
-        Ok(())
+        .map_err(|error| CorelamoError::Internal(format!("graph rebuild panicked: {error}")))?
     }
 
     fn accepted_positions<Report: WriteReport>(report: &mut Report, ids: &[String]) -> Vec<usize> {
@@ -2867,6 +2879,69 @@ impl ShardManager {
         for cache in &self.label_caches {
             *cache.lock() = LabelCache::default();
         }
+    }
+    //graph methods
+        /// Creates explicit edges, or replaces their properties. Missing documents become
+    /// placeholders. Each entry succeeds or fails on its own.
+    #[timed(shard_manager_doc_modifying)]
+    pub async fn link(&self, edges: Vec<LinkEdge>) -> Result<GraphWriteReport, CorelamoError> {
+        let records = edges
+            .into_iter()
+            .map(|edge| GraphRecord::Link {
+                from: edge.from,
+                to: edge.to,
+                relation: edge.relation,
+                edge_key: edge.key,
+                props: edge.props.map(|props| props.to_string().into_bytes().into_boxed_slice()),
+            })
+            .collect();
+        self.write_graph_records(records).await
+    }
+
+    /// Removes explicit edges. An edge that isn't there is a `not_found` failure. Embedded
+    /// edges are never removed here: change the document's `relationships` instead.
+    #[timed(shard_manager_doc_modifying)]
+    pub async fn unlink(&self, edges: Vec<UnlinkEdge>) -> Result<GraphWriteReport, CorelamoError> {
+        let records = edges
+            .into_iter()
+            .map(|edge| GraphRecord::Unlink {
+                from: edge.from,
+                to: edge.to,
+                relation: edge.relation,
+                edge_key: edge.key,
+            })
+            .collect();
+        self.write_graph_records(records).await
+    }
+
+    async fn write_graph_records(&self, records: Vec<GraphRecord>) -> Result<GraphWriteReport, CorelamoError> {
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        let report = tokio::task::spawn_blocking(move || write_explicit_edges(&graph, &journal, records))
+            .await
+            .map_err(|error| CorelamoError::Internal(format!("graph write panicked: {error}")))?;
+        if self.graph_journal.wants_snapshot() {
+            self.start_graph_snapshot();
+        }
+        Ok(report)
+    }
+
+    /// Writes a graph snapshot if anything changed since the last one.
+    async fn snapshot_graph(&self) -> Result<bool, CorelamoError> {
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        tokio::task::spawn_blocking(move || journal.take_snapshot(&graph))
+            .await
+            .map_err(|error| CorelamoError::Internal(format!("graph snapshot panicked: {error}")))?
+            .map_err(CorelamoError::from)
+    }
+
+    /// Starts a snapshot in the background. A failure only means more WAL to replay on the
+    /// next start, so it isn't reported to the request that triggered it.
+    fn start_graph_snapshot(&self) {
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        drop(tokio::task::spawn_blocking(move || journal.take_snapshot(&graph)));
     }
 }
 

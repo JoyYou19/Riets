@@ -9,6 +9,6 @@ rust-version.workspace = true
 slotmap = "1"
 ahash = "0.8"
 thiserror = "2"
-
+crc32fast="1.5"
 [lints]
 workspace = true
