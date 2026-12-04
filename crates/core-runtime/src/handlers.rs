@@ -18,7 +18,7 @@ use core_core::{DatabaseOptions, shard_manager::ShardManager};
 use core_index::{lsm::index_worker::ReindexStatus, types::MAX_SHARDS};
 use core_protocol::{
     command_reponse_definitions::{
-        AggregateCommand, AnalyzeRequest, Command, CreateDatabaseRequest, DeleteCommand, DidYouMeanRequest, GetLogsRequest, InfoWordsRequest, LinkCommand, LoginResponse, LookupCommand, PartialReplaceCommand, RenameDatabaseRequest, RetrieveCommand, RetrieveResponse, SearchCommand, SearchResponse, TimingsRequest, UnlinkCommand,
+        AggregateCommand, AnalyzeRequest, Command, CreateDatabaseRequest, DeleteCommand, DidYouMeanRequest, GetLogsRequest, GraphEdgesCommand, InfoWordsRequest, LinkCommand, LoginResponse, LookupCommand, PartialReplaceCommand, RenameDatabaseRequest, RetrieveCommand, RetrieveResponse, SearchCommand, SearchResponse, TimingsRequest, UnlinkCommand,
     }, document_out::DocumentOut, errors::CorelamoError,
 };
 use core_query::dictionary::DictionaryDocument;
@@ -2816,4 +2816,41 @@ pub(crate) async fn unlink_handler(
         outcome.failed_count()
     );
     outcome.into_ok(StatusCode::OK, title, &db_name, &ctx).into_response()
+}
+#[timed(retrieve_opps)]
+pub(crate) async fn graph_edges_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, Permission::Lookup) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let body = match require_body(body) {
+        Ok(b) => b.clone(),
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let command = match GraphEdgesCommand::parse(&body, ctx.format) {
+        Ok(command) => command,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    if !handle.all_running() {
+        return HttpError::from_corelamo(
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &ctx,
+        )
+        .into_response();
+    }
+    match handle.graph_edges(&command).await {
+        Ok(response) => {
+            HttpOk::with_response(format!("{} edge(s)", response.edges.len()), response, &ctx).into_response()
+        }
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
+    }
 }

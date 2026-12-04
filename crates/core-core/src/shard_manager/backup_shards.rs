@@ -52,7 +52,7 @@ impl ShardManager {
                     .map_err(|e| CorelamoError::Internal(e.to_string()))?;
             }
         }
-        if let Err(graph_backup_error) =self.write_graph_backup(&backup_root).await{
+        if let Err(graph_backup_error) = self.write_graph_backup(&backup_root).await {
             drop(fs::remove_dir_all(&backup_root));
             return Err(graph_backup_error);
         }
@@ -111,7 +111,7 @@ impl ShardManager {
         let backup_root = self.backup_dir.join(&backup_id);
 
         fs::create_dir_all(&backup_root).map_err(|e| CorelamoError::Internal(e.to_string()))?;
-        if let Err(graph_backup_error) =self.write_graph_backup(&backup_root).await{
+        if let Err(graph_backup_error) = self.write_graph_backup(&backup_root).await {
             drop(fs::remove_dir_all(&backup_root));
             return Err(graph_backup_error);
         }
@@ -162,14 +162,14 @@ impl ShardManager {
     }
 
     async fn write_graph_backup(&self, backup_root: &std::path::Path) -> Result<(), CorelamoError> {
-    let graph = Arc::clone(&self.graph);
-    let journal = Arc::clone(&self.graph_journal);
-    let backup_root = backup_root.to_path_buf();
-    tokio::task::spawn_blocking(move || journal.write_graph_backup(&graph, &backup_root))
-        .await
-        .map_err(|error| CorelamoError::Internal(format!("graph backup panicked: {error}")))?
-        .map(|_explicit_edge_count| ())
-        .map_err(|error| CorelamoError::Internal(format!("graph backup: {error}")))
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        let backup_root = backup_root.to_path_buf();
+        tokio::task::spawn_blocking(move || journal.write_graph_backup(&graph, &backup_root))
+            .await
+            .map_err(|error| CorelamoError::Internal(format!("graph backup panicked: {error}")))?
+            .map(|_explicit_edge_count| ())
+            .map_err(|error| CorelamoError::Internal(format!("graph backup: {error}")))
     }
 
     // --- list and delete ---
@@ -216,7 +216,7 @@ impl ShardManager {
             shard.delete_backup(backup_id.clone(), user.clone()).await?;
         }
         // the deleted backups' directories are empty now; a directory still holding a part stays
-       self.remove_backup_folders_without_shard_parts();
+        self.remove_backup_folders_without_shard_parts();
         Ok(())
     }
 
@@ -248,10 +248,17 @@ impl ShardManager {
         if self.db_stats.backup_progress().is_running() {
             return;
         }
-        let Ok(backup_folders) = fs::read_dir(&self.backup_dir) else { return };
+        let Ok(backup_folders) = fs::read_dir(&self.backup_dir) else {
+            return;
+        };
         for backup_folder in backup_folders.flatten() {
-            let is_backup_folder = backup_folder.file_type().is_ok_and(|file_type| file_type.is_dir())
-                && backup_folder.file_name().to_str().is_some_and(is_valid_backup_id);
+            let is_backup_folder = backup_folder
+                .file_type()
+                .is_ok_and(|file_type| file_type.is_dir())
+                && backup_folder
+                    .file_name()
+                    .to_str()
+                    .is_some_and(is_valid_backup_id);
             if !is_backup_folder {
                 continue;
             }
@@ -259,7 +266,10 @@ impl ShardManager {
             let holds_shard_part = match fs::read_dir(&backup_folder_path) {
                 Ok(entries) => entries.flatten().any(|entry| {
                     entry.file_type().is_ok_and(|file_type| file_type.is_dir())
-                        && entry.file_name().to_str().is_some_and(|name| name.starts_with("shard-"))
+                        && entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name.starts_with("shard-"))
                 }),
                 Err(_unreadable) => true,
             };
@@ -318,9 +328,9 @@ impl ShardManager {
             drop(self.graph_journal.abort_restore());
             self.start().await?;
             return Err(CorelamoError::Internal(format!(
-                "restore failed on {} of {} shards, nothing was changed: {}",
+                "restore failed in {} of {} parts (the shards and the graph), nothing was changed: {}",
                 failures.len(),
-                self.shards.len(),
+                self.shards.len() + 1,
                 failures.join("; ")
             )));
         }
@@ -332,6 +342,18 @@ impl ShardManager {
                 failures.push(format!("shard {}: {}", shard.id(), e));
             }
         }
+        if !failures.is_empty() {
+            // the copies are complete and fsynced: the shards' startup check finishes their
+            // swap, and GraphJournal::open finishes the graph's (its commit marker is written)
+            return Err(CorelamoError::Internal(format!(
+                "restore commit failed on {} of {} shards; restart to finish it: {}",
+                failures.len(),
+                self.shards.len(),
+                failures.join("; ")
+            )));
+        }
+
+        // 4. the graph: the backup's explicit edges become its snapshot
         if let Err(graph_error) = self.finish_graph_restore().await {
             return Err(CorelamoError::Internal(format!(
                 "restore commit failed on the graph; restart to finish it: {graph_error}"
@@ -380,8 +402,8 @@ impl ShardManager {
     }
 
     pub fn finish_restore(&self, ok: bool) {
-       self.clear_label_caches();
-       self.db_stats.finish_restore(ok);
+        self.clear_label_caches();
+        self.db_stats.finish_restore(ok);
     }
 
     // --- scheduler ---

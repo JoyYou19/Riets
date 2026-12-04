@@ -1,12 +1,12 @@
 use std::fmt;
 use std::io;
 
-mod config;
+pub mod config;
 pub mod device;
-mod embedder;
+pub mod embedder;
 pub mod encoder;
 pub mod model;
-mod registry;
+pub mod registry;
 
 pub use config::ModelConfig;
 pub use device::{Device, DevicePreference};

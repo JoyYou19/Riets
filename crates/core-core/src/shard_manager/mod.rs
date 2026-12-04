@@ -3,13 +3,13 @@
 
 mod aggregate;
 mod analyze;
-mod backup;
+mod backup_shards;
 mod documents;
 mod graph;
 mod lifecycle;
 mod search;
 mod settings;
-
+mod graph_reads;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

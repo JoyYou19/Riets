@@ -8,15 +8,32 @@ use core_graph::{GraphError, GraphRecord, GraphStore};
 use core_protocol::command_reponse_definitions::{LinkEdge, UnlinkEdge};
 use core_protocol::errors::{CorelamoError, DocFailure, FailReason};
 use core_timing::timed;
+use parking_lot::RwLock;
 
+use crate::graph_journal::GraphJournal;
 use crate::graph_relationships;
 use crate::graph_edges::{GraphWriteReport, write_explicit_edges};
 use crate::shard_manager_helpers::WriteReport;
+use crate::shared_state::SharedShardState;
 
 use super::ShardManager;
-
+/// Explicit edges from the journal (snapshot + WAL), then the embedded edges of every shard's
+/// stored documents. Blocking.
+fn rebuild_graph_from(
+    graph: &RwLock<GraphStore>,
+    journal: &GraphJournal,
+    shared_states: &[Arc<SharedShardState>],
+) -> Result<(), CorelamoError> {
+    let mut graph = graph.write();
+    *graph = journal.load()?;
+    let _skipped_documents: usize = shared_states
+        .iter()
+        .map(|shared| graph_relationships::load_shard(&mut graph, shared))
+        .sum();
+    Ok(())
+}
 impl ShardManager {
-    // --- explicit edges ---
+
 
     //graph methods
     /// Creates explicit edges, or replaces their properties. Missing documents become
@@ -25,14 +42,22 @@ impl ShardManager {
     pub async fn link(&self, edges: Vec<LinkEdge>) -> Result<GraphWriteReport, CorelamoError> {
         let records = edges
             .into_iter()
-            .map(|edge| GraphRecord::Link {
-                from: edge.from,
-                to: edge.to,
-                relation: edge.relation,
-                edge_key: edge.key,
-                props: edge.props.map(|props| props.to_string().into_bytes().into_boxed_slice()),
+            .map(|edge| {
+                let props = edge
+                    .props
+                    .map(|props| simd_json::to_vec(&props))
+                    .transpose()
+                    .map_err(|error| CorelamoError::InvalidData(format!("graph/link: props: {error}")))?
+                    .map(Vec::into_boxed_slice);
+                Ok(GraphRecord::Link {
+                    from: edge.from,
+                    to: edge.to,
+                    relation: edge.relation,
+                    edge_key: edge.key,
+                    props,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, CorelamoError>>()?;
         self.write_graph_records(records).await
     }
 
@@ -84,27 +109,24 @@ impl ShardManager {
         drop(tokio::task::spawn_blocking(move || journal.take_snapshot(&graph)));
     }
 
-    /// Rebuilds the graph: explicit edges from the journal (snapshot + WAL), then the embedded
-    /// edges from every shard's stored documents.
+    /// Rebuilds the graph and runs it off the async threads. Called by `start`.
     pub(super) async fn rebuild_graph(&self) -> Result<(), CorelamoError> {
-        let shared_states: Vec<_> = self
-            .shards
-            .iter()
-            .map(|shard| Arc::clone(shard.shared()))
-            .collect();
+        let shared_states = self.shared_states();
         let graph = Arc::clone(&self.graph);
         let journal = Arc::clone(&self.graph_journal);
-        tokio::task::spawn_blocking(move || -> Result<(), CorelamoError> {
-            let mut graph = graph.write();
-            *graph = journal.load()?;
-            let _skipped_documents: usize = shared_states
-                .iter()
-                .map(|shared| graph_relationships::load_shard(&mut graph, shared))
-                .sum();
-            Ok(())
-        })
-        .await
-        .map_err(|error| CorelamoError::Internal(format!("graph rebuild panicked: {error}")))?
+        tokio::task::spawn_blocking(move || rebuild_graph_from(&graph, &journal, &shared_states))
+            .await
+            .map_err(|error| CorelamoError::Internal(format!("graph rebuild panicked: {error}")))?
+    }
+
+    /// Rebuilds the graph on this thread. For `load`, when the shard workers started the shards
+    /// themselves and `start` is never called.
+    pub(super) fn rebuild_graph_now(&self) -> Result<(), CorelamoError> {
+        rebuild_graph_from(&self.graph, &self.graph_journal, &self.shared_states())
+    }
+
+    fn shared_states(&self) -> Vec<Arc<SharedShardState>> {
+        self.shards.iter().map(|shard| Arc::clone(shard.shared())).collect()
     }
 
     // --- embedded edges ---

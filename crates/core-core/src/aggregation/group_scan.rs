@@ -7,7 +7,7 @@ use roaring::RoaringTreemap;
 
 use crate::aggregation::AggregatePlan;
 use crate::aggregation::Dimensions;
-use crate::aggregation::bucket_setup::LevelLookup;
+use crate::aggregation::bucket_setup::BucketRule;
 use crate::aggregation::calendar;
 use crate::aggregation::docs_or_all;
 use crate::aggregation::edge_projection::EdgeProjection;
@@ -166,7 +166,7 @@ pub fn fact_part(
         {
             label_numbers.clear();
             match (planned_level, level_lookup) {
-                (PlannedLevel::Edges { relation, .. }, LevelLookup::Labels(label_numbers_by_target)) => {
+                (PlannedLevel::Edges { relation, .. }, BucketRule::Labels(label_numbers_by_target)) => {
                     // an edge filter on the same type also limits which targets give labels
                     let allowed_targets = dimensions.allowed.get(*relation).and_then(Option::as_ref);
                     for target_number in target_numbers_per_relation.get(*relation).into_iter().flatten() {
@@ -177,7 +177,7 @@ pub fn fact_part(
                         }
                     }
                 }
-                (PlannedLevel::Histogram { .. }, LevelLookup::Histogram { first_bucket, interval }) => {
+                (PlannedLevel::Histogram { .. }, BucketRule::Histogram { first_bucket, interval }) => {
                     if let Some(cursor) = level_value_cursor {
                         for (_, value) in cursor.take(document) {
                             let bucket = (value / interval).floor() as i64;
@@ -190,7 +190,7 @@ pub fn fact_part(
                 }
                 (
                     PlannedLevel::DateHistogram { .. },
-                    LevelLookup::DateHistogram { first_bucket, unit, timezone },
+                    BucketRule::DateHistogram { first_bucket, unit, timezone },
                 ) => {
                     if let Some(cursor) = level_value_cursor {
                         for (_, value) in cursor.take(document) {
@@ -202,7 +202,7 @@ pub fn fact_part(
                         }
                     }
                 }
-                (PlannedLevel::Segments { .. }, LevelLookup::Segments) => {
+                (PlannedLevel::Segments { .. }, BucketRule::Segments) => {
                     if let Some(segment_sets) = segment_documents {
                         for (segment_position, segment_set) in segment_sets.iter().enumerate() {
                             if segment_set.contains(document)
@@ -213,7 +213,7 @@ pub fn fact_part(
                         }
                     }
                 }
-                (PlannedLevel::Range { ranges, .. }, LevelLookup::Range) => {
+                (PlannedLevel::Range { ranges, .. }, BucketRule::Range) => {
                     if let Some(cursor) = level_value_cursor {
                         for (_, value) in cursor.take(document) {
                             for (range_position, range) in ranges.iter().enumerate() {

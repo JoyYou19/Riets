@@ -36,7 +36,8 @@ impl ShardManager {
             .sum();
         self.update_all_fields_for(&inputs)?;
         // read before the write, so a bad `relationships` list rejects the request with nothing stored
-        let relationships = relationships_of_inputs(&inputs)?;
+        let max_relationships_per_document = self.options.read().max_relationships_per_document;
+        let relationships = relationships_of_inputs(&inputs, max_relationships_per_document)?;
         let ids: Vec<String> = inputs
             .iter()
             .map(|input| input.external_id.clone())
@@ -69,7 +70,8 @@ impl ShardManager {
     ) -> Result<InsertReport, CorelamoError> {
         self.update_all_fields_for(&inputs)?;
         // read before the write, so a bad `relationships` list rejects the request with nothing stored
-        let relationships = relationships_of_inputs(&inputs)?;
+        let max_relationships_per_document = self.options.read().max_relationships_per_document;
+        let relationships = relationships_of_inputs(&inputs, max_relationships_per_document)?;
         let ids: Vec<String> = inputs
             .iter()
             .map(|input| input.external_id.clone())
@@ -100,7 +102,8 @@ impl ShardManager {
     ) -> Result<ReplaceReport, CorelamoError> {
         self.update_all_fields_for(&inputs)?;
         // read before the write, so a bad `relationships` list rejects the request with nothing stored
-        let relationships = relationships_of_inputs(&inputs)?;
+        let max_relationships_per_document = self.options.read().max_relationships_per_document;
+        let relationships = relationships_of_inputs(&inputs, max_relationships_per_document)?;
         let ids: Vec<String> = inputs
             .iter()
             .map(|input| input.external_id.clone())
@@ -131,9 +134,13 @@ impl ShardManager {
     ) -> Result<ReplaceReport, CorelamoError> {
         let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
         // a patch without `relationships` leaves the document's edges as they are
+       let max_relationships_per_document = self.options.read().max_relationships_per_document;
         let relationships = items
             .iter()
-            .map(|(id, patch)| read_relationships(id, patch).map_err(CorelamoError::InvalidData))
+            .map(|(id, patch)| {
+                read_relationships(id, patch, max_relationships_per_document)
+                    .map_err(CorelamoError::InvalidData)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut report = self
             .fan_out_all_shards(

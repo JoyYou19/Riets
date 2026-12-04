@@ -187,7 +187,7 @@ impl ShardManager {
         let mut boot_rxs = Vec::new();
         let all_fields = AllFields::load(&root)?;
         let synonyms = Arc::new(synonym_registry.open_database(&root)?);
-
+        let shards_started_by_workers = options.bootable && manual_load;
         //TODO: sitaa jobnutaa hujna nenotiek paraleeli, tapec start_database it leens
         for (i, shard_path) in shard_paths.iter().enumerate() {
             let db = ShardDb::load(
@@ -216,7 +216,7 @@ impl ShardManager {
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
         let label_caches = shards.iter().map(|_| Arc::default()).collect();
         let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
-        Ok(Self {
+          let manager = Self {
             shards,
             joins: Mutex::new(joins),
             shutdown_done: AtomicBool::new(false),
@@ -233,7 +233,12 @@ impl ShardManager {
             label_caches,
             graph: Arc::new(RwLock::new(GraphStore::new())),
             graph_journal,
-        })
+        };
+        if shards_started_by_workers {
+            manager.rebuild_graph_now()?;
+        }
+        Ok(manager)
+    
     }
 
     // --- run ---
