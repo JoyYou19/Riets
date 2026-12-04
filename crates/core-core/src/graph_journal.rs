@@ -22,7 +22,12 @@ pub const SNAPSHOT_EVERY_RECORDS: u64 = 100_000;
 pub const GRAPH_FOLDER_NAME: &str = "graph";
 const WAL_FOLDER_NAME: &str = "wal";
 const SNAPSHOT_FILE_NAME: &str = "snapshot.bin";
-
+/// The backup's explicit edges, copied in and checked, waiting for the shards to be ready.
+const RESTORE_PREPARED_FILE_NAME: &str = "restore.prepared.bin";
+/// The explicit edges of a restore that was decided; made the snapshot by `finish_restore`.
+const RESTORE_COMMITTED_FILE_NAME: &str = "restore.committed.bin";
+/// The file holding the explicit edges inside `<backup folder>/graph/`.
+pub const BACKUP_FILE_NAME: &str = "explicit_edges.bin";
 pub struct GraphJournal {
     folder: PathBuf,
     wal: Wal,
@@ -40,12 +45,17 @@ impl GraphJournal {
         let folder = database_root.join(GRAPH_FOLDER_NAME);
         fs::create_dir_all(&folder)?;
         let wal = Wal::open(folder.join(WAL_FOLDER_NAME), sync_mode)?;
-        Ok(Self {
+       let journal = Self {
             folder,
             wal,
             records_since_snapshot: AtomicU64::new(0),
             snapshot_lock: Mutex::new(()),
-        })
+        };
+        if journal.restore_committed_path().exists() {
+            journal.finish_restore()?;
+        }
+        remove_file_if_exists(&journal.restore_prepared_path())?;
+        Ok(journal)
     }
 
     /// The explicit edges as they were last written: the snapshot, then every WAL record
@@ -149,12 +159,95 @@ impl GraphJournal {
     fn snapshot_path(&self) -> PathBuf {
         self.folder.join(SNAPSHOT_FILE_NAME)
     }
+        /// Writes every explicit edge to `<backup_folder>/graph/explicit_edges.bin`. The WAL is
+    /// not touched. Blocking: run it off async threads.
+    pub fn write_graph_backup(&self, graph: &RwLock<GraphStore>, backup_folder: &Path) -> io::Result<u64> {
+        let (snapshot_bytes, explicit_edge_count) = {
+            let graph = graph.read();
+            (encode_snapshot(&graph, 0), graph.explicit_edges().count())
+        };
+        let graph_backup_folder = backup_folder.join(GRAPH_FOLDER_NAME);
+        fs::create_dir_all(&graph_backup_folder)?;
+        write_snapshot_file(&graph_backup_folder.join(BACKUP_FILE_NAME), &snapshot_bytes)?;
+        sync_folder(backup_folder)?;
+        Ok(u64::try_from(explicit_edge_count).unwrap_or(u64::MAX))
+    }
+
+    /// Restore step 1: checks the backup's edges and copies them next to the live files.
+    /// No file in the backup (made before graph backups): restored with no explicit edges.
+    pub fn prepare_restore(&self, backup_folder: &Path) -> io::Result<u64> {
+        let backup_file_path = backup_folder.join(GRAPH_FOLDER_NAME).join(BACKUP_FILE_NAME);
+        let backed_up_graph = match read_snapshot_file(&backup_file_path)? {
+            Some(snapshot) => snapshot.graph,
+            None => GraphStore::new(),
+        };
+        let explicit_edge_count =
+            u64::try_from(backed_up_graph.explicit_edges().count()).unwrap_or(u64::MAX);
+        write_snapshot_file(&self.restore_prepared_path(), &encode_snapshot(&backed_up_graph, 0))?;
+        Ok(explicit_edge_count)
+    }
+
+    /// Restore step 2: call once every shard has prepared, before any shard commits.
+    pub fn mark_restore_committed(&self) -> io::Result<()> {
+        fs::rename(self.restore_prepared_path(), self.restore_committed_path())?;
+        sync_folder(&self.folder)
+    }
+
+    /// Drops a restore before any shard committed. Removes the committed file too, in case
+    /// the rename succeeded but the folder sync failed. Never call it after a shard commit.
+    pub fn abort_restore(&self) -> io::Result<()> {
+        remove_file_if_exists(&self.restore_prepared_path())?;
+        remove_file_if_exists(&self.restore_committed_path())?;
+        sync_folder(&self.folder)
+    }
+
+    /// Restore step 3: the committed edges become the snapshot, older WAL is dropped.
+    /// Safe to run again after a crash: the committed file is removed last.
+    pub fn finish_restore(&self) -> io::Result<()> {
+        let _snapshot_guard = self.snapshot_lock.lock();
+        let committed_path = self.restore_committed_path();
+        let restored_graph = read_snapshot_file(&committed_path)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound,
+                format!("{} is missing", committed_path.display())))?
+            .graph;
+        let closed_segment = self.wal.rotate()?;
+        write_snapshot_file(&self.snapshot_path(), &encode_snapshot(&restored_graph, closed_segment))?;
+        self.wal.remove_through(closed_segment)?;
+        self.records_since_snapshot.store(0, Ordering::Relaxed);
+        fs::remove_file(&committed_path)?;
+        sync_folder(&self.folder)
+    }
+
+    fn restore_prepared_path(&self) -> PathBuf {
+        self.folder.join(RESTORE_PREPARED_FILE_NAME)
+    }
+
+    fn restore_committed_path(&self) -> PathBuf {
+        self.folder.join(RESTORE_COMMITTED_FILE_NAME)
+    }
+
 }
 
 fn invalid_data(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
+fn remove_file_if_exists(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
 
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    { fs::File::open(folder)?.sync_all() }
+    #[cfg(not(unix))]
+    { let _ = folder; Ok(()) }
+}
+
+
+
+//stupid tests
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -43,7 +43,7 @@ pub fn finish(plan: &AggregatePlan, dimensions: &Dimensions, parts: Vec<FactPart
 }
 
 /// Documents passing `filters`, or every live document when there are no filters.
-fn docs_or_all(snapshot: &IndexSnapshot, analyzer: &Analyzer, filters: Option<&Filters>) -> RoaringTreemap {
+pub(crate)fn docs_or_all(snapshot: &IndexSnapshot, analyzer: &Analyzer, filters: Option<&Filters>) -> RoaringTreemap {
     filters
         .and_then(|filters| QueryExecutor::new(snapshot, analyzer).filter_doc_ids(filters))
         .or_else(|| snapshot.live_doc_ids())

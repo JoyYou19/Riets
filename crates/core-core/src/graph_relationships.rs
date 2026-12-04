@@ -36,13 +36,26 @@ pub enum RelationshipsField {
 
 /// Reads `relationships` from a document. Each entry needs `target` and `type` as text;
 /// `key` (text) and `props` (any JSON) are optional.
-pub fn read_relationships(document_id: &str, document: &OwnedValue) -> Result<RelationshipsField, String> {
+pub fn read_relationships(
+    document_id: &str,
+    document: &OwnedValue,
+    max_relationships_per_document: usize,
+) -> Result<RelationshipsField, String> {
     let Some(field) = document.get(RELATIONSHIPS_FIELD) else {
         return Ok(RelationshipsField::Absent);
     };
     let Some(entries) = field.as_array() else {
-        return Err(format!("document '{document_id}': '{RELATIONSHIPS_FIELD}' must be an array"));
+        return Err(format!(
+            "document '{document_id}': '{RELATIONSHIPS_FIELD}' must be an array"
+        ));
     };
+    if entries.len() > max_relationships_per_document {
+        return Err(format!(
+            "document '{document_id}': {} relationships, more than the {max_relationships_per_document} \
+             allowed per document (max_relationships_per_document in the database config)",
+            entries.len()
+        ));
+    }
     let mut relationships = Vec::with_capacity(entries.len());
     for (position, entry) in entries.iter().enumerate() {
         let text_of = |name: &str| {
@@ -64,8 +77,18 @@ pub fn read_relationships(document_id: &str, document: &OwnedValue) -> Result<Re
         }
         let props = entry
             .get("props")
-            .map(|value| value.to_string().into_bytes().into_boxed_slice());
-        relationships.push(Relationship { target, relation, edge_key: text_of("key"), props });
+            .map(simd_json::to_vec)
+            .transpose()
+            .map_err(|error| {
+                format!("document '{document_id}': relationship {position}: props: {error}")
+            })?
+            .map(Vec::into_boxed_slice);
+        relationships.push(Relationship {
+            target,
+            relation,
+            edge_key: text_of("key"),
+            props,
+        });
     }
     Ok(RelationshipsField::Listed(relationships))
 }
@@ -110,7 +133,9 @@ pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
         .collect();
     let mut skipped_documents = 0;
     for (document_id, location) in locations {
-        let Ok(stored) = read_document_at_path(&documents_directory, location.segment, location.offset) else {
+        let Ok(stored) =
+            read_document_at_path(&documents_directory, location.segment, location.offset)
+        else {
             skipped_documents += 1;
             continue;
         };
@@ -119,7 +144,8 @@ pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
             skipped_documents += 1;
             continue;
         };
-        let applied = read_relationships(&document_id, &document).is_ok_and(|field| apply_relationships(graph, &document_id, &field).is_ok());
+        let applied = read_relationships(&document_id, &document, usize::MAX)
+            .is_ok_and(|field| apply_relationships(graph, &document_id, &field).is_ok());
         if !applied {
             skipped_documents += 1;
         }
@@ -128,19 +154,30 @@ pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
 }
 /// The `relationships` of each document about to be written, in request order. A bad list
 /// fails the whole request before anything is stored.
-pub fn relationships_of_inputs(inputs: &[DocumentInput]) -> Result<Vec<RelationshipsField>, CorelamoError> {
+pub fn relationships_of_inputs(
+    inputs: &[DocumentInput],
+    max_relationships_per_document: usize,
+) -> Result<Vec<RelationshipsField>, CorelamoError> {
     let field_name = RELATIONSHIPS_FIELD.as_bytes();
     inputs
         .iter()
         .map(|input| {
-            let mentions_field = input.source.windows(field_name.len()).any(|window| window == field_name);
+            let mentions_field = input
+                .source
+                .windows(field_name.len())
+                .any(|window| window == field_name);
             if !mentions_field {
                 return Ok(RelationshipsField::Absent);
             }
             let mut source = input.source.clone();
             let document = simd_json::to_owned_value(&mut source)
                 .map_err(|error| CorelamoError::InvalidData(error.to_string()))?;
-            read_relationships(&input.external_id, &document).map_err(CorelamoError::InvalidData)
+            read_relationships(
+                &input.external_id,
+                &document,
+                max_relationships_per_document,
+            )
+            .map_err(CorelamoError::InvalidData)
         })
         .collect()
 }

@@ -28,10 +28,11 @@ pub struct DatabaseOptions {
     pub(crate) search: SearchOptions,
     #[serde(default)]
     pub skip_unreplayable_wal_records: bool,
-
     //how many mb of docs do wee keep in the cache
     #[serde(default)]
     pub doc_cache_mb: u64,
+    #[serde(default )]
+    pub max_relationships_per_document:usize
 }
 impl DatabaseOptions {
     pub const CONFIG_FILE_NAME: &'static str = "config.toml";
@@ -82,6 +83,7 @@ impl Default for DatabaseOptions {
             search: SearchOptions::default(),
             skip_unreplayable_wal_records: false,
             doc_cache_mb: 512,
+            max_relationships_per_document:10000
         }
     }
 }

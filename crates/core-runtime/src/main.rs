@@ -567,6 +567,10 @@ async fn run() -> io::Result<()> {
         .route(
             "/api/databases/{db_name}/graph/unlink",
             post(handlers::unlink_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/edges",
+            post(handlers::graph_edges_handler),
         );
     let protected_routes = if enable_auth {
         protected_routes.layer(from_fn_with_state(
