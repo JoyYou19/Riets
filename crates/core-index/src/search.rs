@@ -1,7 +1,9 @@
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{ DEFAULT_MAX_CANDIDATES, DEFAULT_MAX_EXPANSIONS, FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton }, numeric_values::{ NumericBound, NumericValue }, posting::{ PostingList, cursor::TermCursor }, types::{ ArrayRowId, DocId, XPathId }, wildcard::WildcardPattern,
+    fuzzy::{
+        FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates,
+    }, numeric_values::{NumericBound, NumericValue}, posting::{PostingList, cursor::TermCursor}, types::{ArrayRowId, DocId, XPathId}, wildcard::WildcardPattern,
 };
 
 #[derive(Debug, Clone)]
@@ -19,10 +21,10 @@ pub struct TermCursorInfo<'a> {
 // every type of segment either it is Immutable, Snapshot or in Memory
 pub trait SearchIndex {
     fn lookup(&self, term: &str, xpath: XPathId) -> PostingList;
-    fn lookup_term(&self, term: &str, xpath: XPathId) -> TermPostings {
+       fn lookup_term(&self, term: &str, xpath: XPathId) -> TermPostings {
         let postings = self.lookup(term, xpath);
         TermPostings {
-            doc_freq: postings.len() as u32,
+            doc_freq: u32::try_from(postings.len()).unwrap_or(u32::MAX),
             max_weight: postings.max_weight(),
             postings,
         }
@@ -39,6 +41,11 @@ pub trait SearchIndex {
     fn is_deleted(&self, _doc_id: DocId) -> bool {
         false
     }
+    /// Every live document id. The default checks each id; an index with a delete set
+    /// overrides it with one bulk subtraction.
+    fn live_doc_ids(&self) -> Option<RoaringTreemap> {
+        None
+    }
 
     fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap;
 
@@ -47,59 +54,31 @@ pub trait SearchIndex {
     fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId>;
     fn doc_of_row(&self, row: ArrayRowId) -> Option<DocId>;
 
-    fn bool_true_ids(&self, xpath: XPathId) -> RoaringTreemap;
-
-    fn bool_false_ids(&self, xpath: XPathId) -> RoaringTreemap;
-
-    fn bool_value(&self, xpath: XPathId, doc_id: DocId) -> Option<bool> {
-        if self.bool_true_ids(xpath).contains(doc_id) {
-            return Some(true);
-        }
-        if self.bool_false_ids(xpath).contains(doc_id) {
-            return Some(false);
-        }
-        None
-    }
-
+    fn bool_value(&self, xpath: XPathId, doc_id: DocId) -> Option<bool>;
+    fn union_bool_ids(&self, xpath: XPathId, value: bool, out: &mut RoaringTreemap);
     //words within max_edits of input
     fn fuzzy_expansions(
-        &self,
-        term: &str,
-        xpath: XPathId,
-        opts: FuzzyOptions
-    ) -> Vec<FuzzyExpansion> {
-        //one automaton for k = 0, 1 and 2, so all three use the same rules
-        //(transpositions, unicode, prefix lock)
-        let aut = LevenshteinAutomaton::new(&[], term, opts.max_edits, opts.prefix_length);
-
-        let mut candidates: Vec<(String, u8, u32)> = Vec::new();
-        candidates.sort_by(|a, b| {
-            a.1
-                .cmp(&b.1) // fewer edits first
-                .then_with(|| b.2.cmp(&a.2)) // then higher doc_freq
-        });
-
-        candidates.truncate(DEFAULT_MAX_EXPANSIONS);
-        for t in self.terms(xpath) {
-            let t: &str = &t;
-            let Some(edits) = aut.distance_to(t) else {
-                continue;
-            };
-            let doc_freq = self.doc_freq(t, xpath);
-            if doc_freq == 0 {
-                continue;
-            }
+    &self,
+    term: &str,
+    xpath: XPathId,
+    opts: FuzzyOptions,
+) -> Vec<FuzzyExpansion> {
+    //one automaton for k = 0, 1 and 2, so all three use the same rules
+    //(transpositions, unicode, prefix lock)
+    let aut = LevenshteinAutomaton::new(&[], term, opts.max_edits, opts.prefix_length);
+    let mut candidates: Vec<(String, u8, u32)> = Vec::new();
+    for t in self.terms(xpath) {
+        let t: &str = &t;
+        let Some(edits) = aut.distance_to(t) else {
+            continue;
+        };
+        let doc_freq = self.doc_freq(t, xpath);
+        if doc_freq > 0 {
             candidates.push((t.to_owned(), edits, doc_freq));
-            if candidates.len() >= DEFAULT_MAX_CANDIDATES {
-                break;
-            }
         }
-
-        candidates
-            .into_iter()
-            .map(|(t, edits, doc_freq)| FuzzyExpansion::new(t, edits, doc_freq))
-            .collect()
     }
+    rank_candidates(candidates)
+}
 
     //Docs whose indexed term is within `opts.max_edits` of `term`.
     fn lookup_fuzzy(&self, term: &str, xpath: XPathId, opts: FuzzyOptions) -> PostingList {
@@ -114,11 +93,16 @@ pub trait SearchIndex {
         PostingList::from_items(items)
     }
     fn doc_ids_into(&self, term: &str, xpath: XPathId, out: &mut RoaringTreemap) {
-    let ids = self.lookup(term, xpath).items().iter().map(|p| p.doc_id).collect::<Vec<_>>();
-    if let Ok(ids) = RoaringTreemap::from_sorted_iter(ids) {
-        *out |= ids;
+        let ids = self
+            .lookup(term, xpath)
+            .items()
+            .iter()
+            .map(|p| p.doc_id)
+            .collect::<Vec<_>>();
+        if let Ok(set) = RoaringTreemap::from_sorted_iter(ids) {
+            *out |= set;
+        }
     }
-}
 }
 
 // How are these documents going to be scored? Used for BM25, is needed for the math equation
@@ -127,14 +111,12 @@ pub trait SearchStats {
     fn total_doc_len(&self, xpath: XPathId) -> u64;
     fn doc_len(&self, doc_id: DocId, xpath: XPathId) -> Option<u32>;
     fn doc_range(&self) -> Option<(DocId, DocId)>;
-    fn avg_doc_len(&self, xpath: XPathId) -> f32 {
+    fn avg_doc_len(&self, xpath: XPathId) -> f64 {
         let count = self.doc_count(xpath);
-
         if count == 0 {
             return 0.0;
         }
-
-        (self.total_doc_len(xpath) as f32) / (count as f32)
+        crate::num::u64_to_f64(self.total_doc_len(xpath)) / crate::num::u64_to_f64(count)
     }
 }
 
@@ -144,14 +126,29 @@ pub trait SearchNumeric {
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
-        hi: Option<NumericBound>
-    ) -> RoaringTreemap;
-
+        hi: Option<NumericBound>,
+        out: &mut RoaringTreemap,
+    );
     //quick docid+xpath->numeric_value
     fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue>;
 
+    /// Every (document or row, value) pair of one field. Indexes that hold doc values
+    /// override this with one pass over the column; the default looks each one up.
+    fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        let mut ids = RoaringTreemap::new();
+        self.numeric_range(xpath, None, None, &mut ids);
+        for id in &ids {
+            if let Some(value) = self.numeric_value(xpath, id) {
+                f(id, value);
+            }
+        }
+    }
     //for min max value for order-blended
     fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>);
+
+    //basically used only for "give latest year movies" when no "search" is used
+    fn numeric_top(&self, xpath: XPathId, k: usize, descending: bool)
+    -> Vec<(DocId, NumericValue)>;
 }
 
 pub trait SearchReader: SearchIndex + SearchStats + SearchNumeric {}

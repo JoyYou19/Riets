@@ -43,7 +43,7 @@ impl Embedder {
     ) -> io::Result<Self> {
         let mut bulk = Vec::with_capacity(config.instances);
         for _ in 0..config.instances {
-            bulk.push(load_model(spec, cache_dir.clone(), config)?);
+            bulk.push(load_model(spec, &cache_dir.clone(), config)?);
         }
         let device = bulk.first().map_or(Device::Cpu, LoadedModel::device);
         let cpu_fallback = bulk
@@ -63,12 +63,12 @@ impl Embedder {
         })
     }
 
-    pub fn spec(&self) -> &'static ModelSpec {
+    pub const fn spec(&self) -> &'static ModelSpec {
         self.spec
     }
 
     /// Where the bulk model copies run.
-    pub fn device(&self) -> Device {
+    pub const fn device(&self) -> Device {
         self.device
     }
 
@@ -83,7 +83,7 @@ impl Embedder {
         &self.vector_id
     }
 
-    pub fn instances(&self) -> usize {
+    pub const fn instances(&self) -> usize {
         self.bulk.len()
     }
 
@@ -160,8 +160,8 @@ impl Embedder {
         if let Some(slot) = self.queries.get() {
             return Ok(slot);
         }
-        let model = load_model(self.spec, self.cache_dir.clone(), &self.config)?;
-        let _ = self.queries.set(Mutex::new(model));
+        let model = load_model(self.spec, &self.cache_dir.clone(), &self.config)?;
+        drop(self.queries.set(Mutex::new(model)));
         Ok(self.queries.get().expect("set above"))
     }
 
@@ -177,10 +177,12 @@ impl Embedder {
 }
 
 impl EmbedLease<'_> {
-    pub fn spec(&self) -> &'static ModelSpec {
+    #[must_use]
+    pub const fn spec(&self) -> &'static ModelSpec {
         self.owner.spec
     }
 
+    #[must_use]
     pub fn vector_id(&self) -> &str {
         &self.owner.vector_id
     }
@@ -261,7 +263,7 @@ fn try_lock_model(slot: &Mutex<LoadedModel>) -> Option<MutexGuard<'_, LoadedMode
 /// give the same vectors for the same model and settings (the pooled one pools inside ONNX
 /// Runtime instead of in fastembed), so neither the backend nor the device is part of the id:
 /// switching between them never forces a re-embed.
-pub(crate) fn vector_id(spec: &ModelSpec, config: &ModelConfig) -> String {
+pub fn vector_id(spec: &ModelSpec, config: &ModelConfig) -> String {
     format!("{}/t{}", spec.id, config.max_tokens)
 }
 
@@ -287,6 +289,6 @@ fn truncate_chars(s: &str, max: usize) -> &str {
 fn normalize(vector: &mut [f32]) {
     let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
     if norm > 0.0 {
-        vector.iter_mut().for_each(|x| *x /= norm);
+        for x in vector.iter_mut() { *x /= norm; }
     }
 }

@@ -25,9 +25,14 @@ pub struct DatabaseOptions {
     #[serde(default)]
     pub embed: EmbeddingConfig,
     #[serde(default)]
-    pub search: SearchOptions,
+    pub(crate) search: SearchOptions,
     #[serde(default)]
-    pub skip_unreplayable_wal_records:bool
+    pub skip_unreplayable_wal_records: bool,
+    //how many mb of docs do wee keep in the cache
+    #[serde(default)]
+    pub doc_cache_mb: u64,
+    #[serde(default )]
+    pub max_relationships_per_document:usize
 }
 impl DatabaseOptions {
     pub const CONFIG_FILE_NAME: &'static str = "config.toml";
@@ -54,6 +59,12 @@ impl DatabaseOptions {
             )
         })
     }
+
+    #[must_use]
+    pub fn doc_cache_budget_bytes(&self, shard_count: u16) -> u64 {
+        let shards = u64::from(shard_count.max(1));
+        self.doc_cache_mb.max(1).saturating_mul(1024 * 1024) / shards
+    }
 }
 
 impl Default for DatabaseOptions {
@@ -70,27 +81,35 @@ impl Default for DatabaseOptions {
             sync_mode: core_storage::wal::SyncMode::Manual,
             embed: EmbeddingConfig::default(),
             search: SearchOptions::default(),
-            skip_unreplayable_wal_records: false     
-           }
+            skip_unreplayable_wal_records: false,
+            doc_cache_mb: 512,
+            max_relationships_per_document:10000
+        }
     }
 }
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SearchOptions {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SearchOptions {
     /// Rank of each cascade tier, 1 first. A tier left out is off. Empty: the default order.
     pub cascade: std::collections::BTreeMap<TierKind, u8>,
 }
 
-impl SearchOptions {
+impl Default for SearchOptions {
     fn default() -> Self {
         Self {
             cascade: TierKind::DEFAULT_ORDER
                 .iter()
                 .enumerate()
-                .map(|(index, kind)| (*kind, (index + 1) as u8))
+                .map(|(index, kind)| {
+                    let rank = u8::try_from(index.saturating_add(1)).unwrap_or(u8::MAX);
+                    (*kind, rank)
+                })
                 .collect(),
         }
     }
-    pub fn validate(&self) -> Result<(), String> {
+}
+
+impl SearchOptions {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         for (kind, rank) in &self.cascade {
             if !seen.insert(*rank) {
@@ -102,13 +121,25 @@ impl SearchOptions {
         Ok(())
     }
 
-    /// The tiers in the order they run.
-    pub fn cascade_order(&self) -> Vec<TierKind> {
+    // The tiers to run, in the configured order. A tier left out of the config is off; equal
+    /// ranks fall back to the default order so the result never depends on map order.
+    pub(crate) fn cascade_order(&self) -> Vec<TierKind> {
         if self.cascade.is_empty() {
             return TierKind::DEFAULT_ORDER.to_vec();
         }
-        let mut ranked: Vec<(u8, TierKind)> = self.cascade.iter().map(|(k, r)| (*r, *k)).collect();
-        ranked.sort_unstable();
-        ranked.into_iter().map(|(_, kind)| kind).collect()
+        let mut ordered: Vec<(u8, usize, TierKind)> = self
+            .cascade
+            .iter()
+            .map(|(&kind, &rank)| {
+                let fallback = TierKind::DEFAULT_ORDER
+                    .iter()
+                    .position(|candidate| *candidate == kind)
+                    .unwrap_or(usize::MAX);
+                (rank, fallback, kind)
+            })
+            .collect();
+        ordered.sort_by_key(|&(rank, fallback, _)| (rank, fallback));
+        ordered.into_iter().map(|(_, _, kind)| kind).collect()
     }
 }
+

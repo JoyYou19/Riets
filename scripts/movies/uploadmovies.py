@@ -23,12 +23,16 @@ POLICY = """\
   },
 
   "document": {
-    "id": "id_auto",
-
+    "id": {
+        "$type":"id_auto", 
+        "$searchable": true,
+        "$exact": "case-insensitive"
+    },
+    
     "title": {
       "$type": "text",
       "$analyzer": "title",
-      "$exact": true,
+      "$exact": "case-insensitive",
       "$weight": { "min": 90, "max": 100 }
     },
 
@@ -38,18 +42,30 @@ POLICY = """\
       "$weight": { "min": 90, "max": 100}
     },
 
+    "rating": {
+      "$type": "float",
+      "$searchable": true,
+      "$weight": { "min": 90, "max": 100}
+    },
+
+    "release_date": {
+      "$type": "date",
+      "$format": "YYYY-MM-DD-HH-mm-ss"
+    },
+
+
     "cast": [
       {
         "name": {
           "$type": "text",
           "$analyzer": "name",
-          "$exact": true,
+          "$exact": "case-insensitive",
           "$weight": { "min": 60, "max": 80 }
         },
         "surname": {
           "$type": "text",
           "$analyzer": "name",
-          "$exact": true,
+          "$exact":  "case-insensitive",
           "$weight": { "min": 60, "max": 80 }
         }
       }
@@ -58,14 +74,14 @@ POLICY = """\
     "genres": [
       {
         "$type": "text",
-        "$exact": true,
+        "$exact": "case-insensitive",
         "$weight": { "min": 1, "max": 40 }
       }
     ],
 
     "extract": {
       "$type": "text",
-      "$weight": { "min": 1, "max": 70 },
+      "$weight": { "min": 50, "max": 70 },
       "$vector": true
     },
 
@@ -74,7 +90,7 @@ POLICY = """\
     "href": {
       "$type": "text",
       "$analyzer": "url",
-      "$exact": true,
+      "$exact": "case-insensitive",
       "$weight": { "min": 0, "max": 0 }
     },
 

@@ -3,10 +3,11 @@
 
 use ahash::AHashMap;
 
-use crate::analyzer::analyzer::AnalyzerSet;
-use crate::document::document::{BoolPoint, NumericPoint};
+use crate::analyzer::text_analyzer::AnalyzerSet;
+use crate::document::indexed::{BoolPoint, NumericPoint};
+use crate::document::policy::ExactMode;
 use crate::document::{DocumentPart, IndexedDocument};
-use crate::types::{ArrayRowId, DocId, XPathId, encode_position};
+use crate::types::{ArrayRowId, DocId, XPathId, encode_position, exact_len_marker};
 
 /// One term of one field, ready to become a posting.
 pub struct AnalyzedTerm {
@@ -47,6 +48,7 @@ pub struct AnalyzedDocument {
 impl IndexedDocument {
     /// Runs the analyzer over every text part. Pure: no index state is touched,
     /// so this can run on any thread.
+    #[must_use]
     pub fn analyze(&self, analyzers: &AnalyzerSet) -> AnalyzedDocument {
         AnalyzedDocument {
             doc_id: self.doc_id,
@@ -96,8 +98,7 @@ fn analyze_target(
 
 //Moved unchanged from `MemIndex::add_weighted` (the half before any index write).
 fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool) -> AnalyzedField {
-    // analyzed.rs add_weighted
-    //eprintln!("[idx] xpath={:?} analyzer={:?}", part.xpath, part.analyzer);
+    type Occurrences = AHashMap<String, (Vec<u32>, Vec<(u32, u32)>)>;
 
     let field_analyzer = part
         .analyzer
@@ -115,12 +116,13 @@ fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool
     //when no char filters
     let store_offsets = !field_analyzer.has_char_filters() && !is_row_keyed;
 
-    let mut occurrences: AHashMap<String, (Vec<u32>, Vec<(u32, u32)>)> = AHashMap::new();
+    let mut occurrences = Occurrences::new();
     let mut total_words_len = 0u32;
     let mut cur_position = 0u32;
 
     let mut push = |term: &str, encoded: u32, offset: (u32, u32)| {
         let slot = occurrences.entry(term.to_owned()).or_default();
+
         if slot.0.last() != Some(&encoded) {
             slot.0.push(encoded);
             if store_offsets {
@@ -130,20 +132,48 @@ fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool
     };
 
     for seg in &segments {
-        let (words, span) = if part.exact {
-            let offset = (0u32, seg.len() as u32);
-            let exact = if field_analyzer.lowercases() {
-                seg.to_lowercase()
+        let (words, span) = if part.exact_mode.is_some() {
+            let offset = (0u32, u32::try_from(seg.len()).unwrap_or(u32::MAX));
+            let exact_mode = part.exact_mode.unwrap_or(ExactMode::CaseInsensitive);
+            let tokens: Vec<&str> = seg.split_whitespace().collect();
+            if tokens.is_empty() {
+                (0, 0)
             } else {
-                seg.to_string()
-            };
-            push(&exact, encode_position(cur_position, 1), offset);
-            if part.names {
-                for term in field_analyzer.name_terms(seg) {
-                    push(&term, encode_position(cur_position, 1), offset);
+                let marker = exact_len_marker(tokens.len());
+                let marker_offset = (0u32, u32::try_from(seg.len()).unwrap_or(u32::MAX));
+                push(&marker, encode_position(cur_position, 1), marker_offset);
+
+                let mut cursor = 0usize;
+                for (index, token) in tokens.iter().enumerate() {
+                    let start = seg[cursor..].find(*token).map_or(cursor, |at| cursor + at);
+                    let end = start.saturating_add(token.len());
+                    cursor = end;
+
+                    let offset = (
+                        u32::try_from(start).unwrap_or(u32::MAX),
+                        u32::try_from(end).unwrap_or(u32::MAX),
+                    );
+
+                    let normalized = if exact_mode.lowercases() {
+                        token.to_lowercase()
+                    } else {
+                        (*token).to_owned()
+                    };
+                    let position = cur_position
+                        .saturating_add(1)
+                        .saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
+                    push(&normalized, encode_position(position, 1), offset);
                 }
+
+                if part.names {
+                    for term in field_analyzer.name_terms(seg) {
+                        push(&term, encode_position(cur_position, 1), offset);
+                    }
+                }
+
+                let words = u32::try_from(tokens.len()).unwrap_or(u32::MAX);
+                (words, words.saturating_add(1))
             }
-            (1, 1)
         } else {
             let mut span = 0u32;
             let words = field_analyzer.for_each_token_with_offsets(
@@ -156,24 +186,21 @@ fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool
             );
             (words, span)
         };
+
         total_words_len += words;
         cur_position += span + gap;
     }
 
-    // eprintln!(
-    //     "[idx-terms] xpath={:?} analyzer={:?} terms={:?}",
-    //     part.xpath,
-    //     part.analyzer,
-    //     occurrences.keys().collect::<Vec<_>>()
-    // );
-
     let terms = occurrences
         .into_iter()
         .map(|(term, (positions, offsets))| {
-            let extra_hits = positions.len().saturating_sub(1);
-            let weight = usize::from(part.weight.min)
+            let extra_hits = u16::try_from(positions.len().saturating_sub(1)).unwrap_or(u16::MAX);
+            let weight = part
+                .weight
+                .min
                 .saturating_add(extra_hits)
-                .min(usize::from(part.weight.max)) as u16;
+                .min(part.weight.max);
+
             AnalyzedTerm {
                 term,
                 positions,

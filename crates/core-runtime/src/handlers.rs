@@ -1,9 +1,9 @@
 use crate::{
     AppState,
     database_helpers::{compute_disk_usage, normalize_db_name, trash_dir_for, validate_db_name},
-    database_manager::SlotState,
+    database_manager::{DbSlot, SlotState},
     doc_parser,
-    http_response::{BatchOutcome, HttpError, HttpOk},
+    http_response::{BatchOutcome, HttpError, HttpOk, millis},
     middleware::RequestContext,
 };
 use axum::{
@@ -15,16 +15,11 @@ use axum::{
 use core_auth::{Permission, Principal, Token, hash_password};
 use core_backup::backup::{BackupType, is_valid_backup_id};
 use core_core::{DatabaseOptions, shard_manager::ShardManager};
-use core_index::lsm::index_worker::ReindexStatus;
+use core_index::{lsm::index_worker::ReindexStatus, types::MAX_SHARDS};
 use core_protocol::{
     command_reponse_definitions::{
-        Command, CreateDatabaseRequest, DeleteCommand, DidYouMeanRequest, GetLogsRequest,
-        InfoWordsRequest, LoginResponse, LookupCommand, PartialReplaceCommand,
-        RenameDatabaseRequest, RetrieveCommand, RetrieveResponse, SearchCommand, SearchResponse,
-        TimingsRequest,
-    },
-    document_out::DocumentOut,
-    errors::CorelamoError,
+        AggregateCommand, AnalyzeRequest, Command, CreateDatabaseRequest, DeleteCommand, DidYouMeanRequest, GetLogsRequest, GraphEdgesCommand, InfoWordsRequest, LinkCommand, LoginResponse, LookupCommand, PartialReplaceCommand, RenameDatabaseRequest, RetrieveCommand, RetrieveResponse, SearchCommand, SearchResponse, TimingsRequest, UnlinkCommand,
+    }, document_out::DocumentOut, errors::CorelamoError,
 };
 use core_query::dictionary::DictionaryDocument;
 use core_storage::document_projections::id_path_to_strip;
@@ -65,7 +60,7 @@ fn require_body(body: String) -> Result<String, CorelamoError> {
     let trimmed = body.trim();
     if trimmed.is_empty() || trimmed == "{}" {
         return Err(CorelamoError::InvalidData(
-            "request body is empty".to_string(),
+            "request body is empty".to_owned(),
         ));
     }
     Ok(body)
@@ -80,7 +75,10 @@ fn check_permission(
         .auth
         .read()
         .map_err(|_| CorelamoError::Internal("auth service unavailable".into()))?;
-    auth.check(principal, permission)
+    auth.check(principal, &permission)
+}
+fn auth_unavailable<T>(_: std::sync::PoisonError<T>) -> CorelamoError {
+    CorelamoError::Internal("auth service unavailable".into())
 }
 
 pub(crate) async fn login_handler(
@@ -91,7 +89,7 @@ pub(crate) async fn login_handler(
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&&e, &ctx).into_response();
         }
     };
     let mut buf = body.as_bytes().to_vec();
@@ -99,7 +97,7 @@ pub(crate) async fn login_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::InvalidData(format!("invalid login request:{e}")),
+                &CorelamoError::InvalidData(format!("invalid login request:{e}")),
                 &ctx,
             )
             .into_response();
@@ -119,7 +117,7 @@ pub(crate) async fn login_handler(
         Ok(Ok(token)) => token,
         _ => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal("auth service unavailable".to_string()),
+                &CorelamoError::Internal("auth service unavailable".to_owned()),
                 &ctx,
             )
             .into_response();
@@ -129,14 +127,14 @@ pub(crate) async fn login_handler(
     match token {
         Ok(Some(token)) => {
             let resp = LoginResponse { token: token.0 };
-            HttpOk::with_response("Login successful".to_string(), resp, &ctx).into_response()
+            HttpOk::with_response("Login successful".to_owned(), resp, &ctx).into_response()
         }
         Ok(None) => HttpError::from_corelamo(
-            CorelamoError::Unauthorized("invalid username or password".to_string()),
+            &&&CorelamoError::Unauthorized("invalid username or password".to_owned()),
             &ctx,
         )
         .into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -147,16 +145,16 @@ pub(crate) async fn logout_handler(
 ) -> Response {
     let Some(token) = headers.get("X-Corelamo-Key").and_then(|v| v.to_str().ok()) else {
         return HttpError::from_corelamo(
-            CorelamoError::Unauthorized("missing X-Corelamo-Key header".into()),
+            &CorelamoError::Unauthorized("missing X-Corelamo-Key header".into()),
             &ctx,
         )
         .into_response();
     };
-    let auth = state
-        .auth
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    auth.logout(&Token(token.to_string()));
+    let auth = match state.auth.read().map_err(auth_unavailable) {
+        Ok(auth) => auth,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    auth.logout(&Token(token.to_owned()));
     HttpOk::new("logged out", &ctx).into_response()
 }
 pub(crate) async fn list_users_handler(
@@ -165,25 +163,23 @@ pub(crate) async fn list_users_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::ListUsers) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let auth = Arc::clone(&state.auth);
     let listed = tokio::task::spawn_blocking(move || {
-        let auth = auth
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let auth = auth.read().map_err(auth_unavailable)?;
         auth.list_users()
     })
     .await;
     let users = match listed {
         Ok(Ok(users)) => users,
         Ok(Err(e)) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
         Err(_) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal("auth service unavailable".to_string()),
+                &CorelamoError::Internal("auth service unavailable".to_owned()),
                 &ctx,
             )
             .into_response();
@@ -217,12 +213,12 @@ pub(crate) async fn create_user_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::CreateUser) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     let mut buf = body.as_bytes().to_vec();
@@ -230,7 +226,7 @@ pub(crate) async fn create_user_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::InvalidData(format!("invalid create-user request: {e}")),
+                &CorelamoError::InvalidData(format!("invalid create-user request: {e}")),
                 &ctx,
             )
             .into_response();
@@ -241,18 +237,16 @@ pub(crate) async fn create_user_handler(
     let created = tokio::task::spawn_blocking(move || {
         let hash = hash_password(&req.password)?;
 
-        let mut auth = auth
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth.create_user(&principal, &req.username, hash, req.roles)
+        let mut auth = auth.write().map_err(auth_unavailable)?;
+        auth.create_user(&principal, &req.username, &hash, &req.roles)
     })
     .await;
 
     match created {
         Ok(Ok(())) => HttpOk::new(format!("user '{username}' created"), &ctx).into_response(),
-        Ok(Err(e)) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Ok(Err(e)) => HttpError::from_corelamo(&e, &ctx).into_response(),
         Err(_) => HttpError::from_corelamo(
-            CorelamoError::Internal("auth service unavailable".to_string()),
+            &&CorelamoError::Internal("auth service unavailable".to_owned()),
             &ctx,
         )
         .into_response(),
@@ -266,15 +260,15 @@ pub(crate) async fn delete_user_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::DeleteUser) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
-    let mut auth = state
-        .auth
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut auth = match state.auth.write().map_err(auth_unavailable) {
+        Ok(auth) => auth,
+        Err(e) => return HttpError::from_corelamo(&&e, &ctx).into_response(),
+    };
     match auth.delete_user(&principal, &username) {
         Ok(()) => HttpOk::new(format!("user '{username}' deleted"), &ctx).into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -288,20 +282,20 @@ pub(crate) async fn update_user_password_handler(
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     if principal.id.0 != username
         && let Err(e) = check_permission(&state, &principal, Permission::UpdatePwd)
     {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let mut buf = body.as_bytes().to_vec();
     let req: UpdatePasswordRequest = match simd_json::from_slice(&mut buf) {
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::InvalidData(format!("invalid update-password request: {e}")),
+                &CorelamoError::InvalidData(format!("invalid update-password request: {e}")),
                 &ctx,
             )
             .into_response();
@@ -315,10 +309,8 @@ pub(crate) async fn update_user_password_handler(
         let hash = hash_password(&req.password)?;
         // short: the write lock only covers the store update; update_user_password checks
         // the permission again, since it may have changed while hashing
-        let mut auth = auth
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth.update_user_password(&principal, &target, hash)
+        let mut auth = auth.write().map_err(auth_unavailable)?;
+        auth.update_user_password(&principal, &target, &hash)
     })
     .await;
 
@@ -326,9 +318,9 @@ pub(crate) async fn update_user_password_handler(
         Ok(Ok(())) => {
             HttpOk::new(format!("password updated for '{username}'"), &ctx).into_response()
         }
-        Ok(Err(e)) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Ok(Err(e)) => HttpError::from_corelamo(&e, &ctx).into_response(),
         Err(_) => HttpError::from_corelamo(
-            CorelamoError::Internal("auth service unavailable".to_string()),
+            &CorelamoError::Internal("auth service unavailable".to_owned()),
             &ctx,
         )
         .into_response(),
@@ -343,13 +335,13 @@ pub(crate) async fn update_user_roles_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::UpdateRole) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     let mut buf = body.as_bytes().to_vec();
@@ -357,20 +349,20 @@ pub(crate) async fn update_user_roles_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::InvalidData(format!("invalid update-roles request: {e}")),
+                &CorelamoError::InvalidData(format!("invalid update-roles request: {e}")),
                 &ctx,
             )
             .into_response();
         }
     };
 
-    let mut auth = state
-        .auth
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match auth.update_user_roles(&principal, &username, req.roles) {
+    let mut auth = match state.auth.write().map_err(auth_unavailable) {
+        Ok(auth) => auth,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    match auth.update_user_roles(&principal, &username, &req.roles) {
         Ok(()) => HttpOk::new(format!("roles updated for '{username}'"), &ctx).into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -384,34 +376,34 @@ pub(crate) async fn search_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Search) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let command: SearchCommand = match SearchCommand::parse(&body, ctx.format) {
         Ok(cmd) => cmd,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -429,14 +421,14 @@ pub(crate) async fn search_handler(
                     | CorelamoError::NotFound(_)
             );
             handle.record_search(!client_error, start.elapsed());
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     handle.record_search(false, start.elapsed());
     let hit_count = hits.0.len();
     let total_hits = hits.1;
-    let corrected_query = hits.2;
+    
     let policy = handle.policy();
     let strip_id = id_path_to_strip(
         policy.id_field().map(|f| f.name.as_str()),
@@ -450,9 +442,10 @@ pub(crate) async fn search_handler(
         .map(|hit| (hit.external_id, hit.score, hit.doc, hit.highlights))
         .collect();
 
-    let resp = SearchResponse::new(docs, strip_id, total_hits, corrected_query);
+    let resp = SearchResponse::new(docs, strip_id, total_hits);
 
-    HttpOk::with_response(format!("{hit_count} hit(s) for '{query:?}'"), resp, &ctx).into_response()
+    HttpOk::with_response(format!("{hit_count} result(s) for '{query:?}'"), resp, &ctx)
+        .into_response()
 }
 
 #[timed(search)]
@@ -464,28 +457,28 @@ pub(crate) async fn did_you_mean_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::DidYouMean) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -494,7 +487,7 @@ pub(crate) async fn did_you_mean_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::InvalidData(format!("invalid did-you-mean request: {e}")),
+                &CorelamoError::InvalidData(format!("invalid did-you-mean request: {e}")),
                 &ctx,
             )
             .into_response();
@@ -504,7 +497,7 @@ pub(crate) async fn did_you_mean_handler(
     let report = match handle.did_you_mean(&req).await {
         Ok(r) => r,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -540,13 +533,13 @@ pub(crate) async fn get_all_fields_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::AllFields) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -575,19 +568,19 @@ pub(crate) async fn lookup_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Lookup) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -596,7 +589,7 @@ pub(crate) async fn lookup_handler(
     let command = match LookupCommand::parse(&body, ctx.format) {
         Ok(cmd) => cmd,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -605,12 +598,88 @@ pub(crate) async fn lookup_handler(
     let resp = match result {
         Ok(r) => r,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let hit_count = resp.docs.len();
     HttpOk::with_response(format!("looked up {hit_count} document(s)"), resp, &ctx).into_response()
+}
+
+#[timed(retrieve_opps)]
+pub(crate) async fn analyze_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, Permission::AnalyzeDoc) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let body = match require_body(body) {
+        Ok(b) => b,
+        Err(e) => {
+            return HttpError::from_corelamo(&e, &ctx).into_response();
+        }
+    };
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x,
+        Err(e) => {
+            return HttpError::from_corelamo(&e, &ctx).into_response();
+        }
+    };
+    let req: AnalyzeRequest = match serde_json::from_str(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return HttpError::from_corelamo(&CorelamoError::InvalidData(e.to_string()), &ctx)
+                .into_response();
+        }
+    };
+    let full = req.options.full;
+
+    // serde_json envelope -> simd_json value so we reuse insert's validate_leaf
+    let docs_str = match serde_json::to_string(&req.docs) {
+        Ok(s) => s,
+        Err(e) => {
+            return HttpError::from_corelamo(&CorelamoError::Internal(e.to_string()), &ctx)
+                .into_response();
+        }
+    };
+    let mut buf = docs_str.into_bytes();
+    let docs: OwnedValue = match simd_json::to_owned_value(&mut buf) {
+        Ok(v) => v,
+        Err(e) => {
+            return HttpError::from_corelamo(&CorelamoError::from(e), &ctx).into_response();
+        }
+    };
+
+    let mut results: Vec<serde_json::Value> = Vec::new();
+    match docs {
+        OwnedValue::Array(items) => {
+            for item in items.iter() {
+                match handle.analyze_document(item, full) {
+                    Ok(a) => results.push(a),
+                    Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+                }
+            }
+        }
+        single => match handle.analyze_document(&single, full) {
+            Ok(a) => results.push(a),
+            Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+        },
+    }
+
+    let rescount = results.len();
+    let data = if results.len() == 1
+        && let Some(one) = results.pop()
+    {
+        one
+    } else {
+        serde_json::Value::Array(results)
+    };
+
+    HttpOk::with_data(format!("analyzed {rescount} document(s)"), data, &ctx).into_response()
 }
 
 #[timed(inserting)]
@@ -622,25 +691,25 @@ pub(crate) async fn insert_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Insert) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -653,27 +722,30 @@ pub(crate) async fn insert_handler(
         tokio::task::spawn_blocking(move || doc_parser::parse_documents(body, format, &policy))
             .await;
 
-    let outcome = match parsed {
+    let parsed_batch = match parsed {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("parse task panicked: {e}")),
+                &CorelamoError::Internal(format!("parse task panicked: {e}")),
                 &ctx,
             )
             .into_response();
         }
     };
 
-    let doc_indices = outcome.indices;
-    let parse_failures = outcome.failures;
+    let doc_indices = parsed_batch.indices;
+    let parse_failures = parsed_batch.failures;
 
-    let report = match handle.insert(outcome.docs, principal.id.0.clone()).await {
+    let report = match handle
+        .insert(parsed_batch.docs, principal.id.0.clone())
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     let mut outcome = BatchOutcome::new("inserted", StatusCode::CONFLICT);
@@ -705,33 +777,33 @@ pub(crate) async fn retrieve_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Retrieve) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let command = match RetrieveCommand::parse(&body, ctx.format) {
         Ok(cmd) => cmd,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -742,7 +814,7 @@ pub(crate) async fn retrieve_handler(
     let results = match manager.retrieve(ids).await {
         Ok(r) => r,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -781,19 +853,19 @@ pub(crate) async fn start_database_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::StartDB) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     match handle.start().await {
         Ok(()) => HttpOk::new(format!("database '{db_name}' started"), &ctx).into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -805,19 +877,19 @@ pub(crate) async fn stop_database_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::StopDB) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     match handle.stop().await {
         Ok(()) => HttpOk::new(format!("database '{db_name}' stopped"), &ctx).into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -829,13 +901,13 @@ pub(crate) async fn restart_database_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::RestartDB) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -843,7 +915,7 @@ pub(crate) async fn restart_database_handler(
         Ok(()) => {
             HttpOk::new(format!("database '{db_name}' succesfuly restarted"), &ctx).into_response()
         }
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -855,13 +927,13 @@ pub(crate) async fn clear_database_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::ClearDB) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -872,7 +944,7 @@ pub(crate) async fn clear_database_handler(
         )
         .into_response(),
 
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -884,13 +956,13 @@ pub(crate) async fn get_logs_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::GetLogs) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -907,7 +979,7 @@ pub(crate) async fn get_logs_handler(
             ),
             Err(e) => {
                 return HttpError::from_corelamo(
-                    CorelamoError::InvalidData(format!("invalid get-logs request: {e}")),
+                    &CorelamoError::InvalidData(format!("invalid get-logs request: {e}")),
                     &ctx,
                 )
                 .into_response();
@@ -917,11 +989,11 @@ pub(crate) async fn get_logs_handler(
 
     // file reads go to the blocking pool, not an async runtime thread
     let manager = Arc::clone(&handle);
-    match tokio::task::spawn_blocking(move || manager.get_logs(date, max_lines)).await {
+    match tokio::task::spawn_blocking(move || manager.get_logs(date.as_ref(), max_lines)).await {
         Ok(Ok(text)) => HttpOk::raw(StatusCode::OK, "text/plain", text, &ctx),
-        Ok(Err(e)) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Ok(Err(e)) => HttpError::from_corelamo(&e, &ctx).into_response(),
         Err(e) => HttpError::from_corelamo(
-            CorelamoError::Internal(format!("get-logs task panicked: {e}")),
+            &CorelamoError::Internal(format!("get-logs task panicked: {e}")),
             &ctx,
         )
         .into_response(),
@@ -935,22 +1007,22 @@ pub(crate) async fn clear_logs_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::ClearLogs) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let manager = Arc::clone(&handle);
     match tokio::task::spawn_blocking(move || manager.clear_logs()).await {
         Ok(Ok(())) => HttpOk::new(format!("Deleted logs for {db_name}"), &ctx).into_response(),
-        Ok(Err(e)) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Ok(Err(e)) => HttpError::from_corelamo(&e, &ctx).into_response(),
         Err(e) => HttpError::from_corelamo(
-            CorelamoError::Internal(format!("clear-logs task panicked: {e}")),
+            &CorelamoError::Internal(format!("clear-logs task panicked: {e}")),
             &ctx,
         )
         .into_response(),
@@ -966,32 +1038,32 @@ pub(crate) async fn delete_document_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Delete) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let command = match DeleteCommand::parse(&body, ctx.format) {
         Ok(cmd) => cmd,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -1004,7 +1076,7 @@ pub(crate) async fn delete_document_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("delete task panicked: {e}")),
+                &CorelamoError::Internal(format!("delete task panicked: {e}")),
                 &ctx,
             )
             .into_response();
@@ -1035,33 +1107,33 @@ pub(crate) async fn partial_replace_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Replace) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let command = match PartialReplaceCommand::parse(&body, ctx.format) {
         Ok(cmd) => cmd,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -1075,7 +1147,7 @@ pub(crate) async fn partial_replace_handler(
 
     if items.is_empty() {
         return HttpError::from_corelamo(
-            CorelamoError::InvalidData("no documents to partially replace".into()),
+            &CorelamoError::InvalidData("no documents to partially replace".into()),
             &ctx,
         )
         .into_response();
@@ -1084,7 +1156,7 @@ pub(crate) async fn partial_replace_handler(
     let report = match handle.partial_replace(items, principal.id.0.clone()).await {
         Ok(r) => r,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -1111,26 +1183,26 @@ pub(crate) async fn replace_document_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Replace) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -1142,29 +1214,32 @@ pub(crate) async fn replace_document_handler(
         tokio::task::spawn_blocking(move || doc_parser::parse_documents(body, format, &policy))
             .await;
 
-    let outcome = match parsed {
+    let parsed_batch = match parsed {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("parse task panicked: {e}")),
+                &CorelamoError::Internal(format!("parse task panicked: {e}")),
                 &ctx,
             )
             .into_response();
         }
     };
 
-    let doc_indices = outcome.indices;
-    let parse_failures = outcome.failures;
+    let doc_indices = parsed_batch.indices;
+    let parse_failures = parsed_batch.failures;
 
     let manager = Arc::clone(&handle);
-    let report = match manager.replace(outcome.docs, principal.id.0.clone()).await {
+    let report = match manager
+        .replace(parsed_batch.docs, principal.id.0.clone())
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("replace task panicked: {e}")),
+                &CorelamoError::Internal(format!("replace task panicked: {e}")),
                 &ctx,
             )
             .into_response();
@@ -1199,26 +1274,26 @@ pub(crate) async fn upsert_document_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Upsert) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -1233,11 +1308,11 @@ pub(crate) async fn upsert_document_handler(
     let outcome = match parsed {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("parse task panicked: {e}")),
+                &CorelamoError::Internal(format!("parse task panicked: {e}")),
                 &ctx,
             )
             .into_response();
@@ -1252,7 +1327,7 @@ pub(crate) async fn upsert_document_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("upsert task panicked: {e}")),
+                &CorelamoError::Internal(format!("upsert task panicked: {e}")),
                 &ctx,
             )
             .into_response();
@@ -1287,13 +1362,13 @@ pub(crate) async fn create_database_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::CreateDatabase) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     // the name is a registry key and a directory name, so it is folded once, here
     let db_name = normalize_db_name(&db_name);
     if let Err(e) = validate_db_name(&db_name) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let shard_count = (if body.trim().is_empty() {
@@ -1304,7 +1379,7 @@ pub(crate) async fn create_database_handler(
             Ok(req) => req.shard_count,
             Err(e) => {
                 return HttpError::from_corelamo(
-                    CorelamoError::InvalidData(format!("invalid create-database request: {e}")),
+                    &CorelamoError::InvalidData(format!("invalid create-database request: {e}")),
                     &ctx,
                 )
                 .into_response();
@@ -1314,18 +1389,19 @@ pub(crate) async fn create_database_handler(
     //TODO: calculate in a smart way
     .unwrap_or(4);
     //studip max shard_count
-    if shard_count > 128 {
+    if shard_count > MAX_SHARDS {
         return HttpError::from_corelamo(
-            CorelamoError::InvalidData(format!(
-                "shard_count {shard_count} exceeds the maximum of 128"
+            &CorelamoError::InvalidData(format!(
+                "shard_count {shard_count} exceeds the maximum of {MAX_SHARDS}"
             )),
             &ctx,
         )
         .into_response();
     }
+
     if shard_count < 1 {
         return HttpError::from_corelamo(
-            CorelamoError::InvalidData("database must have atleast one shard".to_string()),
+            &CorelamoError::InvalidData("database must have atleast one shard".to_owned()),
             &ctx,
         )
         .into_response();
@@ -1335,10 +1411,10 @@ pub(crate) async fn create_database_handler(
     let slot = match state.databases.reserve(&db_name) {
         Ok(slot) => slot,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
-    let db_path = slot.dir.clone();
+    let db_path = slot.1.clone();
 
     //build it on disk
     let created = tokio::task::spawn_blocking(move || {
@@ -1366,22 +1442,32 @@ pub(crate) async fn create_database_handler(
             .into_response()
         }
         Ok(Err(e)) => {
-            let _ = std::fs::remove_dir_all(&slot.dir);
-            state.databases.remove(&db_name);
-            HttpError::from_corelamo(e, &ctx).into_response()
+            discard_failed_create(&state, &slot, &db_name);
+            HttpError::from_corelamo(&e, &ctx).into_response()
         }
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&slot.dir);
-            state.databases.remove(&db_name);
+            discard_failed_create(&state, &slot, &db_name);
             HttpError::from_corelamo(
-                CorelamoError::Internal(format!("create task panicked: {e}")),
+                &CorelamoError::Internal(format!("create task panicked: {e}")),
                 &ctx,
             )
             .into_response()
         }
     }
 }
-
+fn discard_failed_create(state: &AppState, slot: &DbSlot, db_name: &str) {
+    match std::fs::remove_dir_all(&slot.1) {
+        Ok(()) => {}
+        // nothing was written yet, or it is already gone: nothing to clean up
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            let log = slog_scope::logger();
+            warn!(log, "failed database could not be cleaned up; delete its directory by hand";
+                "db" => db_name, "dir" => %slot.1.display(), "error" => %e);
+        }
+    }
+    state.databases.remove(db_name);
+}
 #[timed(database_lifecycle)]
 pub(crate) async fn delete_database_handler(
     State(state): State<AppState>,
@@ -1390,7 +1476,7 @@ pub(crate) async fn delete_database_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::DeleteDatabase) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let log = slog_scope::logger().new(o!("components" => "handlers"));
@@ -1398,16 +1484,16 @@ pub(crate) async fn delete_database_handler(
     let slot = match state.databases.get(&db_name) {
         Ok(slot) => slot,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
-    let _gate = slot.gate.write().await;
+    let _gate = slot.3.write().await;
 
     let manager = match slot.manager() {
         Ok(manager) => manager,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -1420,7 +1506,7 @@ pub(crate) async fn delete_database_handler(
             slot.set_state(SlotState::Live);
             error!(log, "delete: shutdown failed, database kept"; "db" => %db_name, "error" => %e);
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!(
+                &CorelamoError::Internal(format!(
                     "failed to shut down '{db_name}' before deleting: {e}; \
                      it is stopped and was not removed"
                 )),
@@ -1432,7 +1518,7 @@ pub(crate) async fn delete_database_handler(
             slot.set_state(SlotState::Live);
             error!(log, "delete: shutdown task panicked"; "db" => %db_name, "error" => %e);
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("shutdown task panicked for '{db_name}': {e}")),
+                &CorelamoError::Internal(format!("shutdown task panicked for '{db_name}': {e}")),
                 &ctx,
             )
             .into_response();
@@ -1441,7 +1527,7 @@ pub(crate) async fn delete_database_handler(
 
     //we first move the "database" to deleting-database and then delete it for crash ssafety and
     //preventing a partially deleted database
-    let dir = slot.dir.clone();
+    let dir = slot.1.clone();
     let trash = trash_dir_for(state.databases.dir(), &db_name);
     let removed = tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
         std::fs::rename(&dir, &trash)?;
@@ -1455,12 +1541,12 @@ pub(crate) async fn delete_database_handler(
             info!(log, "database deleted"; "name" => %db_name);
             HttpOk::new(format!("database '{db_name}' deleted"), &ctx).into_response()
         }
-        Ok(Err(e)) if slot.dir.exists() => {
+        Ok(Err(e)) if slot.1.exists() => {
             // nothing moved, so the files are still ours: hand the database back stopped
             slot.set_state(SlotState::Live);
             error!(log, "database delete failed, database kept"; "name" => %db_name, "error" => %e);
             HttpError::from_corelamo(
-                CorelamoError::Internal(format!(
+                &CorelamoError::Internal(format!(
                     "failed to delete '{db_name}' from disk: {e}; it is stopped and was not removed"
                 )),
                 &ctx,
@@ -1472,7 +1558,7 @@ pub(crate) async fn delete_database_handler(
             state.databases.remove(&db_name);
             error!(log, "database delete incomplete"; "name" => %db_name, "error" => %e);
             HttpError::from_corelamo(
-                CorelamoError::Internal(format!(
+                &CorelamoError::Internal(format!(
                     "removed '{db_name}' from memory but failed to delete its files: {e}"
                 )),
                 &ctx,
@@ -1481,14 +1567,14 @@ pub(crate) async fn delete_database_handler(
         }
         Err(e) => {
             // the task panicked, so whether the directory moved can only be read off the disk
-            if slot.dir.exists() {
+            if slot.1.exists() {
                 slot.set_state(SlotState::Live);
             } else {
                 state.databases.remove(&db_name);
             }
             error!(log, "database delete panicked"; "name" => %db_name, "error" => %e);
             HttpError::from_corelamo(
-                CorelamoError::Internal(format!("delete task panicked: {e}")),
+                &CorelamoError::Internal(format!("delete task panicked: {e}")),
                 &ctx,
             )
             .into_response()
@@ -1503,19 +1589,19 @@ pub(crate) async fn stats_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Status) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -1534,16 +1620,16 @@ pub(crate) async fn stats_handler(
             "background_compaction_enabled": stats.background_compaction_enabled,
             "shard_count": stats.shard_count,
             "metrics": {
-                "average_search_ms": metrics.average_search_time().map(|d| d.as_millis() as u64),
-                "search_p50_ms": metrics.search_percentile(0.50).map(|d| d.as_millis() as u64),
-                "search_p95_ms": metrics.search_percentile(0.95).map(|d| d.as_millis() as u64),
-                "search_p99_ms": metrics.search_percentile(0.99).map(|d| d.as_millis() as u64),
+                "average_search_ms": metrics.average_search_time().map(millis),
+                "search_p50_ms": metrics.search_percentile(500).map(millis),
+                "search_p95_ms": metrics.search_percentile(950).map(millis),
+                "search_p99_ms": metrics.search_percentile(990).map(millis),
                 "indexing_requests": metrics.indexing_requests,
                 "indexing_errors": metrics.indexing_errors,
-                "average_indexing_ms": metrics.average_indexing_time().map(|d| d.as_millis() as u64),
-                "indexing_p50_ms": metrics.indexing_percentile(0.50).map(|d| d.as_millis() as u64),
-                "indexing_p95_ms": metrics.indexing_percentile(0.95).map(|d| d.as_millis() as u64),
-                "indexing_p99_ms": metrics.indexing_percentile(0.99).map(|d| d.as_millis() as u64),
+                "average_indexing_ms": metrics.average_indexing_time().map(millis),
+                "indexing_p50_ms": metrics.indexing_percentile(500).map(millis),
+                "indexing_p95_ms": metrics.indexing_percentile(950).map(millis),
+                "indexing_p99_ms": metrics.indexing_percentile(990).map(millis),
                 "reindex_requests": metrics.reindex_requests,
                 "reindex_errors": metrics.reindex_errors,
             },
@@ -1583,8 +1669,9 @@ pub(crate) async fn stats_handler(
             "restoring": stats.restoring,
             }
         }),
-        &ctx
-    ).into_response()
+        &ctx,
+    )
+    .into_response()
 }
 /// `GET /api/metrics`: every live database's counters in the Prometheus text format.
 pub(crate) async fn prometheus_metrics_handler(
@@ -1593,7 +1680,7 @@ pub(crate) async fn prometheus_metrics_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Status) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let slots = state.databases.list();
     let text = tokio::task::spawn_blocking(move || {
@@ -1620,7 +1707,7 @@ pub(crate) async fn prometheus_metrics_handler(
             };
             let stats = manager.stats();
             let m = &stats.metrics;
-            let db = slot.name.replace('\\', "\\\\").replace('"', "\\\"");
+            let db = slot.0.replace('\\', "\\\\").replace('"', "\\\"");
             let _ = writeln!(
                 out,
                 "corelamo_documents{{db=\"{db}\"}} {}",
@@ -1673,7 +1760,7 @@ pub(crate) async fn prometheus_metrics_handler(
     match text {
         Ok(text) => HttpOk::raw(StatusCode::OK, "text/plain; version=0.0.4", text, &ctx),
         Err(e) => HttpError::from_corelamo(
-            CorelamoError::Internal(format!("metrics task panicked: {e}")),
+            &CorelamoError::Internal(format!("metrics task panicked: {e}")),
             &ctx,
         )
         .into_response(),
@@ -1708,27 +1795,27 @@ pub(crate) async fn info_words_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Search) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     let mut buf = body.as_bytes().to_vec();
@@ -1736,7 +1823,7 @@ pub(crate) async fn info_words_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::InvalidData(format!("invalid info-words request: {e}")),
+                &CorelamoError::InvalidData(format!("invalid info-words request: {e}")),
                 &ctx,
             )
             .into_response();
@@ -1746,7 +1833,7 @@ pub(crate) async fn info_words_handler(
     let stats = match handle.info_words(req.words).await {
         Ok(stats) => stats,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -1777,19 +1864,19 @@ pub(crate) async fn reindex_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Reindex) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.all_running() {
         return HttpError::from_corelamo(
-            CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
             &ctx,
         )
         .into_response();
@@ -1803,7 +1890,7 @@ pub(crate) async fn reindex_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("reindex task panicked: {e}")),
+                &CorelamoError::Internal(format!("reindex task panicked: {e}")),
                 &value,
             )
             .into_response();
@@ -1817,7 +1904,7 @@ pub(crate) async fn reindex_handler(
         }
         Err(e) => {
             error!(log, "reindex failed to start"; "db" => %name_for_db, "error" => %e);
-            HttpError::from_corelamo(e, &value).into_response()
+            HttpError::from_corelamo(&e, &value).into_response()
         }
     }
 }
@@ -1829,13 +1916,13 @@ pub(crate) async fn abort_reindex_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Reindex) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -1854,20 +1941,20 @@ pub(crate) async fn get_policy_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::GetPolicy) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     let policy = handle.policy();
 
     match doc_parser::serialize_policy(&policy) {
         Ok(output) => HttpOk::raw(StatusCode::OK, "application/json", output, &ctx),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -1879,26 +1966,26 @@ pub(crate) async fn set_policy_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::SetPolicy) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.to_string(),
+        Ok(b) => b.clone(),
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let policy = match doc_parser::parse_policy(&body) {
         Ok(p) => p,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -1907,7 +1994,7 @@ pub(crate) async fn set_policy_handler(
             HttpOk::new(format!("policy updated for '{db_name}' — {warning}"), &ctx).into_response()
         }
         Ok(None) => HttpOk::new(format!("policy updated for '{db_name}'"), &ctx).into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -1918,13 +2005,13 @@ pub(crate) async fn get_config_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::GetConfig) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -1932,7 +2019,7 @@ pub(crate) async fn get_config_handler(
 
     match toml::to_string_pretty(&options) {
         Ok(output) => HttpOk::raw(StatusCode::OK, "application/toml", output, &ctx),
-        Err(e) => HttpError::from_corelamo(CorelamoError::from(e), &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&CorelamoError::from(e), &ctx).into_response(),
     }
 }
 
@@ -1944,12 +2031,12 @@ pub(crate) async fn set_config_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::SetConfig) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -1957,14 +2044,14 @@ pub(crate) async fn set_config_handler(
     let options: DatabaseOptions = match toml::from_str(&body) {
         Ok(o) => o,
         Err(e) => {
-            return HttpError::from_corelamo(CorelamoError::from(e), &ctx).into_response();
+            return HttpError::from_corelamo(&CorelamoError::from(e), &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -1973,7 +2060,7 @@ pub(crate) async fn set_config_handler(
         .await
     {
         Ok(()) => HttpOk::new(format!("config updated for '{db_name}'"), &ctx).into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -1983,7 +2070,7 @@ pub(crate) async fn list_databases_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::ListDatabases) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let slots = state.databases.list();
@@ -1996,7 +2083,7 @@ pub(crate) async fn list_databases_handler(
                     return None;
                 }
                 let manager = slot.manager().ok()?;
-                Some(json!({ "name": slot.name.clone(), "running": manager.all_running() }))
+                Some(json!({ "name": slot.0.clone(), "running": manager.all_running() }))
             })
             .collect::<Vec<_>>()
     })
@@ -2006,7 +2093,7 @@ pub(crate) async fn list_databases_handler(
         Ok(e) => e,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("list task panicked: {e}")),
+                &CorelamoError::Internal(format!("list task panicked: {e}")),
                 &ctx,
             )
             .into_response();
@@ -2040,7 +2127,7 @@ pub(crate) async fn list_models_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::ListModels) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let registry = crate::corelamo_settings::model_registry();
     let default_id = registry.default_model().id;
@@ -2057,7 +2144,7 @@ pub(crate) async fn list_models_handler(
         .collect();
 
     HttpOk::with_data(
-        "Embedding models".to_string(),
+        "Embedding models".to_owned(),
         ListModelsResponse { models },
         &ctx,
     )
@@ -2072,18 +2159,18 @@ pub(crate) async fn backup_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::BackupFull) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if let Err(e) = handle.try_start_backup() {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     tokio::spawn(async move {
@@ -2106,18 +2193,18 @@ pub(crate) async fn backup_restore_handler(
     let name_for_log = db_name.clone();
 
     if let Err(e) = check_permission(&state, &principal, Permission::Restore) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     if !is_valid_backup_id(&backup_id) {
         return HttpError::from_corelamo(
-            CorelamoError::InvalidData(format!("invalid backup id '{backup_id}'")),
+            &CorelamoError::InvalidData(format!("invalid backup id '{backup_id}'")),
             &ctx,
         )
         .into_response();
@@ -2125,14 +2212,14 @@ pub(crate) async fn backup_restore_handler(
 
     if !handle.has_backup(&backup_id) {
         return HttpError::from_corelamo(
-            CorelamoError::NotFound(format!("Backup with id '{id_for_log}' does not exist")),
+            &CorelamoError::NotFound(format!("Backup with id '{id_for_log}' does not exist")),
             &ctx,
         )
         .into_response();
     }
 
     if let Err(e) = handle.try_start_restore() {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let result = handle
@@ -2145,7 +2232,7 @@ pub(crate) async fn backup_restore_handler(
             HttpOk::new(format!("restore completed for '{name_for_log}'"), &ctx).into_response()
         }
         Err(e) => HttpError::from_corelamo(
-            CorelamoError::FailedToEx(format!("restore failed for '{name_for_log}': {e}")),
+            &CorelamoError::FailedToEx(format!("restore failed for '{name_for_log}': {e}")),
             &ctx,
         )
         .into_response(),
@@ -2161,33 +2248,33 @@ pub(crate) async fn backup_incremental_handler(
 ) -> Response {
     let log = slog_scope::logger().new(o!("component" => "handlers"));
     if let Err(e) = check_permission(&state, &principal, Permission::BackupIncremental) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let backups = match handle.list_backups() {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !backups.iter().any(|b| b.backup_type == BackupType::Full) {
         return HttpError::from_corelamo(
-            CorelamoError::InvalidData("no full backup exists to base an increment on".into()),
+            &CorelamoError::InvalidData("no full backup exists to base an increment on".into()),
             &ctx,
         )
         .into_response();
     }
 
     if let Err(e) = handle.try_start_backup() {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let value = db_name.clone();
     tokio::spawn(async move {
@@ -2210,20 +2297,20 @@ pub(crate) async fn list_backups_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::ListBackups) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     let backups = match handle.list_backups() {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(CorelamoError::Internal(e.to_string()), &ctx)
+            return HttpError::from_corelamo(&CorelamoError::Internal(e.to_string()), &ctx)
                 .into_response();
         }
     };
@@ -2244,19 +2331,19 @@ pub(crate) async fn backup_delete_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::DeleteBackup) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     if !handle.has_backup(&backup_id) {
         return HttpError::from_corelamo(
-            CorelamoError::NotFound(format!("Backup with id '{backup_id}' does not exist")),
+            &CorelamoError::NotFound(format!("Backup with id '{backup_id}' does not exist")),
             &ctx,
         )
         .into_response();
@@ -2266,7 +2353,7 @@ pub(crate) async fn backup_delete_handler(
         .delete_backup(backup_id.clone(), principal.id.0.clone())
         .await
     {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     HttpOk::new(
@@ -2285,13 +2372,13 @@ pub(crate) async fn rename_database_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::RenameDatabase) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     let mut buf = body.as_bytes().to_vec();
@@ -2299,7 +2386,7 @@ pub(crate) async fn rename_database_handler(
         Ok(r) => r,
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::InvalidData(format!("invalid rename-database request: {e}")),
+                &CorelamoError::InvalidData(format!("invalid rename-database request: {e}")),
                 &ctx,
             )
             .into_response();
@@ -2311,12 +2398,12 @@ pub(crate) async fn rename_database_handler(
     let new_name = normalize_db_name(&req.name);
 
     if let Err(e) = validate_db_name(&new_name) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     if new_name == db_name {
         return HttpError::from_corelamo(
-            CorelamoError::InvalidData(
-                "new name is the same as the current name (names are case-insensitive)".to_string(),
+            &CorelamoError::InvalidData(
+                "new name is the same as the current name (names are case-insensitive)".to_owned(),
             ),
             &ctx,
         )
@@ -2328,23 +2415,23 @@ pub(crate) async fn rename_database_handler(
     let slot = match state.databases.get(&db_name) {
         Ok(slot) => slot,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     // one lifecycle operation per database; released on every return path
-    let _gate = slot.gate.write().await;
+    let _gate = slot.3.write().await;
 
     let manager = match slot.manager() {
         Ok(manager) => manager,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
-    if manager.all_running() {
+    if manager.any_running() {
         return HttpError::from_corelamo(
-            CorelamoError::Conflict(format!(
+            &&CorelamoError::Conflict(format!(
                 "database '{db_name}' must be stopped before renaming; call stop-database first"
             )),
             &ctx,
@@ -2356,9 +2443,9 @@ pub(crate) async fn rename_database_handler(
     // holds and a directory that only exists on disk, and the claimed slot is what makes a
     // concurrent create for the same name fail instead of racing this rename.
     let new_slot = match state.databases.reserve(&new_name) {
-        Ok(slot) => slot,
+        Ok(reserved) => reserved,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -2380,13 +2467,13 @@ pub(crate) async fn rename_database_handler(
         state.databases.remove(&new_name);
         slot.set_state(SlotState::Live);
         error!(log, "rename-database failed"; "old_name" => %db_name, "new_name" => %new_name, "error" => %e);
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     // Move the directory, then reopen it. `false` means "do not boot": the database has to
     // still be stopped when it is handed back, and load() honours that.
-    let old_path = slot.dir.clone();
-    let new_path = new_slot.dir.clone();
+    let old_path = slot.1.clone();
+    let new_path = new_slot.1.clone();
     let (old_task, new_task) = (old_path.clone(), new_path.clone());
     let (old_label, new_label) = (db_name.clone(), new_name.clone());
 
@@ -2448,7 +2535,7 @@ pub(crate) async fn rename_database_handler(
                 state.databases.remove(&db_name);
             }
             error!(log, "rename-database failed"; "old_name" => %db_name, "new_name" => %new_name, "error" => %e);
-            HttpError::from_corelamo(e, &ctx).into_response()
+            HttpError::from_corelamo(&e, &ctx).into_response()
         }
         Err(e) => {
             state.databases.remove(&new_name);
@@ -2459,7 +2546,7 @@ pub(crate) async fn rename_database_handler(
             }
             error!(log, "rename-database task panicked"; "old_name" => %db_name, "new_name" => %new_name, "error" => %e);
             HttpError::from_corelamo(
-                CorelamoError::Internal(format!("rename task panicked: {e}")),
+                &CorelamoError::Internal(format!("rename task panicked: {e}")),
                 &ctx,
             )
             .into_response()
@@ -2474,7 +2561,7 @@ pub(crate) async fn timings_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Status) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (categories, file) = if body.trim().is_empty() {
@@ -2485,7 +2572,7 @@ pub(crate) async fn timings_handler(
             Ok(req) => (req.categories, req.file),
             Err(e) => {
                 return HttpError::from_corelamo(
-                    CorelamoError::InvalidData(format!("invalid timings request: {e}")),
+                    &CorelamoError::InvalidData(format!("invalid timings request: {e}")),
                     &ctx,
                 )
                 .into_response();
@@ -2507,13 +2594,13 @@ pub(crate) async fn disk_usage_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::Status) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let slot = match state.databases.get(&db_name) {
         Ok(slot) => slot,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -2521,8 +2608,8 @@ pub(crate) async fn disk_usage_handler(
     let _gate = slot.read().await;
 
     // the slot knows the real directory, which keeps whatever case it was created with
-    let db_root = slot.dir.clone();
-    let name_for_task = slot.name.clone();
+    let db_root = slot.1.clone();
+    let name_for_task = slot.0.clone();
 
     let result =
         tokio::task::spawn_blocking(move || compute_disk_usage(&db_root, &name_for_task)).await;
@@ -2530,11 +2617,11 @@ pub(crate) async fn disk_usage_handler(
     let usage = match result {
         Ok(Ok(u)) => u,
         Ok(Err(e)) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
         Err(e) => {
             return HttpError::from_corelamo(
-                CorelamoError::Internal(format!("disk usage task panicked: {e}")),
+                &CorelamoError::Internal(format!("disk usage task panicked: {e}")),
                 &ctx,
             )
             .into_response();
@@ -2551,13 +2638,13 @@ pub(crate) async fn get_dictionary_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::GetConfig) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
     let (handle, _gate) = match state.db_read(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -2577,26 +2664,26 @@ pub(crate) async fn set_dictionary_handler(
     body: String,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::SetConfig) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     //parse first: a TOML error needs no database
     let document = match DictionaryDocument::parse(&db_name, &body) {
         Ok(d) => d,
         Err(e) => {
-            return HttpError::from_corelamo(CorelamoError::from(e), &ctx).into_response();
+            return HttpError::from_corelamo(&CorelamoError::from(e), &ctx).into_response();
         }
     };
 
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     match handle.set_dictionary(document).await {
         Ok(()) => HttpOk::new(format!("dictionary updated for '{db_name}'"), &ctx).into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 
@@ -2607,17 +2694,163 @@ pub(crate) async fn reset_dictionary_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if let Err(e) = check_permission(&state, &principal, Permission::SetConfig) {
-        return HttpError::from_corelamo(e, &ctx).into_response();
+        return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let (handle, _gate) = match state.db_write(&db_name).await {
         Ok(x) => x,
         Err(e) => {
-            return HttpError::from_corelamo(e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     match handle.reload_dictionary().await {
         Ok(()) => HttpOk::new(format!("dictionary reloaded for '{db_name}'"), &ctx).into_response(),
-        Err(e) => HttpError::from_corelamo(e, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
+    }
+}
+pub(crate) async fn aggregate_handler(
+    State(state): State<AppState>, Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>, Extension(principal): Extension<Principal>, body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, Permission::Search) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x, Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let body = match require_body(body) { Ok(b) => b.clone(), Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response() };
+    let command = match AggregateCommand::parse(&body, ctx.format) {
+        Ok(c) => c, Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    match handle.aggregate(&command).await {
+        Ok(resp) => HttpOk::with_response(format!("{} group(s)", resp.groups.len()), resp, &ctx).into_response(),
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
+    }
+}
+//GRAPH METHODS
+#[timed(modifying_documents)]
+pub(crate) async fn link_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, Permission::Upsert) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let body = match require_body(body) {
+        Ok(b) => b.clone(),
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let command = match LinkCommand::parse(&body, ctx.format) {
+        Ok(command) => command,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    if !handle.all_running() {
+        return HttpError::from_corelamo(
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &ctx,
+        )
+        .into_response();
+    }
+    let report = match handle.link(command.edges).await {
+        Ok(report) => report,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let mut outcome = BatchOutcome::new("linked", StatusCode::BAD_REQUEST);
+    outcome.succeed_many(report.applied);
+    outcome.fail_many(report.failures);
+    let title = format!(
+        "linked {} edge(s) in '{db_name}', {} failed",
+        outcome.succeeded_count(),
+        outcome.failed_count()
+    );
+    outcome.into_ok(StatusCode::OK, title, &db_name, &ctx).into_response()
+}
+
+#[timed(modifying_documents)]
+pub(crate) async fn unlink_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, Permission::Delete) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let body = match require_body(body) {
+        Ok(b) => b.clone(),
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let command = match UnlinkCommand::parse(&body, ctx.format) {
+        Ok(command) => command,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    if !handle.all_running() {
+        return HttpError::from_corelamo(
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &ctx,
+        )
+        .into_response();
+    }
+    let report = match handle.unlink(command.edges).await {
+        Ok(report) => report,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let mut outcome = BatchOutcome::new("unlinked", StatusCode::NOT_FOUND);
+    outcome.succeed_many(report.applied);
+    outcome.fail_many(report.failures);
+    let title = format!(
+        "unlinked {} edge(s) in '{db_name}', {} failed",
+        outcome.succeeded_count(),
+        outcome.failed_count()
+    );
+    outcome.into_ok(StatusCode::OK, title, &db_name, &ctx).into_response()
+}
+#[timed(retrieve_opps)]
+pub(crate) async fn graph_edges_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, Permission::Lookup) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let body = match require_body(body) {
+        Ok(b) => b.clone(),
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let command = match GraphEdgesCommand::parse(&body, ctx.format) {
+        Ok(command) => command,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    if !handle.all_running() {
+        return HttpError::from_corelamo(
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &ctx,
+        )
+        .into_response();
+    }
+    match handle.graph_edges(&command).await {
+        Ok(response) => {
+            HttpOk::with_response(format!("{} edge(s)", response.edges.len()), response, &ctx).into_response()
+        }
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }

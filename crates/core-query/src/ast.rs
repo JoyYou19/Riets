@@ -7,21 +7,23 @@ pub enum Query {
     Prefix(String),
     Wildcard(String),
 
-    Wand(Vec<Query>),
+    Wand(Vec<Self>),
 
-    And(Vec<Query>),
-    Or(Vec<Query>),
+    And(Vec<Self>),
+    Or(Vec<Self>),
     Phrase(Vec<PhraseTerm>),
     Exact(String),
+    ExactField(String),
     Fuzzy(String, Fuzziness, FuzzySpec),
     // Forms from the synonym dictionary that stand for one part of the query. The first is what
     // the user typed; a document is scored by the best weighted form it contains.
     Synonym(Vec<SynonymAlternative>),
 
-    // Not(Box<Query>),
+    Not(Box<Self>),
+
     //
     Range(NumericRange),
-    SameElement(Vec<Query>),
+    SameElement(Vec<Self>),
     Bool(bool),
     MatchAll,
 }

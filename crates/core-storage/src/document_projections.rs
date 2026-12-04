@@ -1,3 +1,4 @@
+///storeddocument -> json for response + `return_fields`
 use std::io;
 use std::sync::Arc;
 
@@ -71,7 +72,7 @@ fn prune(
 
 fn join_path(parent: &str, key: &str) -> String {
     if parent.is_empty() {
-        key.to_string()
+        key.to_owned()
     } else {
         let mut out = String::with_capacity(parent.len() + 1 + key.len());
         out.push_str(parent);
@@ -87,9 +88,10 @@ fn include_path(
     policy: &IndexPolicy,
 ) -> bool {
     if let Some(rf) = return_fields
-        && let Some(&include) = lookup_up(rf, path) {
-            return include;
-        }
+        && let Some(&include) = lookup_up(rf, path)
+    {
+        return include;
+    }
     if let Some(list) = policy_list(policy, path) {
         return list;
     }
@@ -104,7 +106,7 @@ fn lookup_up<'a>(map: &'a IndexMap<String, bool>, path: &str) -> Option<&'a bool
         }
         {
             let idx = candidate.rfind('/')?;
-            candidate = &candidate[..idx]
+            candidate = &candidate[..idx];
         }
     }
 }
@@ -117,11 +119,12 @@ fn policy_list(policy: &IndexPolicy, path: &str) -> Option<bool> {
         }
         {
             let idx = candidate.rfind('/')?;
-            candidate = &candidate[..idx]
+            candidate = &candidate[..idx];
         }
     }
 }
 
+#[must_use]
 pub fn id_path_to_strip<'a>(
     id_field: Option<&'a str>,
     return_fields: Option<&IndexMap<String, bool>>,

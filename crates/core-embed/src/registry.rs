@@ -69,7 +69,7 @@ impl ModelRegistry {
         &self.cache_dir
     }
 
-    pub fn default_model(&self) -> &'static ModelSpec {
+    pub const fn default_model(&self) -> &'static ModelSpec {
         self.default_model
     }
 
@@ -95,7 +95,7 @@ impl ModelRegistry {
                     // releases the lock while asleep, takes it back when woken
                     let (guard, wait) = self.loaded_changed
                         .wait_timeout(status, LOAD_WAIT)
-                        .map_err(|_| io::Error::other("model registry lock poisoned"))?;
+                        .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
                     status = guard;
                     if wait.timed_out() && matches!(status.get(spec.id), Some(ModelState::Loading)) {
                         return Err(
@@ -133,7 +133,7 @@ impl ModelRegistry {
             });
         let mut status = self.model_status
             .lock()
-            .map_err(|_| io::Error::other("model registry lock poisoned"))?;
+            .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
         let outcome = match result {
             Ok(embedder) => {
                 let embedder = Arc::new(embedder);
@@ -162,7 +162,7 @@ impl ModelRegistry {
 
         let mut status = self.model_status
             .lock()
-            .map_err(|_| io::Error::other("model registry lock poisoned"))?;
+            .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
         match status.get(spec.id) {
             Some(ModelState::Ready(embedder)) => {
                 return Ok(Some(Arc::clone(embedder)));
@@ -188,7 +188,7 @@ impl ModelRegistry {
             .name("model-load".into())
             .spawn(move || {
                 // the outcome is recorded in the map; callers read it from there
-                let _ = registry.load_and_record(spec);
+                drop(registry.load_and_record(spec));
             });
         if let Err(e) = started {
             // nobody will load it: record that, so callers don't wait for a load that
@@ -196,7 +196,7 @@ impl ModelRegistry {
             let message = format!("starting the model load thread: {e}");
             let mut status = self.model_status
                 .lock()
-                .map_err(|_| io::Error::other("model registry lock poisoned"))?;
+                .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
             status.insert(spec.id, ModelState::Failed {
                 error: message.clone(),
                 at: Instant::now(),

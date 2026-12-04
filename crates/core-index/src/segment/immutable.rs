@@ -5,18 +5,20 @@ use roaring::RoaringTreemap;
 
 use crate::{
     array_rows::ArrayRowIndex,
-    document::document::BoolField,
-    numeric_values::{ NumericBound, NumericFields, NumericValue },
-    posting::{ PostingCursor, PostingList, cursor::TermCursor },
-    search::{ SearchIndex, SearchNumeric, SearchStats, TermCursorInfo },
-    segment::{ build_field_stats, compute_doc_id_range },
-    types::{ ArrayRowId, DocId, FieldStats, TermKey, XPathId },
-    wildcard::{ WildcardPattern, capped_union },
+    document::indexed::BoolField,
+    numeric_values::{NumericBound, NumericFields, NumericValue},
+    posting::{PostingCursor, PostingList, cursor::TermCursor},
+    search::{SearchIndex, SearchNumeric, SearchStats, TermCursorInfo},
+    segment::{build_field_stats, compute_doc_id_range},
+    types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId},
+    wildcard::{WildcardPattern, capped_union},
 };
-
+fn len_u32(list: &PostingList) -> u32 {
+    u32::try_from(list.len()).unwrap_or(u32::MAX)
+}
 // In-memory (keep in mind) segment that is supposed to be a frozen MemTable
 //
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImmutableSegment {
     terms: BTreeMap<TermKey, PostingList>,
     doc_lengths: BTreeMap<(DocId, XPathId), u32>,
@@ -32,9 +34,10 @@ impl SearchIndex for ImmutableSegment {
     fn lookup(&self, term: &str, xpath: XPathId) -> PostingList {
         self.lookup_or_empty(term, xpath)
     }
-    #[timed(search)]
+
+      #[timed(search)]
     fn doc_freq(&self, term: &str, xpath: XPathId) -> u32 {
-        self.lookup(term, xpath).map_or(0, |list| list.len() as u32)
+        self.lookup(term, xpath).map_or(0, len_u32)
     }
     fn terms(&self, xpath: XPathId) -> Vec<String> {
         self.terms
@@ -43,14 +46,14 @@ impl SearchIndex for ImmutableSegment {
             .map(|(k, _)| k.term.clone())
             .collect()
     }
-    fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
+   fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
         let mut out = Vec::new();
         for (key, postings) in self.terms.range(TermKey::new(prefix, xpath)..) {
             if key.xpath != xpath || !key.term.starts_with(prefix) {
                 break;
             }
             if !postings.is_empty() {
-                out.push((key.term.clone(), postings.len() as u32));
+                out.push((key.term.clone(), len_u32(postings)));
             }
         }
         out
@@ -74,17 +77,10 @@ impl SearchIndex for ImmutableSegment {
         self.array_row_index.parent_of(row)
     }
 
-    fn bool_true_ids(&self, xpath: XPathId) -> RoaringTreemap {
-        self.bool_fields
-            .get(&xpath)
-            .map(|f| f.true_ids.clone())
-            .unwrap_or_default()
-    }
-    fn bool_false_ids(&self, xpath: XPathId) -> RoaringTreemap {
-        self.bool_fields
-            .get(&xpath)
-            .map(|f| f.false_ids.clone())
-            .unwrap_or_default()
+    fn union_bool_ids(&self, xpath: XPathId, value: bool, out: &mut RoaringTreemap) {
+        if let Some(field) = self.bool_fields.get(&xpath) {
+            *out |= if value { &field.true_ids } else { &field.false_ids };
+        }
     }
 
     fn bool_value(&self, xpath: XPathId, doc_id: DocId) -> Option<bool> {
@@ -99,34 +95,44 @@ impl SearchIndex for ImmutableSegment {
     }
 
     fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
-        ImmutableSegment::lookup_prefix(self, prefix, xpath)
+        Self::lookup_prefix(self, prefix, xpath)
     }
 
     fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
-        ImmutableSegment::lookup_wildcard(self, pattern, xpath)
+        Self::lookup_wildcard(self, pattern, xpath)
     }
     fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
         // the inherent lookup borrows the list; the trait one would clone it
-        let list = ImmutableSegment::lookup(self, term, xpath)?;
+        let list = Self::lookup(self, term, xpath)?;
         if list.is_empty() {
             return None;
         }
         Some(TermCursorInfo {
             cursor: TermCursor::Slice(PostingCursor::new(list)),
-            doc_freq: u32::try_from(list.len()).unwrap_or(u32::MAX),
+            doc_freq: len_u32(list),
             max_weight: list.max_weight(),
         })
     }
 }
 
 impl SearchNumeric for ImmutableSegment {
-    fn numeric_range(
+     fn numeric_range(
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
-        hi: Option<NumericBound>
-    ) -> RoaringTreemap {
-        self.numeric_fields.range(xpath, lo, hi)
+        hi: Option<NumericBound>,
+        out: &mut RoaringTreemap,
+    ) {
+        self.numeric_fields.range(xpath, lo, hi, out);
+    }
+
+    fn numeric_top(
+        &self,
+        xpath: XPathId,
+        k: usize,
+        descending: bool,
+    ) -> Vec<(DocId, NumericValue)> {
+        self.numeric_fields.top(xpath, k, descending)
     }
 
     fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue> {
@@ -135,6 +141,9 @@ impl SearchNumeric for ImmutableSegment {
 
     fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
         self.numeric_fields.bounds(xpath)
+    }
+      fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        self.numeric_fields.for_each(xpath, f);
     }
 }
 
@@ -157,13 +166,14 @@ impl SearchStats for ImmutableSegment {
 }
 
 impl ImmutableSegment {
+    #[must_use]
     pub fn new(
         terms: BTreeMap<TermKey, PostingList>,
         doc_lengths: BTreeMap<(DocId, XPathId), u32>,
         field_stats: BTreeMap<XPathId, FieldStats>,
         numeric_fields: NumericFields,
         bool_fields: BTreeMap<XPathId, BoolField>,
-        array_row_index: ArrayRowIndex
+        array_row_index: ArrayRowIndex,
     ) -> Self {
         debug_assert_eq!(
             field_stats,
@@ -181,39 +191,48 @@ impl ImmutableSegment {
             array_row_index,
         }
     }
-
-    pub fn doc_lengths(&self) -> &BTreeMap<(DocId, XPathId), u32> {
+    
+    #[must_use]
+    pub const fn doc_lengths(&self) -> &BTreeMap<(DocId, XPathId), u32> {
         &self.doc_lengths
     }
-    pub fn doc_range(&self) -> Option<(DocId, DocId)> {
+    #[must_use]
+    pub const fn doc_range(&self) -> Option<(DocId, DocId)> {
         self.doc_id_range
     }
 
-    pub fn bool_fields(&self) -> &BTreeMap<XPathId, BoolField> {
+    #[must_use]
+    pub const fn bool_fields(&self) -> &BTreeMap<XPathId, BoolField> {
         &self.bool_fields
     }
 
-    pub fn numeric_fields(&self) -> &NumericFields {
+    #[must_use]
+    pub const fn numeric_fields(&self) -> &NumericFields {
         &self.numeric_fields
     }
 
-    pub fn array_row_index(&self) -> &ArrayRowIndex {
+    #[must_use]
+    pub const fn array_row_index(&self) -> &ArrayRowIndex {
         &self.array_row_index
     }
 
+    #[must_use]
     pub fn lookup(&self, term: &str, xpath: XPathId) -> Option<&PostingList> {
         self.terms.get(&TermKey::new(term, xpath))
     }
 
-    pub fn terms(&self) -> &BTreeMap<TermKey, PostingList> {
+    #[must_use]
+    pub const fn terms(&self) -> &BTreeMap<TermKey, PostingList> {
         &self.terms
     }
 
+    #[must_use]
     pub fn lookup_or_empty(&self, term: &str, xpath: XPathId) -> PostingList {
         self.lookup(term, xpath).cloned().unwrap_or_default()
     }
 
     #[timed(search)]
+    #[must_use]
     pub fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
         let mut matches: Vec<(&str, &PostingList)> = Vec::new();
         for (key, postings) in self.terms.range(TermKey::new(prefix, xpath)..) {
@@ -226,6 +245,7 @@ impl ImmutableSegment {
     }
 
     #[timed(search)]
+    #[must_use]
     pub fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
         if pattern.is_prefix_only() {
             return self.lookup_prefix(pattern.prefix(), xpath);
@@ -243,6 +263,7 @@ impl ImmutableSegment {
         capped_union(matches)
     }
 
+    #[must_use]
     pub fn term_count(&self) -> usize {
         self.terms.len()
     }

@@ -1,4 +1,6 @@
 use ahash::{HashMap as AHashMap, HashSet, HashSetExt};
+use core_index::numeric_values::NumericValue;
+use core_query::executor::{EvalMode, EvalOutcome};
 use core_query::ranking::{POOL_SIZE, finalize};
 use roaring::RoaringTreemap;
 use simd_json::OwnedValue;
@@ -15,12 +17,14 @@ use core_backup::backup::BackupManifest;
 use core_index::analyzer::Analyzer;
 use core_index::fuzzy::{FuzzyExpansion, FuzzySpec};
 use core_index::lsm::IndexSnapshot;
-use core_index::search::{SearchIndex, SearchNumeric};
+use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use core_index::vector::{VectorHit, merge_hits};
-use core_protocol::command_reponse_definitions::{Fuzziness, LookupResponse, MatchMode};
+use core_protocol::command_reponse_definitions::{
+    Fuzziness, LookupResponse, MatchMode, SortModifier, SortOrderRequest,
+};
 use core_query::planner::RankPlan;
 use core_query::resolver::{FieldQuery, QueryGroup};
-use core_storage::binary_store::{CompletedSegmentCompaction, SegmentCompactionJob};
+use core_storage::binary_store::{CompletedSegmentCompaction, ExternalId, SegmentCompactionJob};
 use core_storage::document_projections::{id_path_to_strip, project_document};
 use core_storage::document_store::StoredDocument;
 use core_timing::timed;
@@ -33,6 +37,7 @@ use crate::DatabaseOptions;
 use crate::metrics::DbStats;
 use crate::reindex::CompletedShardReindex;
 use crate::shard_db::ShardDb;
+use crate::shard_manager_helpers::SortField;
 use crate::shared_state::SharedShardState;
 
 use core_index::document::IndexPolicy;
@@ -51,8 +56,9 @@ const IDLE_FLUSH_POLL: Duration = Duration::from_secs(1);
 //info: i genuenly made this so that the fucking function response isnt this:
 pub struct ShardRankedResult {
     pub total: usize,
-    pub items: Vec<(SearchHit, Vec<Option<f64>>)>,
-    pub bounds: Vec<(Option<f64>, Option<f64>)>,
+    pub items: Vec<(SearchHit, Vec<Option<NumericValue>>)>,
+    pub exact: bool,
+    pub bounds: Vec<(Option<NumericValue>, Option<NumericValue>)>,
 }
 
 /// A shard's side of one search: the snapshot every step of the search reads, so the statistics
@@ -67,7 +73,8 @@ pub struct PreparedShardSearch {
 
 impl PreparedShardSearch {
     /// What this shard adds to the statistics every shard scores the query with.
-    pub fn stats(&self) -> &CorpusStats {
+    #[must_use]
+    pub const fn stats(&self) -> &CorpusStats {
         &self.stats
     }
 }
@@ -196,10 +203,11 @@ pub struct ShardHandle {
 }
 
 impl ShardHandle {
+    #[must_use]
     pub fn shard_root(&self) -> &std::path::Path {
         &self.shared.root
     }
-    fn ensure_readable(&self) -> Result<(), CorelamoError> {
+    pub(crate) fn ensure_readable(&self) -> Result<(), CorelamoError> {
         if !self.is_running() {
             return Err(CorelamoError::DatabaseNotRunning(format!(
                 "shard {} is not running",
@@ -221,35 +229,37 @@ impl ShardHandle {
         Ok(())
     }
 
-    pub fn id(&self) -> ShardId {
+    #[must_use]
+    pub const fn id(&self) -> ShardId {
         self.id
     }
 
+    #[must_use]
     pub fn is_restoring(&self) -> bool {
         self.shared.is_restoring.load(Ordering::Acquire)
     }
 
-    pub fn progress(&self) -> &Arc<ReindexProgress> {
+    #[must_use]
+    pub const fn progress(&self) -> &Arc<ReindexProgress> {
         &self.progress
     }
 
+    #[must_use]
     pub fn is_running(&self) -> bool {
         self.shared.is_running.load(Ordering::Acquire)
     }
 
+    #[must_use]
     pub fn is_clearing(&self) -> bool {
         self.shared.is_clearing.load(Ordering::Acquire)
     }
 
-    pub fn word_missing(&self, word: &str, xpaths: &[XPathId]) -> bool {
-        let snapshot = self.shared.snapshot.get();
-        xpaths
-            .iter()
-            .all(|&xpath| snapshot.lookup(word, xpath).items().iter().next().is_none())
-    }
+    pub(crate) const fn shared(&self) -> &Arc<SharedShardState> { &self.shared }
+    pub(crate) const fn query_analyzer(&self) -> &Analyzer { &self.analyzer }
 
     /// For each candidate, the documents of this shard holding it together with every context
     /// word, each word in any of `xpaths`. No context: the documents holding the candidate.
+    #[must_use]
     pub fn co_occurrence_fuzzy(
         &self,
         candidates: &[String],
@@ -354,8 +364,13 @@ impl ShardHandle {
         groups: &[QueryGroup],
         plans: &[RankPlan],
         filters: Option<&HashMap<String, FieldQuery>>,
+        previous: Option<PreparedShardSearch>,
     ) -> PreparedShardSearch {
-        let snapshot = self.shared.snapshot.get();
+        // a second round extends the first: same snapshot, same filter, its lists kept
+        let (snapshot, mut earlier, earlier_filter) = match previous {
+            Some(p) => (p.snapshot, p.prepared.into_iter(), Some(p.filter)),
+            None => (self.shared.snapshot.get(), Vec::new().into_iter(), None),
+        };
         let mut prepared = Vec::with_capacity(groups.len());
         for (group, plan) in groups.iter().zip(plans) {
             let Some(query) = group.query.as_ref() else {
@@ -365,7 +380,10 @@ impl ShardHandle {
                 plan.queries()
                     .filter(|tier| Some(*tier) != group.query.as_ref()),
             );
-            let p = QueryExecutor::new(&*snapshot, &group.analyzer).prepare(queries, &group.ctxs);
+            // groups with a query are prepared in the same order every round
+            let base = earlier.next().unwrap_or_default();
+            let p =
+                QueryExecutor::new(&*snapshot, &group.analyzer).prepare(queries, &group.ctxs, base);
             prepared.push(p);
         }
 
@@ -374,9 +392,29 @@ impl ShardHandle {
             stats.merge(p.stats());
         }
 
-        let filter = filters
-            .and_then(|f| QueryExecutor::new(&*snapshot, &self.analyzer).filter_doc_ids(f))
-            .map(Arc::new);
+        let filter = if let Some(filter) = earlier_filter {
+            filter
+        } else {
+            let mut restrict = filters
+                .and_then(|f| QueryExecutor::new(&*snapshot, &self.analyzer).filter_doc_ids(f));
+            for group in groups {
+                for negative in &group.negatives {
+                    let executor = QueryExecutor::new(&*snapshot, &group.analyzer);
+                    if let EvalOutcome::Docs(docs) =
+                        executor.evaluate(negative, &group.ctxs, EvalMode::Filter)
+                    {
+                        restrict = Some(match restrict {
+                            Some(cur) => cur & docs,
+                            None => docs,
+                        });
+                        if restrict.as_ref().is_some_and(RoaringTreemap::is_empty) {
+                            break;
+                        }
+                    }
+                }
+            }
+            restrict.map(Arc::new)
+        };
 
         PreparedShardSearch {
             snapshot,
@@ -396,9 +434,9 @@ impl ShardHandle {
         filters: Option<&RoaringTreemap>,
         k: usize,
         mactmode: MatchMode,
-    ) -> (usize, Vec<SearchHit>) {
-        if k == 0 || filters.is_some_and(|f| f.is_empty()) {
-            return (0, Vec::new());
+    ) -> (usize, bool, Vec<SearchHit>) {
+        if k == 0 || filters.is_some_and(RoaringTreemap::is_empty) {
+            return (0, true, Vec::new());
         }
         // each group sees only part of a document's evidence: keep more of its candidates, so
         // documents strong across groups but middling in each survive until they are merged
@@ -407,12 +445,14 @@ impl ShardHandle {
         } else {
             k
         };
+
         // `prepare_search` prepared only the groups that kept a query, in order
         let searched = groups
             .iter()
             .zip(plans)
             .filter_map(|(group, plan)| group.query.as_ref().map(|query| (group, plan, query)));
         let mut ranked = Vec::with_capacity(groups.len());
+
         //WARN: this is done sequencially for each query group we might need to do some par_iter()
         //bs if slow
         for ((group, plan, query), prepared_group) in searched.zip(prepared) {
@@ -428,8 +468,21 @@ impl ShardHandle {
                 plan,
             ));
         }
+
+        let mut seen = HashSet::new();
+        for group in &ranked {
+            seen.extend(group.hits.iter().map(|hit| hit.doc_id));
+        }
+        let candidates = seen.len();
+
+        let (stats_total, stats_exact) =
+            stats_match_count(snapshot, groups, plans, prepared, filters);
+        let total = candidates.max(stats_total);
+        // stats are exact only if they cover the whole match set
+        let exact = stats_exact && candidates <= stats_total;
+
         let hits = finalize(ranked, k);
-        (hits.len(), hits)
+        (total, exact, hits)
     }
 
     #[timed(search)]
@@ -443,7 +496,7 @@ impl ShardHandle {
         mactmode: MatchMode,
     ) -> Result<ShardRankedResult, CorelamoError> {
         let snapshot = &prepared.snapshot;
-        let (total, hits) = self.rank_candidates(
+        let (total, exact, hits) = self.rank_candidates(
             snapshot,
             &prepared.prepared,
             corpus,
@@ -455,6 +508,7 @@ impl ShardHandle {
         );
         Ok(ShardRankedResult {
             total,
+            exact,
             items: hits.into_iter().map(|hit| (hit, Vec::new())).collect(),
             bounds: Vec::new(),
         })
@@ -492,63 +546,118 @@ impl ShardHandle {
         corpus: &CorpusStats,
         query_groups: &[QueryGroup],
         plans: &[RankPlan],
-        sort_xpaths: &[XPathId],
+        sort_fields: &[SortField],
         window: usize,
         matchmode: MatchMode,
+        sort_only: bool,
     ) -> Result<ShardRankedResult, CorelamoError> {
         if window == 0 {
             return Ok(ShardRankedResult {
                 total: 0,
+                exact: true,
                 items: Vec::new(),
                 bounds: Vec::new(),
             });
         }
 
         let snapshot = &prepared.snapshot;
-        let (total, candidates) = self.rank_candidates(
-            snapshot,
-            &prepared.prepared,
-            corpus,
-            query_groups,
-            plans,
-            prepared.filter.as_deref(),
-            window,
-            matchmode,
-        );
+        let sort_xpaths: Vec<XPathId> = sort_fields.iter().map(|f| f.xpath).collect();
+
+        let (total, exact, candidates) = if sort_only {
+            //just get the top numeric values per-ffield
+            let mut doc_ids: Vec<DocId> = Vec::new();
+            for field in sort_fields {
+                let descending = matches!(field.order, SortOrderRequest::Desc);
+                doc_ids.extend(
+                    snapshot
+                        .numeric_top(field.xpath, window, descending)
+                        .into_iter()
+                        .map(|(doc_id, _)| doc_id),
+                );
+            }
+
+            doc_ids.sort_unstable();
+            doc_ids.dedup();
+            // match-all: every document the filters allow
+            let total = match prepared.filter.as_deref() {
+                Some(filter) => usize::try_from(filter.len()).unwrap_or(usize::MAX),
+                None => live_doc_count(snapshot),
+            };
+            let hits: Vec<SearchHit> = doc_ids
+                .into_iter()
+                .map(|doc_id| SearchHit {
+                    doc_id,
+                    ..Default::default()
+                })
+                .collect();
+            (total, true, hits)
+        } else {
+            //the smart sort search+numerics
+            self.rank_candidates(
+                snapshot,
+                &prepared.prepared,
+                corpus,
+                query_groups,
+                plans,
+                prepared.filter.as_deref(),
+                window,
+                matchmode,
+            )
+        };
+
         if candidates.is_empty() {
             return Ok(ShardRankedResult {
                 total,
+                exact: true,
                 items: Vec::new(),
                 bounds: Vec::new(),
             });
         }
 
         // bounds from the SAME snapshot as the keys
-        let bounds: Vec<(Option<f64>, Option<f64>)> = sort_xpaths
+        let bounds: Vec<(Option<NumericValue>, Option<NumericValue>)> = sort_xpaths
             .iter()
-            .map(|&x| {
-                let (min, max) = snapshot.numeric_bounds(x);
-                (
-                    min.map(core_index::numeric_values::NumericValue::as_f64),
-                    max.map(core_index::numeric_values::NumericValue::as_f64),
-                )
-            })
+            .map(|&x| snapshot.numeric_bounds(x))
             .collect();
 
-        let items: Vec<(SearchHit, Vec<Option<f64>>)> = candidates
+        //some sorts with modifiers like sqrt cant compute sqrt(-3) so error
+        for (field, bounds_for_field) in sort_fields.iter().zip(&bounds) {
+            if field.is_bool || field.modifier == SortModifier::None {
+                continue;
+            }
+            let (min, _max) = *bounds_for_field;
+            let Some(min) = min else {
+                continue;
+            };
+            let min = min.as_f64();
+            let ok = match field.modifier {
+                SortModifier::Sqrt => min >= 0.0,
+                SortModifier::Log1p => min > -1.0,
+                SortModifier::None => true,
+            };
+            if !ok {
+                return Err(CorelamoError::InvalidData(format!(
+                    "sort modifier {modifier:?} cannot be applied: minimum value is {min}",
+                    modifier = field.modifier
+                )));
+            }
+        }
+
+        let items: Vec<(SearchHit, Vec<Option<NumericValue>>)> = candidates
             .into_iter()
             .map(|hit| {
                 let keys = sort_xpaths
                     .iter()
                     .map(|&xpath| {
-                        snapshot
-                            .numeric_value(xpath, hit.doc_id)
-                            .map(core_index::numeric_values::NumericValue::as_f64)
-                            .or_else(|| {
-                                snapshot
-                                    .bool_value(xpath, hit.doc_id)
-                                    .map(|b| if b { 1.0 } else { 0.0 })
+                        snapshot.numeric_value(xpath, hit.doc_id).or_else(|| {
+                            snapshot.bool_value(xpath, hit.doc_id).map(|b| {
+                                if b {
+                                    NumericValue::Int(1)
+                                } else {
+                                    NumericValue::Int(0)
+                                }
                             })
+                        })
                     })
                     .collect();
                 (hit, keys)
@@ -558,6 +667,7 @@ impl ShardHandle {
         Ok(ShardRankedResult {
             total,
             items,
+            exact,
             bounds,
         })
     }
@@ -568,19 +678,24 @@ impl ShardHandle {
         ids: &[String],
     ) -> Result<Vec<(String, Option<StoredDocument>)>, CorelamoError> {
         self.ensure_readable()?;
-        let mut out = Vec::with_capacity(ids.len());
-        //INFO: shared state is responsible for either giving from RAM or reading from disk thus
-        //making this funciton look quite primitive
-        for id in ids {
-            let doc = self
-                .shared
-                .get_document(id)
-                .await
-                .map_err(|e| CorelamoError::Internal(e.to_string()))?;
-            out.push((id.clone(), doc));
+
+        let mut set = JoinSet::new();
+        for (i, id) in ids.iter().enumerate() {
+            let shared = Arc::clone(&self.shared);
+            let id = id.clone();
+            set.spawn(async move { (i, shared.get_document(&id).await) });
         }
 
-        Ok(out)
+        let mut slots: Vec<Option<(String, Option<StoredDocument>)>> = vec![None; ids.len()];
+        while let Some(outcome) = set.join_next().await {
+            let (i, res) = outcome.map_err(|je| {
+                CorelamoError::Internal(format!("get document task panicked: {je}"))
+            })?;
+            let doc = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
+            slots[i] = Some((ids[i].clone(), doc));
+        }
+
+        Ok(slots.into_iter().flatten().collect())
     }
 
     pub fn get_logs_direct(
@@ -606,16 +721,24 @@ impl ShardHandle {
         policy: &IndexPolicy,
     ) -> Result<LookupResponse, CorelamoError> {
         self.ensure_readable()?;
+
+        let mut set = JoinSet::new();
+        for (i, id) in ids.iter().enumerate() {
+            let shared = Arc::clone(&self.shared);
+            let id = id.clone();
+            set.spawn(async move { (i, shared.get_document(&id).await) });
+        }
+
+        let mut docs: Vec<Option<StoredDocument>> = vec![None; ids.len()];
+        while let Some(outcome) = set.join_next().await {
+            let (i, res) = outcome
+                .map_err(|je| CorelamoError::Internal(format!("lookup task panicked: {je}")))?;
+            docs[i] = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
+        }
+
         let mut found = Vec::new();
         let mut not_found = Vec::new();
-
-        for id in ids {
-            let doc = self
-                .shared
-                .get_document(id)
-                .await
-                .map_err(|e| CorelamoError::Internal(e.to_string()))?;
-
+        for (id, doc) in ids.iter().zip(docs) {
             match doc {
                 Some(doc) => found.push((
                     doc.external_id.clone(),
@@ -637,12 +760,12 @@ impl ShardHandle {
     pub async fn resolve_hits_direct(
         &self,
         hits: Vec<SearchHit>,
-        return_fields: Option<&IndexMap<String, bool>>,
-        policy: &IndexPolicy,
+        return_fields: Option<IndexMap<String, bool>>,
+        policy: Arc<IndexPolicy>,
     ) -> Result<Vec<Option<SearchDocumentHit>>, CorelamoError> {
         self.ensure_readable()?;
 
-        let external_ids: Vec<Option<String>> = hits
+        let external_ids: Vec<Option<ExternalId>> = hits
             .iter()
             .map(|hit| {
                 self.shared
@@ -652,6 +775,7 @@ impl ShardHandle {
             })
             .collect();
 
+        //fetch every document concurrently
         let mut set = JoinSet::new();
         for (i, external_id) in external_ids.into_iter().enumerate() {
             let Some(external_id) = external_id else {
@@ -661,30 +785,42 @@ impl ShardHandle {
             set.spawn(async move { (i, shared.get_document(&external_id).await) });
         }
 
-        let mut results: Vec<Option<SearchDocumentHit>> = vec![None; hits.len()];
+        let mut docs: Vec<Option<StoredDocument>> = vec![None; hits.len()];
         while let Some(outcome) = set.join_next().await {
             let (i, res) = outcome
                 .map_err(|e| CorelamoError::Internal(format!("resolve task panicked: {e}")))?;
-            let Some(doc) = res.map_err(|e| CorelamoError::Internal(e.to_string()))? else {
-                continue;
-            };
-            let (doc_out, full_doc) = project_document(&doc, policy, return_fields)
-                .map_err(|e| CorelamoError::Internal(e.to_string()))?;
-            results[i] = Some(SearchDocumentHit {
-                external_id: doc.external_id.clone(),
-                internal_id: doc.internal_id,
-                score: hits[i].score,
-                doc: doc_out,
-                full_doc,
-                highlights: IndexMap::new(),
-            });
+            docs[i] = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
         }
 
-        Ok(results)
+        //projection on a blocking pool
+        let scores: Vec<f32> = hits.iter().map(|h| h.score).collect();
+        tokio::task::spawn_blocking(move || {
+            let mut results: Vec<Option<SearchDocumentHit>> = Vec::with_capacity(docs.len());
+            for (i, doc) in docs.into_iter().enumerate() {
+                let Some(doc) = doc else {
+                    results.push(None);
+                    continue;
+                };
+                let (doc_out, full_doc) = project_document(&doc, &policy, return_fields.as_ref())
+                    .map_err(|e| CorelamoError::Internal(e.to_string()))?;
+                results.push(Some(SearchDocumentHit {
+                    external_id: doc.external_id,
+                    internal_id: doc.internal_id,
+                    score: scores[i],
+                    doc: doc_out,
+                    full_doc,
+                    highlights: IndexMap::new(),
+                }));
+            }
+            Ok(results)
+        })
+        .await
+        .map_err(|je| CorelamoError::Internal(format!("projection panicked: {je}")))?
     }
 
     //reusing the cached snapshots so no index reads for the final document highlights
     #[timed(highlight)]
+    #[must_use]
     pub fn matched_terms_for(
         &self,
         hits: &[SearchHit],
@@ -694,6 +830,7 @@ impl ShardHandle {
         corpus: &CorpusStats,
     ) -> Vec<Vec<MatchedTerm>> {
         let mut out: Vec<Vec<MatchedTerm>> = vec![Vec::new(); hits.len()];
+        let docs: Vec<DocId> = hits.iter().map(|hit| hit.doc_id).collect();
 
         let mut prepared_iter = prepared.prepared.iter();
         for (group, plan) in groups.iter().zip(plans) {
@@ -713,21 +850,21 @@ impl ShardHandle {
                 .filter(|quer| Some(*quer) != group.query.as_ref())
                 .collect();
 
-            for (i, hit) in hits.iter().enumerate() {
-                //all tiers
-                let mut matches = executor.matched_terms(query, hit.doc_id, &group.ctxs);
-                //matches from typos or missing shit
-                for tier_query in &tier_queries {
-                    matches.extend(executor.matched_terms(tier_query, hit.doc_id, &group.ctxs));
-                }
-                if !matches.is_empty() {
+            // the main query first, then every tier: the order each hit's matches had before
+            let main = executor.matched_terms(query, &docs, &group.ctxs);
+            for (i, matches) in main.into_iter().enumerate() {
+                out[i].extend(matches);
+            }
+            for tier_query in &tier_queries {
+                let tier = executor.matched_terms(tier_query, &docs, &group.ctxs);
+                for (i, matches) in tier.into_iter().enumerate() {
                     out[i].extend(matches);
                 }
             }
         }
 
         //adds the array[index] so that highlighter can find the precise place where search found it
-        for matches in out.iter_mut() {
+        for matches in &mut out {
             Self::fill_row_paths(prepared.snapshot.as_ref(), matches);
         }
 
@@ -766,8 +903,8 @@ impl ShardHandle {
         make: impl FnOnce(oneshot::Sender<T>) -> ShardCmd,
     ) -> Result<T, CorelamoError> {
         let (rtx, rrx) = oneshot::channel();
-        self.tx.send(make(rtx)).map_err(|_| self.dead())?;
-        rrx.await.map_err(|_| self.dead())
+        self.tx.send(make(rtx)).map_err(|_send| self.dead())?;
+        rrx.await.map_err(|_send| self.dead())
     }
 
     #[timed(inserting)]
@@ -946,7 +1083,7 @@ impl ShardHandle {
         backup_id: &str,
         user: String,
     ) -> Result<(), CorelamoError> {
-        let backup_id = backup_id.to_string();
+        let backup_id = backup_id.to_owned();
         self.call(move |resp| ShardCmd::PrepareRestore {
             user,
             backup_id,
@@ -957,7 +1094,7 @@ impl ShardHandle {
 
     #[timed(restore)]
     pub async fn commit_restore(&self, backup_id: &str) -> Result<(), CorelamoError> {
-        let backup_id = backup_id.to_string();
+        let backup_id = backup_id.to_owned();
         self.call(move |resp| ShardCmd::CommitRestore { backup_id, resp })
             .await?
     }
@@ -973,20 +1110,20 @@ impl Drop for AliveGuard {
         self.0.store(false, Ordering::Release);
     }
 }
-
-#[timed(database_lifecycle)]
-pub fn spawn(
-    mut shard: ShardDb,
-    queue_depth: usize,
-    bootable: bool,
-) -> Result<
+type Response = Result<
     (
         ShardHandle,
         JoinHandle<()>,
         Receiver<Result<(), CorelamoError>>,
     ),
     CorelamoError,
-> {
+>;
+#[timed(database_lifecycle)]
+pub fn spawn(
+    mut shard: ShardDb,
+    queue_depth: usize,
+    bootable: bool,
+) -> Response {
     let id = shard.shard_id();
     let progress = shard.progress();
     let alive = Arc::new(AtomicBool::new(true));
@@ -996,7 +1133,7 @@ pub fn spawn(
     let (tx, rx) = bounded(queue_depth.max(1));
     shard.set_command_sender(tx.clone());
     let (boot_tx, boot_rx) = bounded(1);
-    let alive_worker = alive.clone();
+    let alive_worker = alive;
     let shared_worker = shared.clone();
     let join = thread::Builder::new()
         .name(format!("shard-{id}"))
@@ -1009,9 +1146,9 @@ pub fn spawn(
             shared_worker
                 .is_running
                 .store(bootable && ok, Ordering::Release);
-            let _ = boot_tx.send(started);
+            drop(boot_tx.send(started));
             if ok {
-                run(shard, rx, shared_worker);
+                run(shard, &rx, &shared_worker);
             }
         })
         .map_err(|e| CorelamoError::Internal(format!("failed to spawn shard {id}: {e}")))?;
@@ -1029,7 +1166,7 @@ pub fn spawn(
     ))
 }
 
-fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>) {
+fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared:& Arc<SharedShardState>) {
     loop {
         let cmd = match rx.recv_timeout(IDLE_FLUSH_POLL) {
             Ok(cmd) => cmd,
@@ -1046,39 +1183,39 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
         };
         match cmd {
             ShardCmd::Insert { inputs, resp, user } => {
-                let _ = resp.send(shard.insert(inputs, user));
+                drop(resp.send(shard.insert(inputs, user)));
             }
             ShardCmd::Flush { resp } => {
-                let _ = resp.send(shard.flush());
+                drop(resp.send(shard.flush()));
             }
             ShardCmd::SetConfig {
                 options,
                 resp,
                 user,
             } => {
-                let _ = resp.send(shard.set_options(options, user));
+                drop(resp.send(shard.set_options(options, user)));
             }
             ShardCmd::SetPolicy { policy, resp, user } => {
-                let _ = resp.send(shard.set_policy(policy, user));
+                drop(resp.send(shard.set_policy(policy, user)));
             }
             ShardCmd::Upsert { inputs, resp, user } => {
-                let _ = resp.send(shard.upsert(inputs, user));
+                drop(resp.send(shard.upsert(inputs, user)));
             }
             ShardCmd::Replace { inputs, resp, user } => {
-                let _ = resp.send(shard.replace(inputs, user));
+                drop(resp.send(shard.replace(inputs, user)));
             }
             ShardCmd::PartialReplace { user, items, resp } => {
-                let _ = resp.send(shard.partial_replace(items, user));
+                drop(resp.send(shard.partial_replace(items, user)));
             }
             ShardCmd::Delete { ids, resp, user } => {
-                let _ = resp.send(shard.delete(ids, user));
+                drop(resp.send(shard.delete(ids, user)));
             }
             ShardCmd::PrepareReindex {
                 progress,
                 stats,
                 resp,
             } => {
-                let _ = resp.send(shard.prepare_reindex(progress, stats));
+                drop(resp.send(shard.prepare_reindex(progress, stats)));
             }
             ShardCmd::CommitReindex {
                 done,
@@ -1086,7 +1223,7 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                 started,
             } => {
                 let generation = done.generation;
-                let result = shard.commit_reindex(done);
+                let result = shard.commit_reindex(&done);
                 if let Err(e) = &result {
                     slog::warn!(slog_scope::logger(), "reindex commit failed";
                         "shard" => %shard.shard_id(), "error" => %e);
@@ -1107,24 +1244,24 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                 shard.apply_config(policy, options);
                 let result = shard.start();
                 shared.is_running.store(result.is_ok(), Ordering::Release);
-                let _ = resp.send(result);
+                drop(resp.send(result));
             }
             ShardCmd::Stop { resp } => {
                 let result = shard.stop();
                 shared.is_running.store(false, Ordering::Release);
-                let _ = resp.send(result);
+                drop(resp.send(result));
             }
             ShardCmd::Shutdown { resp } => {
                 let result = shard.stop();
                 shared.is_running.store(false, Ordering::Release);
-                let _ = resp.send(result);
+                drop(resp.send(result));
                 return;
             }
             ShardCmd::Clear { resp } => {
                 shared.is_clearing.store(true, Ordering::Release);
                 let result = shard.clear();
                 shared.is_clearing.store(false, Ordering::Release);
-                let _ = resp.send(result);
+                drop(resp.send(result));
             }
             ShardCmd::BackupFull {
                 shard_backup_path,
@@ -1133,7 +1270,7 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                 user,
             } => {
                 shared.is_backing_up.store(true, Ordering::Release);
-                let result = shard.backup_full(user, shard_backup_path, backup_id);
+                let result = shard.backup_full(&user, &shard_backup_path, &backup_id);
                 shared.is_backing_up.store(false, Ordering::Release);
                 if let Ok(manifest) = &result {
                     *shared
@@ -1145,7 +1282,7 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                         .last_backup_at
                         .store(manifest.created_at, Ordering::Release);
                 }
-                let _ = resp.send(result);
+                drop(resp.send(result));
             }
             ShardCmd::BackupIncremental {
                 shard_backup_path,
@@ -1159,15 +1296,15 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .is_none()
                 {
-                    let _ = resp.send(Err(CorelamoError::Internal(
+                    drop(resp.send(Err(CorelamoError::Internal(
                         "no previous backup found for incremental backup".into(),
-                    )));
+                    ))));
                     continue;
                 }
                 shared.is_backing_up.store(true, Ordering::Release);
                 let segment_dir = shard.root().join("documents");
                 let result =
-                    shard.backup_incremental(shard_backup_path, backup_id, user, segment_dir);
+                    shard.backup_incremental(&shard_backup_path, &backup_id, user, &segment_dir);
                 shared.is_backing_up.store(false, Ordering::Release);
                 if let Ok(Some(manifest)) = &result {
                     *shared
@@ -1179,7 +1316,7 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                         .last_backup_at
                         .store(manifest.created_at, Ordering::Release);
                 }
-                let _ = resp.send(result);
+                drop(resp.send(result));
             }
 
             ShardCmd::PrepareRestore {
@@ -1193,7 +1330,7 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                     .is_running
                     .store(shard.is_running(), Ordering::Release);
                 shared.is_restoring.store(false, Ordering::Release);
-                let _ = resp.send(result);
+                drop(resp.send(result));
             }
             ShardCmd::CommitRestore { backup_id, resp } => {
                 shared.is_restoring.store(true, Ordering::Release);
@@ -1202,15 +1339,15 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                     .is_running
                     .store(shard.is_running(), Ordering::Release);
                 shared.is_restoring.store(false, Ordering::Release);
-                let _ = resp.send(result);
+                drop(resp.send(result));
             }
             ShardCmd::AbortRestore { resp } => {
                 let result = shard.abort_restore();
-                let _ = resp.send(result);
+                drop(resp.send(result));
             }
 
             ShardCmd::ListBackups { resp } => {
-                let _ = resp.send(shard.list_backups());
+                drop(resp.send(shard.list_backups()));
             }
 
             ShardCmd::DeleteBackup {
@@ -1218,11 +1355,11 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                 user,
                 resp,
             } => {
-                let _ = resp.send(shard.delete_backup(&backup_id, user));
+                drop(resp.send(shard.delete_backup(&backup_id, user)));
             }
 
             ShardCmd::DeleteBackupAuto { cutoff, resp } => {
-                let _ = resp.send(shard.delete_backups_old(cutoff));
+                drop(resp.send(shard.delete_backups_old(cutoff)));
             }
 
             ShardCmd::PlanSegmentCompaction {
@@ -1230,15 +1367,100 @@ fn run(mut shard: ShardDb, rx: Receiver<ShardCmd>, shared: Arc<SharedShardState>
                 reply,
             } => {
                 let job = shard.plan_segment_compaction(dead_ratio_threshold);
-                let _ = reply.send(job);
+                drop(reply.send(job));
             }
 
             ShardCmd::InstallSegmentCompaction { completed, ack } => {
                 let result = shard.install_segment_compaction_cmd(completed);
                 if let Some(ack) = ack {
-                    let _ = ack.send(result);
+                    drop(ack.send(result));
                 }
             }
         }
     }
+}
+
+/// A cheap match count from the statistics `prepare_search` already read. Exact only for a
+/// single term in a single field and for match-all; otherwise a lower bound.
+fn stats_match_count(
+    snapshot: &IndexSnapshot,
+    groups: &[QueryGroup],
+    plans: &[RankPlan],
+    prepared: &[PreparedQuery],
+    filters: Option<&RoaringTreemap>,
+) -> (usize, bool) {
+    if let Some(filters) = filters {
+        //only match-all has an exact filtered count without evaluating the query
+        let all_match_all = groups
+            .iter()
+            .all(|group| matches!(group.query.as_ref(), Some(Query::MatchAll)));
+        return if all_match_all {
+            (usize::try_from(filters.len()).unwrap_or(usize::MAX), true)
+        } else {
+            (0, false)
+        };
+    }
+
+    let mut total = 0;
+    let mut exact = true;
+    let mut prepared_index = 0;
+    for (group, _plan) in groups.iter().zip(plans) {
+        let Some(query) = group.query.as_ref() else {
+            continue;
+        };
+        let Some(prep) = prepared.get(prepared_index) else {
+            exact = false;
+            break;
+        };
+        prepared_index += 1;
+        let local = prep.stats();
+
+        let (count, group_exact) = match query {
+            Query::MatchAll => (live_doc_count(snapshot), true),
+            Query::Term(term) => {
+                let df = group
+                    .ctxs
+                    .iter()
+                    .map(|ctx| local.term_doc_freq(ctx.xpath, term))
+                    .max()
+                    .unwrap_or(0);
+                (
+                    usize::try_from(df).unwrap_or(usize::MAX),
+                    group.ctxs.len() == 1,
+                )
+            }
+            Query::Wand(parts) | Query::Or(parts) => {
+                let mut best = 0;
+                for part in parts {
+                    let Query::Term(term) = part else {
+                        continue;
+                    };
+                    let df = group
+                        .ctxs
+                        .iter()
+                        .map(|ctx| local.term_doc_freq(ctx.xpath, term))
+                        .max()
+                        .unwrap_or(0);
+                    best = best.max(usize::try_from(df).unwrap_or(usize::MAX));
+                }
+                (best, false)
+            }
+            // AND, phrase, fuzzy, prefix, wildcard, filters: no safe stat count
+            _ => (0, false),
+        };
+        total = total.max(count);
+        exact &= group_exact;
+    }
+    (total, exact)
+}
+
+fn live_doc_count(snapshot: &IndexSnapshot) -> usize {
+    let live = snapshot.live_doc_ids().unwrap_or_else(|| {
+        snapshot
+            .doc_range()
+            .map_or_else(RoaringTreemap::new, |(min, max)| {
+                (min..=max).filter(|id| !snapshot.is_deleted(*id)).collect()
+            })
+    });
+    usize::try_from(live.len()).unwrap_or(usize::MAX)
 }

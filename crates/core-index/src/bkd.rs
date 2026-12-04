@@ -27,6 +27,17 @@ impl Bkd {
         Self { kind, points }
     }
 
+    //top-k doc ids + values, in the requested order (lowest-first when ascending)
+        #[must_use]
+        pub fn top(&self, k: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
+        let unpacked = |&(packed, doc_id): &(u64, DocId)| (doc_id, unpack(packed, self.kind));
+        if descending {
+            self.points.iter().rev().take(k).map(unpacked).collect()
+        } else {
+            self.points.iter().take(k).map(unpacked).collect()
+        }
+    }
+
     pub fn from_packed(kind: NumericKind, points: Vec<(u64, DocId)>) -> Result<Self, &'static str> {
         //safety
         if !points.is_sorted_by_key(|point| point.0) {
@@ -35,6 +46,7 @@ impl Bkd {
         Ok(Self { kind, points })
     }
 
+    #[must_use]
     pub fn from_points(points: Vec<(DocId, NumericValue)>) -> Self {
         let kind = points
             .first()
@@ -47,29 +59,35 @@ impl Bkd {
         )
     }
 
-    pub fn kind(&self) -> NumericKind {
+    #[must_use]
+    pub const fn kind(&self) -> NumericKind {
         self.kind
     }
 
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.points.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.points.is_empty()
     }
 
     //array of ascending values
+    #[must_use]
     pub fn points(&self) -> &[(u64, DocId)] {
         &self.points
     }
 
     //for bounds lol
+    #[must_use]
     pub fn min(&self) -> Option<NumericValue> {
         self.points
             .first()
             .map(|(packed, _)| unpack(*packed, self.kind))
     }
+    #[must_use]
     pub fn max(&self) -> Option<NumericValue> {
         self.points
             .last()
@@ -77,39 +95,42 @@ impl Bkd {
     }
 
     //Doc ids whose value lies inside the bounds, ascending and deduped.
-    pub fn range(&self, lo: Option<NumericBound>, hi: Option<NumericBound>) -> RoaringTreemap {
-        let start = match lo {
-            Some(lo) => {
-                let bound = pack(lo.value);
-                if lo.inclusive {
-                    self.points.partition_point(|point| point.0 < bound)
-                } else {
-                    self.points.partition_point(|point| point.0 <= bound)
-                }
+        
+        pub fn range(
+        &self,
+        lo: Option<NumericBound>,
+        hi: Option<NumericBound>,
+        out: &mut RoaringTreemap,
+    ) {
+        let start = lo.map_or(0, |lo| {
+            let bound = pack(lo.value);
+            if lo.inclusive {
+                self.points.partition_point(|point| point.0 < bound)
+            } else {
+                self.points.partition_point(|point| point.0 <= bound)
             }
-            None => 0,
-        };
+        });
 
-        let end = match hi {
-            Some(hi) => {
-                let bound = pack(hi.value);
-                if hi.inclusive {
-                    self.points.partition_point(|point| point.0 <= bound)
-                } else {
-                    self.points.partition_point(|point| point.0 < bound)
-                }
+        let end = hi.map_or(self.points.len(), |hi| {
+            let bound = pack(hi.value);
+            if hi.inclusive {
+                self.points.partition_point(|point| point.0 <= bound)
+            } else {
+                self.points.partition_point(|point| point.0 < bound)
             }
-            None => self.points.len(),
-        };
+        });
 
         if start >= end {
-            return RoaringTreemap::new();
+            return;
         }
 
-        // docs are sorted here cuz the original array is sorted by value
-        self.points[start..end]
-            .iter()
-            .map(|point| point.1)
-            .collect()
+        // the run is in value order, not doc order, so this is a plain extend, not an append
+        out.extend(
+            self.points
+                .get(start..end)
+                .unwrap_or_default()
+                .iter()
+                .map(|point| point.1),
+        );
     }
 }

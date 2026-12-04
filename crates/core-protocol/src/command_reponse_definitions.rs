@@ -10,6 +10,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use simd_json::prelude::*;
 use simd_json::{OwnedValue, json};
+use simd_json::owned::Object;
+
 
 //helper
 pub fn parse_json_command<T: DeserializeOwned>(body: &str) -> Result<T, CorelamoError> {
@@ -127,11 +129,11 @@ pub struct SearchCommand {
     pub semantic: Option<bool>,
 }
 
-fn wildcard_default() -> bool {
+const fn wildcard_default() -> bool {
     true
 }
 
-fn blank_query() -> OwnedValue {
+const fn blank_query() -> OwnedValue {
     OwnedValue::String(String::new())
 }
 
@@ -163,18 +165,18 @@ pub struct HighlightFieldOptions {
     pub sentence: bool,
 }
 
-fn default_fragment_size() -> usize {
+const fn default_fragment_size() -> usize {
     150
 }
-fn default_number_of_fragments() -> usize {
+const fn default_number_of_fragments() -> usize {
     3
 }
 
 fn default_pre_tags() -> Vec<String> {
-    vec!["<em>".to_string()]
+    vec!["<em>".to_owned()]
 }
 fn default_post_tags() -> Vec<String> {
-    vec!["</em>".to_string()]
+    vec!["</em>".to_owned()]
 }
 
 // fn default_pre_tags() -> Vec<String> {
@@ -208,6 +210,7 @@ pub struct SortCommand {
 }
 
 impl SortCommand {
+    #[must_use]
     pub fn sort_fields(&self) -> &IndexMap<String, SortSpec> {
         self.fields.as_ref().unwrap_or(&self.flat)
     }
@@ -222,21 +225,22 @@ pub enum Fuzziness {
 }
 
 impl Fuzziness {
+    #[must_use]
     pub fn resolve(self, term: &str) -> u8 {
         match self {
-            Fuzziness::Zero => 0,
-            Fuzziness::One => 1,
-            Fuzziness::Two => 2,
-            Fuzziness::Auto => default_max_edits(term),
+            Self::Zero => 0,
+            Self::One => 1,
+            Self::Two => 2,
+            Self::Auto => default_max_edits(term),
         }
     }
 
     pub fn from_owned(v: &OwnedValue) -> Result<Self, String> {
         if let Some(n) = v.as_u64() {
             return match n {
-                0 => Ok(Fuzziness::Zero),
-                1 => Ok(Fuzziness::One),
-                2 => Ok(Fuzziness::Two),
+                0 => Ok(Self::Zero),
+                1 => Ok(Self::One),
+                2 => Ok(Self::Two),
                 other => Err(format!(
                     "fuzziness must be 0, 1, 2 or \"auto\" (got {other})"
                 )),
@@ -244,11 +248,11 @@ impl Fuzziness {
         }
         if let Some(s) = v.as_str() {
             if s.eq_ignore_ascii_case("auto") {
-                return Ok(Fuzziness::Auto);
+                return Ok(Self::Auto);
             }
             return Err(format!("fuzziness must be 0, 1, 2 or \"auto\" (got '{s}')"));
         }
-        Err("fuzziness must be 0, 1, 2 or \"auto\"".to_string())
+        Err("fuzziness must be 0, 1, 2 or \"auto\"".to_owned())
     }
 }
 
@@ -294,7 +298,7 @@ pub struct SortSpec {
 
 #[derive(Default)]
 pub struct TotalHits {
-    pub value: u64,
+    pub value: usize,
     pub more: bool,
 }
 
@@ -306,25 +310,27 @@ pub enum QueryCorrection {
     /// The results are for the query as typed; this spelling is offered instead.
     Suggested(String),
 }
+type Docs = Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)>;
 pub struct SearchResponse {
-    docs: Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)>,
+    docs: Docs,
     strip_id: Option<String>,
     total_hits: TotalHits,
-    corrected_query: Option<QueryCorrection>,
+    
 }
 
 impl SearchResponse {
-    pub fn new(
-        docs: Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)>,
+    #[must_use]
+    pub const fn new(
+        docs: Docs,
         strip_id: Option<String>,
         total_hits: TotalHits,
-        corrected_query: Option<QueryCorrection>,
+      
     ) -> Self {
         Self {
             docs,
             strip_id,
             total_hits,
-            corrected_query,
+           
         }
     }
 }
@@ -384,21 +390,30 @@ impl ResponseData for SearchResponse {
     }
 
     fn extra_fields(&self) -> Vec<(String, OwnedValue)> {
-        let mut fields = vec![(
-            "total_hits".to_string(),
+        let fields = vec![(
+            "total_hits".to_owned(),
             json!({ "value": self.total_hits.value, "more": self.total_hits.more }),
         )];
-        match &self.corrected_query {
-            Some(QueryCorrection::Applied(text)) => {
-                fields.push(("corrected_query".to_string(), json!(text)));
-            }
-            Some(QueryCorrection::Suggested(text)) => {
-                fields.push(("suggested_query".to_string(), json!(text)));
-            }
-            None => {}
-        }
+      
         fields
     }
+}
+
+#[derive(Deserialize)]
+pub struct AnalyzeRequest {
+    #[serde(default)]
+    pub options: AnalyzeOptions,
+    pub docs: serde_json::Value,
+}
+
+#[derive(Deserialize, Default)]
+pub struct AnalyzeOptions {
+    #[serde(default = "default_true")]
+    pub full: bool,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -416,7 +431,8 @@ pub struct RetrieveResponse {
 }
 
 impl RetrieveResponse {
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         documents: Vec<(String, Vec<u8>)>,
         not_found: Vec<String>,
         skipped: Vec<String>,
@@ -455,9 +471,6 @@ impl ResponseData for RetrieveResponse {
             "skipped_ids": self.skipped,
         }))
     }
-    // fn to_xml(&self, w: &mut Writer<Cursor<Vec<u8>>>) -> Result<(), io::Error> {
-    //     todo!();
-    // }
 }
 
 #[derive(Debug, Deserialize)]
@@ -483,7 +496,8 @@ pub struct LookupResponse {
 }
 
 impl LookupResponse {
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         docs: Vec<(String, DocumentOut)>,
         not_found: Vec<String>,
         id_field: Option<String>,
@@ -633,3 +647,312 @@ pub struct DidYouMeanRequest {
 }
 
 impl Command for DidYouMeanRequest {}
+
+#[derive(Debug,Clone,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkEdge{
+    pub from:String,
+    pub to:String,
+    #[serde(rename="type")]
+    pub relation:String,
+    //Tells apart several edges of the same type between
+    pub key: Option<String>,
+    pub props:Option<OwnedValue>
+}
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub struct LinkCommand {
+    pub edges: Vec<LinkEdge>,
+}
+
+impl Command for LinkCommand {
+    fn from_json(body: &str) -> Result<Self, CorelamoError> {
+        let command: Self = parse_json_command(body)?;
+        if command.edges.is_empty() {
+            return Err(CorelamoError::InvalidData("graph/link requires at least one edge".into()));
+        }
+        Ok(command)
+    }
+}
+
+/// One explicit edge to remove. `key` must match the key it was linked with.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnlinkEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(rename = "type")]
+    pub relation: String,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub struct UnlinkCommand {
+    pub edges: Vec<UnlinkEdge>,
+}
+
+impl Command for UnlinkCommand {
+    fn from_json(body: &str) -> Result<Self, CorelamoError> {
+        let command: Self = parse_json_command(body)?;
+        if command.edges.is_empty() {
+            return Err(CorelamoError::InvalidData("graph/unlink requires at least one edge".into()));
+        }
+        Ok(command)
+    }
+}
+
+/// Which way `graph/edges` follows edges from each requested document.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeDirection {
+    /// Edges going out of the document (the default).
+    #[default]
+    Out,
+    /// Edges pointing at the document.
+    In,
+    Both,
+}
+
+/// `graph/edges`: the edges of a set of documents, one step, with the documents at the other
+/// ends. Embedded and explicit edges together, as aggregations see them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphEdgesCommand {
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub direction: EdgeDirection,
+    /// Only edges of these types. None: every type.
+    pub types: Option<Vec<String>>,
+    /// Filter on the document at the other end, in the same grammar as `filters`.
+    #[serde(rename = "where")]
+    pub where_filters: Option<IndexMap<String, OwnedValue>>,
+    /// Edges per requested document, after `offset`.
+    pub limit: Option<usize>,
+    /// Edges skipped per requested document.
+    pub offset: Option<usize>,
+    /// Also return the documents at both ends of the listed edges.
+    #[serde(default)]
+    pub with_documents: bool,
+    pub return_fields: Option<IndexMap<String, bool>>,
+}
+
+impl GraphEdgesCommand {
+    pub const MAX_IDS: usize = 1_000;
+    pub const DEFAULT_LIMIT_PER_DOCUMENT: usize = 100;
+    pub const MAX_LIMIT_PER_DOCUMENT: usize = 1_000;
+    /// ids × limit: the most edges one reply can hold.
+    pub const MAX_EDGES_PER_REPLY: usize = 10_000;
+
+    #[must_use]
+    pub fn limit_per_document(&self) -> usize {
+        self.limit.unwrap_or(Self::DEFAULT_LIMIT_PER_DOCUMENT)
+    }
+}
+
+impl Command for GraphEdgesCommand {
+    fn from_json(body: &str) -> Result<Self, CorelamoError> {
+        let command: Self = parse_json_command(body)?;
+        let invalid = |message: String| Err(CorelamoError::InvalidData(message));
+        if command.ids.is_empty() {
+            return invalid("graph/edges requires at least one id".to_owned());
+        }
+        if command.ids.len() > Self::MAX_IDS {
+            return invalid(format!("graph/edges takes at most {} ids, got {}", Self::MAX_IDS, command.ids.len()));
+        }
+        if command.ids.iter().any(String::is_empty) {
+            return invalid("graph/edges: an id is empty".to_owned());
+        }
+        let limit_per_document = command.limit_per_document();
+        if limit_per_document == 0 || limit_per_document > Self::MAX_LIMIT_PER_DOCUMENT {
+            return invalid(format!(
+                "graph/edges: limit must be 1 to {}, got {limit_per_document}",
+                Self::MAX_LIMIT_PER_DOCUMENT
+            ));
+        }
+        if command.ids.len().saturating_mul(limit_per_document) > Self::MAX_EDGES_PER_REPLY {
+            return invalid(format!(
+                "graph/edges: ids × limit may be at most {}, got {} × {limit_per_document}; use a smaller limit",
+                Self::MAX_EDGES_PER_REPLY,
+                command.ids.len()
+            ));
+        }
+        if command.types.as_ref().is_some_and(|types| types.is_empty() || types.iter().any(String::is_empty)) {
+            return invalid("graph/edges: types must list at least one non-empty type".to_owned());
+        }
+        if command.return_fields.is_some() && !command.with_documents {
+            return invalid("graph/edges: return_fields needs \"with_documents\": true".to_owned());
+        }
+        Ok(command)
+    }
+}
+
+/// One edge in a `graph/edges` reply.
+pub struct GraphEdgeOut {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    pub key: Option<String>,
+    pub props: Option<OwnedValue>,
+    /// "embedded" or "explicit". Only explicit edges can be unlinked.
+    pub source: &'static str,
+}
+
+pub struct GraphEdgesResponse {
+    pub edges: Vec<GraphEdgeOut>,
+    /// Documents at both ends of the listed edges. A placeholder has none, so it is missing.
+    pub nodes: Vec<(String, DocumentOut)>,
+    pub with_documents: bool,
+    /// Requested ids that have more edges after this page.
+    pub truncated: Vec<String>,
+    /// value: edges that passed the filters, over all requested ids, before paging.
+    pub total_hits: TotalHits,
+}
+
+impl ResponseData for GraphEdgesResponse {
+    fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
+        let edges: Vec<OwnedValue> = self
+            .edges
+            .iter()
+            .map(|edge| {
+                let mut edge_object = Object::new();
+                edge_object.insert("from".into(), OwnedValue::from(edge.from.clone()));
+                edge_object.insert("to".into(), OwnedValue::from(edge.to.clone()));
+                edge_object.insert("type".into(), OwnedValue::from(edge.relation.clone()));
+                edge_object.insert("key".into(), edge.key.clone().map_or_else(|| OwnedValue::from(()), OwnedValue::from));
+                edge_object.insert("props".into(), edge.props.clone().unwrap_or_else(|| OwnedValue::from(())));
+                edge_object.insert("source".into(), OwnedValue::from(edge.source));
+                OwnedValue::from(edge_object)
+            })
+            .collect();
+        let mut reply = Object::new();
+        reply.insert("edges".into(), OwnedValue::from(edges));
+        if self.with_documents {
+            let mut nodes = Object::new();
+            for (document_id, document) in &self.nodes {
+                nodes.insert(document_id.clone(), document.value()?.into_owned());
+            }
+            reply.insert("nodes".into(), OwnedValue::from(nodes));
+        }
+        let truncated: Vec<OwnedValue> = self.truncated.iter().cloned().map(OwnedValue::from).collect();
+        reply.insert("truncated".into(), OwnedValue::from(truncated));
+        Ok(OwnedValue::from(reply))
+    }
+
+    fn extra_fields(&self) -> Vec<(String, OwnedValue)> {
+        vec![(
+            "total_hits".to_owned(),
+            json!({ "value": self.total_hits.value, "more": self.total_hits.more }),
+        )]
+    }
+}
+
+
+
+
+
+
+/// One step of an edge path: the relationship type to follow.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeStep {
+    #[serde(rename = "type")]
+    pub relation: String,
+    /// "out" (default): follow edges from the document. "in": not supported yet.
+    pub direction: Option<String>,
+}
+/// Keeps a document only if a document it reaches through `path` passes `where`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeFilter {
+    pub path: Vec<EdgeStep>,
+    #[serde(rename = "where")]
+    pub where_filters: IndexMap<String, OwnedValue>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AggregateCommand {
+    /// Filters on the documents themselves.
+    pub filters: Option<IndexMap<String, OwnedValue>>,
+    /// Filters through edges: keep a document only if one of its targets passes.
+    #[serde(default)]
+    pub edge_filters: Vec<EdgeFilter>,
+    #[serde(default)]
+    pub group_by: Vec<GroupLevel>,
+    pub measures: IndexMap<String, MeasureSpec>,
+}
+
+impl Command for AggregateCommand {}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeasureSpec { Count(String), Sum(String), Avg(String) }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MeasureValue { Count(u64), Number(f64), Empty }
+
+//this is for aggregation structure 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum GroupBySpec{
+    LinkedField(String), //group by 
+    Level(GroupLevel) //histograms, range utt
+}
+//this is for what are the levels of aggregation
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupLevel {
+    Terms { field: String, size: Option<usize> },
+    Histogram { field: String, interval: f64 },
+    DateHistogram { field: String, interval: String, timezone: Option<String> },
+    Range { field: String, ranges: Vec<RangeSpec> },
+    Segments(IndexMap<String, OwnedValue>),
+    Edges {path:Vec<EdgeStep>, field:String}
+}
+//this is for the Range aggregation
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RangeSpec {
+    pub from: Option<f64>,      // included; None = no lower limit
+    pub to: Option<f64>,        // not included; None = no upper limit
+    pub label: Option<String>,  // name in the response; None = make one like "5–7"
+}
+
+pub struct AggregateResponse {
+    pub group_by: Vec<String>,
+    pub measures: Vec<String>,
+    pub groups: Vec<(Vec<Option<String>>, Vec<MeasureValue>)>,
+    pub total: Vec<MeasureValue>,
+}
+
+impl AggregateResponse {
+    fn values(&self, values: &[MeasureValue]) -> OwnedValue {
+        let mut o = Object::new();
+        for (name, v) in self.measures.iter().zip(values) {
+            o.insert(name.clone(), match v {
+                MeasureValue::Count(c) => OwnedValue::from(*c),
+                MeasureValue::Number(n) => OwnedValue::from(*n),
+                MeasureValue::Empty => OwnedValue::from(()),
+            });
+        }
+        OwnedValue::from(o)
+    }
+}
+
+impl ResponseData for AggregateResponse {
+    fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
+        let groups: Vec<OwnedValue> = self.groups.iter().map(|(key, values)| {
+            let mut k = Object::new();
+            for (path, label) in self.group_by.iter().zip(key) {
+                k.insert(path.clone(), label.clone().map_or_else(|| OwnedValue::from(()), OwnedValue::from));
+            }
+            let mut g = Object::new();
+            g.insert("key".into(), OwnedValue::from(k));
+            g.insert("values".into(), self.values(values));
+            OwnedValue::from(g)
+        }).collect();
+        let mut out = Object::new();
+        out.insert("groups".into(), OwnedValue::from(groups));
+        out.insert("total".into(), self.values(&self.total));
+        Ok(OwnedValue::from(out))
+    }
+}

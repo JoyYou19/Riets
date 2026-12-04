@@ -20,12 +20,7 @@ use std::{
 use ahash::{HashMap, HashMapExt};
 use core_embed::EmbedLease;
 use core_index::{
-    disk::reader::DiskSegment,
-    document::IndexPolicy,
-    lsm::{index_worker::IndexCommand, snapshot::IndexSnapshot},
-    search::SearchIndex,
-    types::{DocId, XPathId},
-    vector::{MIN_ROWS_FOR_GRAPH, VectorFile, VectorFileWriter, vector_file_path},
+    disk::reader::DiskSegment, document::IndexPolicy, lsm::{index_worker::IndexCommand, snapshot::IndexSnapshot}, search::SearchIndex, types::{DocId, XPathId}, vector::{GraphBuildParams, MIN_ROWS_FOR_GRAPH, SegmentVectors, VectorFile, VectorFileWriter, build_graph_file, hnsw_file_path, tail_file_path, vector_file_path,extend_graph_file},
 };
 use core_storage::json_parse::parse_source_into_node;
 use serde::{Deserialize, Serialize};
@@ -33,7 +28,16 @@ use slog::{Logger, warn};
 
 use crate::shared_state::SharedShardState;
 
-/// Per-database embedding work settings, stored in the database's config.toml.
+/// A tail is folded into its main file once it holds a quarter of the main file's rows,
+/// within these bounds. Below the cap each fold grows the main file by a quarter, so it is
+/// rewritten a logarithmic number of times; the cap keeps an exact scan of the tail at a few
+/// milliseconds.
+const MIN_TAIL_FOLD: usize = 20_000;
+const MAX_TAIL_FOLD: usize = 500_000;
+
+fn fold_threshold(main_rows: usize) -> usize {
+    (main_rows / 4).clamp(MIN_TAIL_FOLD, MAX_TAIL_FOLD)
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EmbeddingConfig {
@@ -53,7 +57,7 @@ pub struct EmbeddingConfig {
 impl Default for EmbeddingConfig {
     fn default() -> Self {
         Self {
-            max_docs_per_round: 10000,
+            max_docs_per_round: 1000,
             round_time_budget: Duration::from_secs(120),
             embed_batch: 1024,
             wait_for_load: true,
@@ -93,7 +97,7 @@ struct Task {
     segment: PathBuf,
     field: VectorField,
     /// Current vector file of this segment and field, if it was made by the loaded model.
-    existing: Option<Arc<VectorFile>>,
+    existing: Option<SegmentVectors> ,
     /// Documents with text in the field but no vector, ascending.
     missing: Vec<DocId>,
     /// Identifies the model and settings the new vectors are made with.
@@ -101,6 +105,13 @@ struct Task {
     dims: usize,
 }
 type SegmentDocs = Vec<(XPathId, Vec<DocId>)>;
+/// How far embedding got in one segment's field: every doc id up to `done_through` was handled
+/// for this model (it has a vector, was skipped, or was deleted).
+struct Cursor {
+    vector_id:String,
+    dims:usize,
+    done_through:DocId
+}
 pub struct EmbeddingJob {
     sender: Sender<IndexCommand>,
     shared: Arc<SharedShardState>,
@@ -110,8 +121,9 @@ pub struct EmbeddingJob {
     log: Logger,
     segment_docs:HashMap<PathBuf,Arc<SegmentDocs>>,
     skipped: HashSet<DocId>,
-
+    cursors: HashMap<(PathBuf, XPathId), Cursor>,
     graph_failed: HashSet<u64>,
+    fold_failed:HashSet<u64>
 }
 
 /// A vector file that is ready for an HNSW graph.
@@ -119,6 +131,12 @@ pub struct GraphTask {
     pub segment: PathBuf,
     pub xpath: XPathId,
     pub file: Arc<VectorFile>,
+}
+/// A segment's field whose tail is big enough to fold into its main file.
+pub struct FoldTask {
+    pub segment: PathBuf,
+    pub xpath: XPathId,
+    pub vectors: SegmentVectors,
 }
 
 impl EmbeddingJob {
@@ -150,13 +168,16 @@ impl EmbeddingJob {
             log,
             segment_docs:HashMap::new(),
             skipped: HashSet::new(),
+            cursors:HashMap::new(),
             graph_failed: HashSet::new(),
+            fold_failed:HashSet::new()
 
         })
     }
 
     /// Whether embedding waits while documents are loaded in bulk (`wait_for_load`).
-    pub fn waits_for_load(&self) -> bool {
+    #[must_use]
+    pub const fn waits_for_load(&self) -> bool {
         self.config.wait_for_load
     }
 
@@ -167,37 +188,52 @@ impl EmbeddingJob {
         lease: &mut EmbedLease<'_>,
         stop: &AtomicBool,
     ) -> io::Result<Option<usize>> {
-        let vector_id = lease.vector_id().to_string();
+        let vector_id = lease.vector_id().to_owned();
         let dims = lease.spec().dims;
         let Some(task) = self.next_task(&vector_id, dims)? else {
             return Ok(None);
         };
-        self.embed_task(lease, task, stop).map(Some)
+       self.embed_task(lease, &task, stop).map(Some)
     }
 
-    /// (documents that need a vector, documents that have one) across the live segments,
+        /// (documents that need a vector, documents that have one) across the live segments,
     /// ignoring deleted documents. Skipped documents count as done: they cannot be embedded.
-    pub fn measure(&mut self, vector_id: &str, dims: usize) -> io::Result<(u64, u64)> {
+    /// Costs a binary search per deleted or skipped document, not a pass over every document.
+        pub fn measure(&mut self, vector_id: &str, dims: usize) -> io::Result<(u64, u64)> {
         let snapshot = self.shared.snapshot.get();
         let segments = disk_segments(&self.sender)?;
         self.forget_removed_segments(&segments);
+        let deleted: Vec<DocId> = snapshot.deleted().iter().collect();
+        let skipped: Vec<DocId> = self.skipped.iter().copied().collect();
 
         let (mut total, mut done) = (0u64, 0u64);
         for segment in &segments {
-            let docs = self.segment_docs(segment)?;
+            let docs = match self.segment_docs(segment) {
+                Ok(docs) => docs,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
             for (xpath, ids) in docs.iter() {
-                let existing = existing_file(&snapshot, segment, *xpath, vector_id, dims);
-                for &doc_id in ids {
-                    if snapshot.is_deleted(doc_id) {
-                        continue;
-                    }
-                    total += 1;
-                    if self.skipped.contains(&doc_id)
-                        || existing.as_ref().is_some_and(|file| file.contains(doc_id))
-                    {
-                        done += 1;
+                let start = self.cursor_index(&snapshot, segment, *xpath, vector_id, dims, ids);
+                let (mut gone, mut gone_before_start) = (0u64, 0u64);
+                for doc_id in &deleted {
+                    if let Ok(index) = ids.binary_search(doc_id) {
+                        gone += 1;
+                        if index < start {
+                            gone_before_start += 1;
+                        }
                     }
                 }
+                // documents past the cursor that are done only because they were skipped
+                let after_start: &[DocId] = ids.get(start..).unwrap_or_default();
+                let skipped_after_start = skipped
+                    .iter()
+                    .filter(|doc_id| {
+                        !snapshot.is_deleted(**doc_id) && after_start.binary_search(doc_id).is_ok()
+                    })
+                    .count() as u64;
+                total += ids.len() as u64 - gone;
+                done += start as u64 - gone_before_start + skipped_after_start;
             }
         }
         Ok((total, done))
@@ -207,7 +243,7 @@ impl EmbeddingJob {
     /// (`MIN_ROWS_FOR_GRAPH`)
     pub fn next_graph(&mut self, vector_id: &str, dims: usize) -> io::Result<Option<GraphTask>> {
         let snapshot = self.shared.snapshot.get();
-        let mut candidates: Vec<_> = snapshot
+        Ok(snapshot
             .vectors()
             .iter()
             .filter(|entry| {
@@ -217,43 +253,45 @@ impl EmbeddingJob {
                     && !self.graph_failed.contains(&entry.file.file_id())
                     && self.fields.iter().any(|field| field.xpath == entry.xpath)
             })
-            .collect();
-        candidates.sort_by_key(|entry| std::cmp::Reverse(entry.file.len()));
-
-        for entry in candidates {
-            let docs = match self.segment_docs(&entry.segment) {
-                Ok(docs) => docs,
-                // merged away since the snapshot was taken
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
-            };
-            let complete = docs
-                .iter()
-                .filter(|(xpath, _)| *xpath == entry.xpath)
-                .flat_map(|(_, ids)| ids.iter().copied())
-                .all(|doc_id| {
-                    snapshot.is_deleted(doc_id)
-                        || self.skipped.contains(&doc_id)
-                        || entry.file.contains(doc_id)
-                });
-            if complete {
-                return Ok(Some(GraphTask {
-                    segment: entry.segment.clone(),
-                    xpath: entry.xpath,
-                    file: Arc::clone(&entry.file),
-                }));
-            }
-        }
-        Ok(None)
+            .max_by_key(|entry| entry.file.len())
+            .map(|entry| GraphTask {
+                segment: entry.segment.clone(),
+                xpath: entry.xpath,
+                file: Arc::clone(&entry.file),
+            }))
     }
 
     /// Stops `next_graph` from offering this vector file again (its build failed).
     pub fn graph_failed(&mut self, file_id: u64) {
         self.graph_failed.insert(file_id);
     }
+    #[must_use]
+    pub fn next_fold(&self, vector_id: &str, dims: usize) -> Option<FoldTask> {
+        let snapshot = self.shared.snapshot.get();
+        snapshot
+            .vectors()
+            .iter()
+            .filter(|entry| {
+                entry.file.matches(vector_id, dims)
+                    && entry.tail.as_ref().is_some_and(|tail| {
+                        tail.len() >= fold_threshold(entry.file.len())
+                            && !self.fold_failed.contains(&tail.file_id())
+                    })
+            })
+            .max_by_key(|entry| entry.tail.as_ref().map_or(0, |tail| tail.len()))
+            .map(|entry| FoldTask {
+                segment: entry.segment.clone(),
+                xpath: entry.xpath,
+                vectors: entry.clone(),
+            })
+    }
 
+    /// Stops `next_fold` from offering this tail again (its fold failed).
+    pub fn fold_failed(&mut self, tail_file_id: u64) {
+        self.fold_failed.insert(tail_file_id);
+    }
   
-     fn next_task(&mut self, vector_id: &str, dims: usize) -> io::Result<Option<Task>> {
+         fn next_task(&mut self, vector_id: &str, dims: usize) -> io::Result<Option<Task>> {
         let snapshot = self.shared.snapshot.get();
         let mut segments = disk_segments(&self.sender)?;
         self.forget_removed_segments(&segments);
@@ -262,13 +300,21 @@ impl EmbeddingJob {
         });
 
         for segment in segments {
-            let docs = self.segment_docs(&segment)?;
+            let docs = match self.segment_docs(&segment) {
+                Ok(docs) => docs,
+                // merged away since `disk_segments` answered
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
             for (xpath, ids) in docs.iter() {
-                let Some(field) = self.fields.iter().find(|f| f.xpath == *xpath) else {
+                let Some(field) = self.fields.iter().find(|f| f.xpath == *xpath).cloned() else {
                     continue;
                 };
                 let existing = existing_file(&snapshot, &segment, *xpath, vector_id, dims);
-                let mut missing: Vec<DocId> = ids
+                let start = self.cursor_index(&snapshot, &segment, *xpath, vector_id, dims, ids);
+                let missing: Vec<DocId> = ids
+                    .get(start..)
+                    .unwrap_or_default()
                     .iter()
                     .copied()
                     .filter(|doc_id| {
@@ -279,16 +325,19 @@ impl EmbeddingJob {
                     .take(self.config.max_docs_per_round)
                     .collect();
                 if missing.is_empty() {
+                    // nothing left after the cursor: this field of the segment is complete
+                    if let Some(&last) = ids.last() {
+                        self.advance(&segment, *xpath, vector_id, dims, last);
+                    }
                     continue;
                 }
-                missing.sort_unstable();
-                missing.dedup();
+
                 return Ok(Some(Task {
                     segment,
-                    field: field.clone(),
+                    field,
                     existing,
                     missing,
-                    vector_id: vector_id.to_string(),
+                    vector_id: vector_id.to_owned(),
                     dims,
                 }));
             }
@@ -296,17 +345,17 @@ impl EmbeddingJob {
         Ok(None)
     }
 
-    fn embed_task(
+      fn embed_task(
         &mut self,
         lease: &mut EmbedLease<'_>,
-        task: Task,
+        task: &Task,
         stop: &AtomicBool,
     ) -> io::Result<usize> {
         let started = Instant::now();
         let mut new_rows: Vec<(DocId, Vec<f32>)> = Vec::with_capacity(task.missing.len());
         // the error that ended the round early; the vectors made before it are still installed
         let mut stopped_by: Option<io::Error> = None;
-
+        let mut handled_through: Option<DocId> =None;
         for batch in task.missing.chunks(self.config.embed_batch) {
             if stop.load(Ordering::Relaxed) || started.elapsed() >= self.config.round_time_budget {
                 break;
@@ -325,6 +374,7 @@ impl EmbeddingJob {
                 }
             }
             if texts.is_empty() {
+                handled_through=batch.last().copied();
                 continue;
             }
             let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
@@ -341,7 +391,9 @@ impl EmbeddingJob {
                 self.skipped.insert(doc_id);
             }
             match embedded {
-                Ok(rows) => new_rows.extend(rows),
+                Ok(rows) =>{ new_rows.extend(rows);
+                    handled_through=batch.last().copied();
+                }
                 Err(error) => {
                     stopped_by = Some(error);
                     break;
@@ -351,19 +403,40 @@ impl EmbeddingJob {
 
         let added = new_rows.len();
         if added > 0 {
-            write_vectors(
-                &task.segment,
-                task.field.xpath,
-                task.existing.as_deref(),
-                &task.vector_id,
-                task.dims,
-                new_rows,
-            )?;
-            if !install_vectors(&self.sender, task.segment.clone(), task.field.xpath)? {
+            let xpath = task.field.xpath;
+            let installed = match &task.existing {
+                // first round for this segment and field, or a new model: start the main file
+                None => {
+                    write_vectors(
+                        &vector_file_path(&task.segment, xpath),
+                        &task.vector_id,
+                        task.dims,
+                        &[],
+                        new_rows,
+                    )?;
+                    install_vectors(&self.sender, task.segment.clone(), xpath)?
+                }
+                // later rounds rewrite only the tail; the main file and its graph stay as they are
+                Some(entry) => {
+                    let old_tail: Vec<&VectorFile> = entry.tail.as_deref().into_iter().collect();
+                    write_vectors(
+                        &tail_file_path(&task.segment, xpath),
+                        &task.vector_id,
+                        task.dims,
+                        &old_tail,
+                        new_rows,
+                    )?;
+                    install_tail(&self.sender, task.segment.clone(), xpath)?
+                }
+            };
+            if !installed {
                 warn!(self.log, "segment disappeared before its vectors were installed";
                     "segment" => %task.segment.display());
                 return Ok(0);
             }
+        }
+         if let Some(last) = handled_through {
+            self.advance(&task.segment, task.field.xpath, &task.vector_id, task.dims, last);
         }
         match stopped_by {
             Some(error) if added == 0 => Err(error),
@@ -411,11 +484,65 @@ impl EmbeddingJob {
             .insert(segment.to_path_buf(), Arc::clone(&docs));
         Ok(docs)
     }
-
+        /// Index in `ids` where the next round for this segment's field starts.
+    fn resume_at(&self, segment: &Path, xpath: XPathId, vector_id: &str, dims: usize, ids: &[DocId]) -> usize {
+        match self.cursors.get(&(segment.to_path_buf(), xpath)) {
+            Some(cursor) if cursor.vector_id == vector_id && cursor.dims == dims => {
+                ids.partition_point(|&doc_id| doc_id <= cursor.done_through)
+            }
+            _ => 0,
+        }
+    }
+        /// Index in `ids` where work resumes. The first time a segment's field is seen (after a
+    /// restart or a model change) it scans once from the start to rebuild the cursor.
+      fn cursor_index(
+        &mut self,
+        snapshot: &IndexSnapshot,
+        segment: &Path,
+        xpath: XPathId,
+        vector_id: &str,
+        dims: usize,
+        ids: &[DocId],
+    ) -> usize {
+        let known = self
+            .cursors
+            .get(&(segment.to_path_buf(), xpath))
+            .is_some_and(|cursor| cursor.vector_id == vector_id && cursor.dims == dims);
+        if known {
+            return self.resume_at(segment, xpath, vector_id, dims, ids);
+        }
+        let existing = existing_file(snapshot, segment, xpath, vector_id, dims);
+        let handled = ids
+            .iter()
+            .take_while(|&&doc_id| {
+                snapshot.is_deleted(doc_id)
+                    || self.skipped.contains(&doc_id)
+                    || existing.as_ref().is_some_and(|file| file.contains(doc_id))
+            })
+            .count();
+        if let Some(&last) = handled.checked_sub(1).and_then(|index| ids.get(index)) {
+            self.advance(segment, xpath, vector_id, dims, last);
+        }
+        handled
+    }
+    /// Records that every doc id up to `done_through` is handled.
+    fn advance(&mut self, segment: &Path, xpath: XPathId, vector_id: &str, dims: usize, done_through: DocId) {
+        let cursor = self
+            .cursors
+            .entry((segment.to_path_buf(), xpath))
+            .or_insert_with(|| Cursor { vector_id: vector_id.to_owned(), dims, done_through });
+        if cursor.vector_id == vector_id && cursor.dims == dims {
+            cursor.done_through = cursor.done_through.max(done_through);
+        } else {
+            *cursor = Cursor { vector_id: vector_id.to_owned(), dims, done_through };
+        }
+    }
     /// Drops cached segments that compaction removed.
     fn forget_removed_segments(&mut self, live: &[PathBuf]) {
         self.segment_docs.retain(|path, _| live.contains(path));
+        self.cursors.retain(|(path,_), _|live.contains(path));
     }
+    
 }
 
 /// A text every working model embeds: a part that fails alone while this works is the part's
@@ -448,18 +575,18 @@ where
             if embed(&[PROBE_TEXT]).is_err() {
                 return Err(error);
             }
-            failed.push((ids[0], error));
+            if let Some(&doc_id) = ids.first() {
+                failed.push((doc_id, error));
+            }
             Ok(Vec::new())
         }
         Err(_) => {
             let middle = texts.len() / 2;
-            let mut rows = embed_isolating(&ids[..middle], &texts[..middle], embed, failed)?;
-            rows.extend(embed_isolating(
-                &ids[middle..],
-                &texts[middle..],
-                embed,
-                failed,
-            )?);
+            // `middle` is within both slices, so the fallback is never taken
+            let (left_ids, right_ids) = ids.split_at_checked(middle).unwrap_or_default();
+            let (left_texts, right_texts) = texts.split_at_checked(middle).unwrap_or_default();
+            let mut rows = embed_isolating(left_ids, left_texts, embed, failed)?;
+            rows.extend(embed_isolating(right_ids, right_texts, embed, failed)?);
             Ok(rows)
         }
     }
@@ -473,58 +600,95 @@ fn existing_file(
     xpath: XPathId,
     vector_id: &str,
     dims: usize,
-) -> Option<Arc<VectorFile>> {
+) -> Option<SegmentVectors> {
     snapshot
         .vectors()
         .iter()
         .find(|entry| entry.segment == segment && entry.xpath == xpath)
-        .map(|entry| Arc::clone(&entry.file))
-        .filter(|file| file.matches(vector_id, dims))
+        .filter(|entry| entry.file.matches(vector_id, dims))
+        .cloned()
 }
 
 /// Writes `<segment>.<xpath>.vec` holding the existing rows plus `new_rows`, replacing the old
 /// file atomically. A row in `new_rows` replaces an existing row for the same document.
 fn write_vectors(
-    segment: &Path,
-    xpath: XPathId,
-    existing: Option<&VectorFile>,
+    path: &Path,
     vector_id: &str,
     dims: usize,
-    mut new_rows: Vec<(DocId, Vec<f32>)>,
+    sources: &[&VectorFile],
+    new_rows: Vec<(DocId, Vec<f32>)>,
 ) -> io::Result<()> {
-    new_rows.sort_unstable_by_key(|(doc_id, _)| *doc_id);
-    let mut writer = VectorFileWriter::create(vector_file_path(segment, xpath), vector_id, dims)?;
-    let mut fresh = new_rows.into_iter().peekable();
-
-    if let Some(existing) = existing {
-        for (index, &doc_id) in existing.doc_ids().iter().enumerate() {
-            while let Some((next, _)) = fresh.peek() {
-                if *next >= doc_id {
-                    break;
-                }
-                let (next, row) = fresh.next().expect("peeked");
-                writer.push(next, &row)?;
-            }
-            if fresh.peek().is_some_and(|(next, _)| *next == doc_id) {
-                continue;
-            }
-            writer.push(doc_id, existing.original(index))?;
+    let mut writer = VectorFileWriter::create(path, vector_id, dims)?;
+    for source in sources {
+        for (row, &doc_id) in source.doc_ids().iter().enumerate() {
+            writer.push(doc_id, source.original(row))?;
         }
     }
-    for (doc_id, row) in fresh {
+    for (doc_id, row) in new_rows {
         writer.push(doc_id, &row)?;
     }
     writer.finish()?;
     Ok(())
 }
+/// Writes `task`'s fold: a new main file holding its main rows, then its tail rows, and the
+/// graph over it, extended from the old graph or built once the file is big enough. A graph
+/// that fails is only logged: the new main file is installed without it, and `next_graph`
+/// builds one later.
+pub fn write_fold(task: &FoldTask, log: &Logger) -> io::Result<()> {
+    let main = task.vectors.file.as_ref();
+    let Some(tail) = task.vectors.tail.as_deref() else {
+        return Ok(());
+    };
+    let main_path = vector_file_path(&task.segment, task.xpath);
+    write_vectors(&main_path, main.model_id(), main.dims(), &[main, tail], Vec::new())?;
+    let folded = VectorFile::open(&main_path)?;
 
-fn disk_segments(sender: &Sender<IndexCommand>) -> io::Result<Vec<PathBuf>> {
+    let graph_path = hnsw_file_path(&task.segment, task.xpath);
+    let params = GraphBuildParams::default();
+    let graph = match &task.vectors.graph {
+        Some(old) => extend_graph_file(old, &folded, &graph_path, &params),
+        None => build_graph_file(&folded, &graph_path, &params).map(|_| ()),
+    };
+    if let Err(e) = graph {
+        warn!(log, "graph for folded vectors failed; searching by scan until rebuilt";
+            "segment" => %task.segment.display(), "xpath" => task.xpath, "error" => %e);
+    }
+    Ok(())
+}
+
+/// Installs a fold written by `write_fold`; false when the segment was merged away meanwhile.
+/// Sends the command `make` builds and waits for the index worker's reply.
+fn ask<T>(
+    sender: &Sender<IndexCommand>,
+    make: impl FnOnce(Sender<io::Result<T>>) -> IndexCommand,
+    dropped_reply: &'static str,
+) -> io::Result<T> {
     let (reply, rx) = mpsc::channel();
     sender
-        .send(IndexCommand::DiskSegments { reply })
-        .map_err(|_| broken_pipe("index worker stopped"))?;
-    rx.recv()
-        .map_err(|_| broken_pipe("index worker dropped disk segment reply"))?
+        .send(make(reply))
+        .map_err(|_stopped| broken_pipe("index worker stopped"))?;
+    rx.recv().map_err(|_dropped| broken_pipe(dropped_reply))?
+}
+
+/// Installs a fold written by `write_fold`; false when the segment was merged away meanwhile.
+pub fn install_fold(
+    sender: &Sender<IndexCommand>,
+    segment: PathBuf,
+    xpath: XPathId,
+) -> io::Result<bool> {
+    ask(
+        sender,
+        |reply| IndexCommand::InstallFold { segment, xpath, reply },
+        "index worker dropped install fold reply",
+    )
+}
+
+fn disk_segments(sender: &Sender<IndexCommand>) -> io::Result<Vec<PathBuf>> {
+    ask(
+        sender,
+        |reply| IndexCommand::DiskSegments { reply },
+        "index worker dropped disk segment reply",
+    )
 }
 
 fn install_vectors(
@@ -532,16 +696,23 @@ fn install_vectors(
     segment: PathBuf,
     xpath: XPathId,
 ) -> io::Result<bool> {
-    let (reply, rx) = mpsc::channel();
-    sender
-        .send(IndexCommand::InstallVectors {
-            segment,
-            xpath,
-            reply,
-        })
-        .map_err(|_| broken_pipe("index worker stopped"))?;
-    rx.recv()
-        .map_err(|_| broken_pipe("index worker dropped install vectors reply"))?
+    ask(
+        sender,
+        |reply| IndexCommand::InstallVectors { segment, xpath, reply },
+        "index worker dropped install vectors reply",
+    )
+}
+
+fn install_tail(
+    sender: &Sender<IndexCommand>,
+    segment: PathBuf,
+    xpath: XPathId,
+) -> io::Result<bool> {
+    ask(
+        sender,
+        |reply| IndexCommand::InstallTail { segment, xpath, reply },
+        "index worker dropped install tail reply",
+    )
 }
 
 /// Attaches a built graph; false when the segment or its vector file changed meanwhile.
@@ -550,18 +721,12 @@ pub fn install_graph(
     segment: PathBuf,
     xpath: XPathId,
 ) -> io::Result<bool> {
-    let (reply, rx) = mpsc::channel();
-    sender
-        .send(IndexCommand::InstallGraph {
-            segment,
-            xpath,
-            reply,
-        })
-        .map_err(|_| broken_pipe("index worker stopped"))?;
-    rx.recv()
-        .map_err(|_| broken_pipe("index worker dropped install graph reply"))?
+    ask(
+        sender,
+        |reply| IndexCommand::InstallGraph { segment, xpath, reply },
+        "index worker dropped install graph reply",
+    )
 }
-
 fn broken_pipe(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, message)
 }

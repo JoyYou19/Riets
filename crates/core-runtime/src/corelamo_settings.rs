@@ -21,9 +21,8 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("auth", "true"),
     ("max_payload_size", "1024"),
     ("max_request_timeout", "240"),
-    ("embedding-model", "snowflake-arctic-embed-m"),
+    ("embedding-model", "bge-m3"),
     ("embedding-device", "auto"),
-    ("embedding-runtime", ""),
     ("embedding-instances", "1"),
     ("embedding-batch-size", "64"),
     ("embedding-max-tokens", "512"),
@@ -56,11 +55,11 @@ OPTIONS:
 
     --max_payload_size <MB>      
                           Maximum payload size for a single requests  
-                          [default: 512MB]
+                          [default: 1024MB]
 
     --max_request_timeout <s>      
                           Maximum time to wait before responding back to the user 
-                          [default: 30s]
+                          [default: 240s]
 
     --overwrite_config <true|false>
                           If true, CLI args override config file values.
@@ -68,10 +67,8 @@ OPTIONS:
                           [default: false]
                           [CLI only - not persisted to config file]
     --embedding-model <id>
-                          Embedding model for vector fields, shared by all databases and config
-                          (bge-small-en-v1.5, multilingual-e5-small,
-                          snowflake-arctic-embed-s, snowflake-arctic-embed-m)
-                          [default: bge-small-en-v1.5]
+                          (bge-m3, mxbai-embed-large-v1, multilingual-e5-large)
+                          [default: bge-m3]
 
     NOTE: config file takes priority over CLI args if it exists (unless --overwrite_config true)
 
@@ -122,7 +119,7 @@ pub(crate) fn parse_args() -> Result<HashMap<String, String>, String> {
                     "--overwrite_config must be 'true' or 'false', got '{val}'"
                 ));
             }
-            overrides.insert(key.to_string(), val);
+            overrides.insert(key.to_owned(), val);
             continue;
         }
 
@@ -134,7 +131,7 @@ pub(crate) fn parse_args() -> Result<HashMap<String, String>, String> {
             .next()
             .ok_or_else(|| format!("--{key} requires a value"))?;
 
-        overrides.insert(key.to_string(), val);
+        overrides.insert(key.to_owned(), val);
     }
 
     Ok(overrides)
@@ -149,7 +146,7 @@ pub(crate) fn load_or_init_settings(
     let root_path_str = cli_overrides
         .get("root-path")
         .cloned()
-        .unwrap_or_else(|| default_value("root-path").to_string());
+        .unwrap_or_else(|| default_value("root-path").to_owned());
     let root_path = resolve_root(PathBuf::from(root_path_str));
 
     let settings_path = root_path.join("CorelamoSettings.toml");
@@ -204,7 +201,7 @@ pub(crate) fn load_or_init_settings(
     }
 
     settings.insert(
-        "root-path".to_string(),
+        "root-path".to_owned(),
         root_path.to_string_lossy().to_string(),
     );
 
@@ -234,7 +231,7 @@ pub(crate) fn get(settings: &HashMap<String, String>, key: &str) -> String {
     settings
         .get(key)
         .cloned()
-        .unwrap_or_else(|| default_value(key).to_string())
+        .unwrap_or_else(|| default_value(key).to_owned())
 }
 
 // Maybe useful later
@@ -287,7 +284,7 @@ pub(crate) fn init_synonyms(settings: &HashMap<String, String>) -> Result<(), St
     info!(log, "synonym dictionary loaded"; "template_path" => %registry.template_path().display());
     SYNONYM_REGISTRY
         .set(registry)
-        .map_err(|_| "synonym registry initialised twice".to_string())
+        .map_err(|_| "synonym registry initialised twice".to_owned())
 }
 
 pub(crate) fn synonym_registry() -> &'static SynonymRegistry {
@@ -302,13 +299,8 @@ static MODEL_REGISTRY: OnceLock<Arc<ModelRegistry>> = OnceLock::new();
 /// first use, so a server whose databases have no vector fields never loads one.
 pub(crate) fn init_models(settings: &HashMap<String, String>) -> Result<(), String> {
     let root_path = PathBuf::from(get(settings, "root-path"));
-    let runtime_setting = get(settings, "embedding-runtime");
-    let install_runtime = runtime_setting.trim().is_empty();
-    let runtime_library = if install_runtime {
-        core_embed::default_runtime_library(&root_path.join("runtime"))
-    } else {
-        PathBuf::from(runtime_setting.trim())
-    };
+    
+   
     let device = core_embed::DevicePreference::parse(&get(settings, "embedding-device"))
         .map_err(|e| format!("invalid embedding settings: {e}"))?;
     let config = ModelConfig {
@@ -318,20 +310,16 @@ pub(crate) fn init_models(settings: &HashMap<String, String>) -> Result<(), Stri
         max_tokens: get_usize(settings, "embedding-max-tokens"),
         max_chars: get_usize(settings, "embedding-max-chars"),
         device,
-        runtime_library,
-        install_runtime,
     };
     let registry = ModelRegistry::new(root_path.join("models"), config.clone())
         .map_err(|e| format!("invalid embedding settings: {e}"))?;
     let log = slog_scope::logger();
-    info!(log, "embedding models configured";
+       info!(log, "embedding models configured";
         "config" => ?config,
-        "cache_dir" => %registry.cache_dir().display(),
-        "runtime_library" => %config.runtime_library.display(),
-        "runtime_found" => config.runtime_library.is_file());
+        "cache_dir" => %registry.cache_dir().display());
     MODEL_REGISTRY
         .set(Arc::new(registry))
-        .map_err(|_| "model registry initialised twice".to_string())
+        .map_err(|_| "model registry initialised twice".to_owned())
 }
 
 pub(crate) fn model_registry() -> Arc<ModelRegistry> {

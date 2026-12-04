@@ -5,15 +5,50 @@ use std::{
 };
 
 use crate::{
-    analyzer::{Analyzer, analyzer::AnalyzerSet, analyzer_config::AnalyzerConfig},
+    analyzer::{
+        Analyzer,
+        analyzer_config::{AnalyzerConfig, CharFilter},
+        text_analyzer::AnalyzerSet,
+    },
+    datetimes::validate_date_format,
     numeric_values::{parse_float, parse_integer},
     types::XPathId,
     write_atomically,
 };
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_timing::timed;
+use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+
+/// Normalization used by the exact index and exact queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExactMode {
+    CaseSensitive,
+    CaseInsensitive,
+}
+
+impl ExactMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CaseSensitive => "case-sensitive",
+            Self::CaseInsensitive => "case-insensitive",
+        }
+    }
+
+    pub const fn lowercases(self) -> bool {
+        matches!(self, Self::CaseInsensitive)
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "case-sensitive" => Some(Self::CaseSensitive),
+            "case-insensitive" => Some(Self::CaseInsensitive),
+            _ => None,
+        }
+    }
+   
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeightInterval {
@@ -24,17 +59,18 @@ pub struct WeightInterval {
 impl WeightInterval {
     pub const TITLE: Self = Self { min: 65, max: 90 };
     pub const TEXT: Self = Self { min: 1, max: 75 };
-    pub const DEFAULT: Self = Self { min: 0, max: 100 };
+    pub const DEFAULT: Self = Self { min: 1, max: 100 };
 
-    pub fn new(min: u16, max: u16) -> Self {
-        assert!(min <= max, "weight interval min must be <= max");
-        Self { min, max }
+    #[must_use]
+    pub fn new(min: u16, max: u16) -> Option<Self> {
+        (min <= max).then_some(Self { min, max })
     }
 }
 
 //TODO: make configurable?
 pub const ARRAY_GAP: u32 = 10;
 
+//for each field
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldPolicy {
     pub name: String,
@@ -42,14 +78,16 @@ pub struct FieldPolicy {
     pub searchable: bool,
     pub list: bool,
     pub weight: WeightInterval,
-    pub exact: bool,
+    pub exact: Option<ExactMode>,
     pub repeated: bool, // array of strings nums/bools
-    pub subfields: Vec<FieldPolicy>,
+    pub subfields: Vec<Self>,
     pub full_path: String,
     pub analyzer: Option<String>,
     pub row_keyed: bool,
     pub depth: u32,
     pub vector: bool,
+    pub date_format: Option<String>,
+ 
 }
 
 impl Serialize for FieldPolicy {
@@ -57,10 +95,12 @@ impl Serialize for FieldPolicy {
         if self.repeated {
             use serde::ser::SerializeSeq;
             let mut seq = s.serialize_seq(Some(1))?;
-            seq.serialize_element(&Self {
-                repeated: false,
-                ..self.clone()
-            })?;
+            seq.serialize_element(
+                &(Self {
+                    repeated: false,
+                    ..self.clone()
+                }),
+            )?;
             seq.end()
         } else {
             use serde::ser::SerializeMap;
@@ -84,15 +124,28 @@ impl Serialize for FieldPolicy {
             if self.weight != defaults.weight {
                 m.serialize_entry("$weight", &self.weight)?;
             }
-            if self.exact != defaults.exact {
-                m.serialize_entry("$exact", &self.exact)?;
+
+            if matches!(
+                self.kind,
+                FieldKind::Text | FieldKind::Id | FieldKind::IdAuto
+            ) && self.exact != defaults.exact
+                && let Some(mode) = self.exact
+            {
+                m.serialize_entry("$exact", mode.as_str())?;
             }
+
             if self.repeated {
                 m.serialize_entry("$repeated", &self.repeated)?;
             }
             if self.vector {
                 m.serialize_entry("$vector", &self.vector)?;
             }
+
+            if let Some(fmt) = &self.date_format {
+                m.serialize_entry("$format", fmt)?;
+            }
+         
+
             for sub in &self.subfields {
                 m.serialize_entry(&sub.name, sub)?;
             }
@@ -110,7 +163,7 @@ impl FieldPolicy {
     fn leaf(name: &str, kind: FieldKind) -> Self {
         let defaults = kind.defaults();
         Self {
-            name: name.to_string(),
+            name: name.to_owned(),
             kind,
             searchable: defaults.searchable,
             list: defaults.list,
@@ -119,17 +172,19 @@ impl FieldPolicy {
             exact: defaults.exact,
             repeated: false,
             subfields: Vec::new(),
-            full_path: name.to_string(),
+            full_path: name.to_owned(),
             row_keyed: false,
             depth: 0,
             vector: false,
+            date_format: defaults.date_format.map(str::to_owned),
+         
         }
     }
 
-    fn struct_with(name: &str, subfields: Vec<FieldPolicy>) -> Self {
+    fn struct_with(name: &str, subfields: Vec<Self>) -> Self {
         let defaults = FieldKind::Struct.defaults();
         Self {
-            name: name.to_string(),
+            name: name.to_owned(),
             kind: FieldKind::Struct,
             searchable: defaults.searchable,
             list: defaults.list,
@@ -138,15 +193,23 @@ impl FieldPolicy {
             exact: defaults.exact,
             repeated: false,
             subfields,
-            full_path: name.to_string(),
+            full_path: name.to_owned(),
             row_keyed: false,
             depth: 0,
             vector: false,
+            date_format: None,
+            
         }
     }
 
-    fn from_json(name: &str, v: &Value) -> Result<Self, String> {
-        match v {
+    fn from_json(name: &str, value: &Value) -> Result<Self, String> {
+        if name.is_empty() {
+            return Err("field name must not be empty".to_owned());
+        }
+        if name.contains('/') {
+            return Err(format!("field name '{name}' must not contain '/'"));
+        }
+        match value {
             Value::String(s) => {
                 let kind = kind_from_str(s)
                     .ok_or_else(|| format!("field '{name}': unknown type '{s}'"))?;
@@ -154,16 +217,21 @@ impl FieldPolicy {
             }
 
             Value::Object(obj) => match obj.get("$type").and_then(Value::as_str) {
-                Some("struct") => Self::struct_from_obj(name, obj),
+                Some("struct") | None => Self::struct_from_obj(name, obj),
                 Some(t) => Self::leaf_from_obj(name, t, obj),
-                None => Self::struct_from_obj(name, obj),
             },
 
             Value::Array(items) => {
-                let elem = items
+                if items.len() != 1 {
+                    return Err(format!(
+                        "repeated field '{name}' needs exactly one element, got {}",
+                        items.len()
+                    ));
+                }
+                let first = items
                     .first()
-                    .ok_or_else(|| format!("repeated field '{name}' needs exactly one element"))?;
-                let mut f = Self::from_json(name, elem)?;
+                    .ok_or_else(|| format!("field {name} has no items"))?;
+                let mut f = Self::from_json(name, first)?;
                 f.repeated = true;
                 Ok(f)
             }
@@ -180,14 +248,51 @@ impl FieldPolicy {
         type_str: &str,
         obj: &serde_json::Map<String, Value>,
     ) -> Result<Self, String> {
+        //for something like $is_big: true reject
+         reject_unknown_setting(
+            obj,
+            &[
+                "$type",
+                "$exact",
+                "$searchable",
+                "$list",
+                "$analyzer",
+                "$weight",
+                "$vector",
+                "$format"
+            ],
+            name,
+        )?;
+
         let kind = kind_from_str(type_str)
             .ok_or_else(|| format!("field '{name}': unknown type '{type_str}'"))?;
         let mut f = Self::leaf(name, kind);
-        if let Some(e) = obj.get("$exact") {
-            f.exact = e
-                .as_bool()
-                .ok_or_else(|| format!("field '{name}': $exact must be a bool"))?;
+
+        if kind == FieldKind::Bool && obj.contains_key("$searchable") {
+            return Err(format!("field '{name}': bool fields cannot be searchable"));
         }
+        if kind == FieldKind::Bool && obj.contains_key("$exact") {
+            return Err(format!(
+                "field '{name}': bool fields cannot have an exact index"
+            ));
+        }
+
+        if let Some(e) = obj.get("$exact") {
+            if !matches!(kind, FieldKind::Text | FieldKind::Id | FieldKind::IdAuto) {
+                return Err(format!(
+                    "field '{name}': $exact is not configurable for {} fields",
+                    kind.label()
+                ));
+            }
+            let raw = e.as_str().ok_or_else(|| {
+                format!("field '{name}': $exact must be \"case-sensitive\" or \"case-insensitive\"")
+            })?;
+            let mode = ExactMode::parse(raw).ok_or_else(|| {
+                format!("field '{name}': $exact must be \"case-sensitive\" or \"case-insensitive\"")
+            })?;
+            f.exact = Some(mode);
+        }
+
         if let Some(b) = obj.get("$searchable") {
             f.searchable = b
                 .as_bool()
@@ -203,7 +308,7 @@ impl FieldPolicy {
             f.analyzer = Some(
                 a.as_str()
                     .ok_or_else(|| format!("field '{name}': $analyzer must be a string"))?
-                    .to_string(),
+                    .to_owned(),
             );
         }
 
@@ -215,10 +320,32 @@ impl FieldPolicy {
                 .as_bool()
                 .ok_or_else(|| format!("field '{name}': $vector must be a bool"))?;
         }
+
+        if let Some(fmt) = obj.get("$format") {
+            let fmt = fmt
+                .as_str()
+                .ok_or_else(|| format!("field '{name}': $format must be a string"))?
+                .to_owned();
+            if kind != FieldKind::DateTime {
+                return Err(format!(
+                    "field '{name}': $format is only valid on a date field (got {})",
+                    kind.label()
+                ));
+            }
+            validate_date_format(&fmt)
+                .map_err(|e| format!("field '{name}': invalid $format: {e}"))?;
+            f.date_format = Some(fmt);
+        } else if kind == FieldKind::DateTime {
+            f.date_format = Some("YYYY-MM-DD".into());
+        }
+        
+
         Ok(f)
     }
 
     fn struct_from_obj(name: &str, obj: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        reject_unknown_setting(obj, &["$type", "$weight", "$searchable", "$list"], name)?;
+
         let mut subfields = Vec::new();
         for (k, val) in obj {
             if k.starts_with('$') {
@@ -238,36 +365,42 @@ impl FieldPolicy {
         Ok(f)
     }
 
+    #[allow(
+        clippy::panic,
+        reason = "invariant: IndexPolicy::resolve() registers every field's xpath; a miss is a bug"
+    )]
+    #[must_use]
     pub fn xpath(&self, policy: &IndexPolicy) -> XPathId {
         policy
             .xpath_of(&self.full_path)
             .unwrap_or_else(|| panic!("field '{}' has no registered xpath", self.full_path))
     }
 
-    pub fn searchable(&self) -> bool {
+    #[must_use]
+    pub const fn searchable(&self) -> bool {
         self.searchable
     }
 
-    pub fn has_exact_index(&self) -> bool {
-        //either text+exact or Id IdAuto
-        (self.kind == FieldKind::Text && self.exact)
-            || matches!(self.kind, FieldKind::Id | FieldKind::IdAuto)
+    #[must_use]
+    pub const fn has_exact_index(&self) -> bool {
+        match self.kind {
+            FieldKind::Text => self.exact.is_some(),
+            FieldKind::Id | FieldKind::IdAuto => self.searchable && self.exact.is_some(),
+            FieldKind::Integer | FieldKind::Float | FieldKind::DateTime => self.searchable,
+            FieldKind::Bool | FieldKind::Struct | FieldKind::None => false,
+        }
     }
 
+    #[must_use]
     pub fn exact_xpath(&self, policy: &IndexPolicy) -> Option<XPathId> {
         if !self.has_exact_index() {
             return None;
         }
-        Some(policy.exact_xpath_of(&self.full_path).unwrap_or_else(|| {
-            panic!(
-                "field '{}' has no exact xpath — IndexPolicy::resolve() should have registered it",
-                self.full_path
-            )
-        }))
+        policy.exact_xpath_of(&self.full_path)
     }
 
     // Yields the field itself if it's an indexed leaf, else recurses into Array subfields.
-    pub fn collect_leaves<'a>(&'a self, out: &mut Vec<&'a FieldPolicy>) {
+    pub fn collect_leaves<'a>(&'a self, out: &mut Vec<&'a Self>) {
         if self.kind == FieldKind::Struct {
             for sub in &self.subfields {
                 sub.collect_leaves(out);
@@ -280,7 +413,7 @@ impl FieldPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexPolicy {
-    pub analyzers: BTreeMap<String, AnalyzerConfig>,
+    pub analyzers: IndexMap<String, AnalyzerConfig>,
     pub fields: Vec<FieldPolicy>,
     registry: FieldRegistry,
 }
@@ -292,7 +425,7 @@ impl Serialize for IndexPolicy {
         if !self.analyzers.is_empty() {
             m.serialize_entry("analyzers", &self.analyzers)?;
         }
-        let document: BTreeMap<&str, &FieldPolicy> =
+        let document: IndexMap<&str, &FieldPolicy> =
             self.fields.iter().map(|f| (f.name.as_str(), f)).collect();
         m.serialize_entry("document", &document)?;
         m.end()
@@ -306,9 +439,9 @@ impl<'de> Deserialize<'de> for IndexPolicy {
             .as_object()
             .ok_or_else(|| serde::de::Error::custom("policy must be a JSON object"))?;
 
-        let analyzers: BTreeMap<String, AnalyzerConfig> = match obj.get("analyzers") {
+        let analyzers: IndexMap<String, AnalyzerConfig> = match obj.get("analyzers") {
             Some(v) => serde_json::from_value(v.clone()).map_err(serde::de::Error::custom)?,
-            None => BTreeMap::new(),
+            None => IndexMap::new(),
         };
 
         let doc_obj = obj
@@ -320,7 +453,7 @@ impl<'de> Deserialize<'de> for IndexPolicy {
         for (name, v) in doc_obj {
             fields.push(FieldPolicy::from_json(name, v).map_err(serde::de::Error::custom)?);
         }
-        Ok(IndexPolicy {
+        Ok(Self {
             analyzers,
             fields,
             registry: FieldRegistry::new(),
@@ -344,8 +477,12 @@ impl IndexPolicy {
     fn registry_path(root: &Path) -> PathBuf {
         root.join(Self::REGISTRY_FILE_NAME)
     }
-
-    pub fn new(analyzers: BTreeMap<String, AnalyzerConfig>, fields: Vec<FieldPolicy>) -> Self {
+   
+    #[must_use]
+    pub const fn new(
+        analyzers: IndexMap<String, AnalyzerConfig>,
+        fields: Vec<FieldPolicy>,
+    ) -> Self {
         Self {
             fields,
             analyzers,
@@ -357,6 +494,7 @@ impl IndexPolicy {
         serde_json::from_str(contents).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
+    #[must_use]
     pub fn leaf_by_path(&self, path: &str) -> Option<&FieldPolicy> {
         fn find<'a>(fields: &'a [FieldPolicy], path: &str) -> Option<&'a FieldPolicy> {
             for f in fields {
@@ -382,14 +520,6 @@ impl IndexPolicy {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("duplicate field name '{}'", field.name),
-                ));
-            }
-
-            // TODO: id shouldnt need a weight right?
-            if field.weight.min > field.weight.max {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid weight range for '{}'", field.name),
                 ));
             }
         }
@@ -435,9 +565,35 @@ impl IndexPolicy {
             }
         }
 
+        for (name, cfg) in &self.analyzers {
+            if let (Some(min), Some(max)) = (cfg.min_length, cfg.max_length)
+                && min > max
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("analyzer '{name}': min_length {min} > max_length {max}"),
+                ));
+            }
+
+            for filter in &cfg.char_filters {
+                if let CharFilter::PatternReplace { pattern_replace } = filter {
+                    regex::Regex::new(&pattern_replace.pattern).map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "analyzer '{name}': invalid pattern_replace pattern '{}': {e}",
+                                pattern_replace.pattern
+                            ),
+                        )
+                    })?;
+                }
+            }
+        }
+        
         Ok(())
     }
 
+    #[must_use]
     pub fn field_analyzers(&self, analyzers: &AnalyzerSet) -> HashMap<XPathId, Analyzer> {
         let mut map = HashMap::new();
         for field in self.searchable_fields() {
@@ -452,9 +608,10 @@ impl IndexPolicy {
         map
     }
 
+    #[must_use]
     pub fn default_document() -> Self {
-        let mut analyzers = BTreeMap::new();
-        analyzers.insert("$default".to_string(), AnalyzerConfig::builtin_default());
+        let mut analyzers = IndexMap::new();
+        analyzers.insert("$default".to_owned(), AnalyzerConfig::builtin_default());
 
         Self::new(
             analyzers,
@@ -464,9 +621,7 @@ impl IndexPolicy {
                     weight: WeightInterval::TITLE,
                     ..FieldPolicy::new("title", FieldKind::Text)
                 },
-                FieldPolicy {
-                    ..FieldPolicy::new("body", FieldKind::Text)
-                },
+                FieldPolicy::new("body", FieldKind::Text),
                 FieldPolicy {
                     searchable: true,
                     ..FieldPolicy::new("year", FieldKind::Integer)
@@ -474,6 +629,7 @@ impl IndexPolicy {
             ],
         )
     }
+    #[must_use]
     pub fn id_field(&self) -> Option<&FieldPolicy> {
         self.fields
             .iter()
@@ -494,6 +650,7 @@ impl IndexPolicy {
             .unwrap_or_else(AnalyzerConfig::builtin_default)
     }
 
+    #[must_use]
     pub fn indexed_fields(&self) -> Vec<&FieldPolicy> {
         let mut out = Vec::new();
         for f in &self.fields {
@@ -502,18 +659,22 @@ impl IndexPolicy {
         out
     }
 
+    #[must_use]
     pub fn has_hidden_fields(&self) -> bool {
         self.indexed_fields().into_iter().any(|f| !f.list)
     }
 
+    #[must_use]
     pub fn xpath_of(&self, name: &str) -> Option<XPathId> {
         self.registry.get(name)
     }
 
+    #[must_use]
     pub fn exact_xpath_of(&self, name: &str) -> Option<XPathId> {
         self.registry.get_exact(name)
     }
 
+    #[must_use]
     pub fn searchable_fields(&self) -> Vec<&FieldPolicy> {
         self.indexed_fields()
             .into_iter()
@@ -521,12 +682,14 @@ impl IndexPolicy {
             .collect()
     }
 
+    #[must_use]
     pub fn searchable_xpaths(&self) -> Vec<XPathId> {
         self.searchable_fields()
             .into_iter()
             .map(|field| field.xpath(self))
             .collect()
     }
+    #[must_use]
     pub fn vector_fields(&self) -> Vec<&FieldPolicy> {
         self.indexed_fields()
             .into_iter()
@@ -534,6 +697,7 @@ impl IndexPolicy {
             .collect()
     }
 
+    #[must_use]
     pub fn vector_xpaths(&self) -> Vec<XPathId> {
         self.vector_fields()
             .into_iter()
@@ -550,6 +714,7 @@ impl IndexPolicy {
         for field in &mut self.fields {
             stamp_field(field, "", 0, &mut registry);
         }
+       
         if registry.len() != before {
             registry.save(&registry_path)?;
         }
@@ -561,7 +726,7 @@ impl IndexPolicy {
     fn write_full(&self, root: impl AsRef<Path>) -> io::Result<()> {
         let full = serde_json::to_string_pretty(&Full(self))
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        fs::write(Self::full_path(root.as_ref()), full)
+        write_atomically(&Self::full_path(root.as_ref()), full.as_bytes())
     }
 
     #[timed(database_lifecycle)]
@@ -576,6 +741,7 @@ impl IndexPolicy {
         Ok(policy)
     }
 
+    #[must_use]
     pub fn field_by_path(&self, path: &str) -> Option<&FieldPolicy> {
         fn find<'a>(fields: &'a [FieldPolicy], path: &str) -> Option<&'a FieldPolicy> {
             for f in fields {
@@ -618,7 +784,7 @@ pub enum FieldKind {
     Text,
     Integer,
     Float,
-    Date,
+    DateTime,
     Id,
     IdAuto,
     Struct, // list of objects
@@ -644,85 +810,80 @@ struct FieldDefaults {
     searchable: bool,
     list: bool,
     weight: WeightInterval,
-    exact: bool,
+    exact: Option<ExactMode>,
+    date_format: Option<&'static str>,
 }
 
 // reasonable default for each type of field based on my intuition
 impl FieldKind {
-    fn defaults(self) -> FieldDefaults {
+    const fn defaults(self) -> FieldDefaults {
         match self {
-            FieldKind::Text => FieldDefaults {
+            Self::Text => FieldDefaults {
                 searchable: true,
                 list: true,
                 weight: WeightInterval::TEXT,
-                exact: false,
+                exact: None,
+                date_format: None,
             },
-            FieldKind::Id => FieldDefaults {
+            Self::Id => FieldDefaults {
                 searchable: true,
                 list: true,
                 weight: WeightInterval::DEFAULT,
-                exact: true,
+                exact: Some(ExactMode::CaseSensitive),
+                date_format: None,
             },
-            FieldKind::IdAuto => FieldDefaults {
+            Self::IdAuto | Self::Integer | Self::Float | Self::Bool | Self::Struct | Self::None => FieldDefaults {
                 searchable: false,
                 list: true,
                 weight: WeightInterval::DEFAULT,
-                exact: true,
+                exact: None,
+                date_format: None,
             },
-            FieldKind::Integer | FieldKind::Float | FieldKind::Date => FieldDefaults {
+            Self::DateTime => FieldDefaults {
                 searchable: false,
                 list: true,
                 weight: WeightInterval::DEFAULT,
-                exact: true,
+                exact: None,
+                date_format: Some("YYYY-MM-DD"),
             },
-            FieldKind::Struct => FieldDefaults {
-                searchable: false,
-                list: true,
-                weight: WeightInterval::DEFAULT,
-                exact: false,
-            },
-            FieldKind::Bool => FieldDefaults {
-                searchable: false,
-                list: true,
-                weight: WeightInterval::DEFAULT,
-                exact: true,
-            },
-            FieldKind::None => FieldDefaults {
-                searchable: false,
-                list: true,
-                weight: WeightInterval::DEFAULT,
-                exact: false,
-            },
-        }
+            }
     }
 
-    pub fn is_numeric(self) -> bool {
-        matches!(self, FieldKind::Integer | FieldKind::Float)
+    #[must_use]
+    pub const fn is_numeric(self) -> bool {
+        matches!(self, Self::Integer | Self::Float)
     }
 
-    pub fn is_bool(self) -> bool {
-        matches!(self, FieldKind::Bool)
+    #[must_use]
+    pub const fn is_bool(self) -> bool {
+        matches!(self, Self::Bool)
     }
 
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn is_date(self) -> bool {
+        matches!(self, Self::DateTime)
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
-            FieldKind::None => "none",
-            FieldKind::Text => "text",
-            FieldKind::Integer => "int",
-            FieldKind::Float => "float",
-            FieldKind::Date => "date",
-            FieldKind::Id => "id",
-            FieldKind::IdAuto => "id_auto",
-            FieldKind::Struct => "struct",
-            FieldKind::Bool => "bool",
+            Self::None => "none",
+            Self::Text => "text",
+            Self::Integer => "int",
+            Self::Float => "float",
+            Self::DateTime => "date",
+            Self::Id => "id",
+            Self::IdAuto => "id_auto",
+            Self::Struct => "struct",
+            Self::Bool => "bool",
         }
     }
 
     pub fn validate_value(self, raw: &str) -> Result<(), String> {
         let valid = match self {
-            FieldKind::Integer => parse_integer(raw).is_some(),
-            FieldKind::Float => parse_float(raw).is_some(),
-            FieldKind::Bool => matches!(raw.trim(), "true" | "false"),
+            Self::Integer => parse_integer(raw).is_ok(),
+            Self::Float => parse_float(raw).is_ok(),
+            Self::Bool => matches!(raw.trim(), "true" | "false"),
             _ => true,
         };
         if valid {
@@ -739,7 +900,7 @@ fn kind_from_str(s: &str) -> Option<FieldKind> {
         "text" => Some(FieldKind::Text),
         "int" | "integer" => Some(FieldKind::Integer),
         "float" => Some(FieldKind::Float),
-        "date" => Some(FieldKind::Date),
+        "date" => Some(FieldKind::DateTime),
         "id" => Some(FieldKind::Id),
         "id_auto" => Some(FieldKind::IdAuto),
         "struct" => Some(FieldKind::Struct),
@@ -752,7 +913,7 @@ fn parse_weight(v: &Value) -> Result<WeightInterval, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
 }
 
-fn json_kind_name(v: &Value) -> &'static str {
+const fn json_kind_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "bool",
@@ -774,6 +935,12 @@ const MAX_ARRAY_DEPTH: u32 = 3;
 
 // arrays should have one subfield + max 3 + numbers cant be exact=false
 fn validate_field(field: &FieldPolicy, array_depth: u32) -> io::Result<()> {
+    if field.weight.min > field.weight.max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid weight range for '{}'", field.full_path),
+        ));
+    }
     if field.kind == FieldKind::Struct {
         let depth = if field.repeated {
             array_depth + 1
@@ -806,13 +973,41 @@ fn validate_field(field: &FieldPolicy, array_depth: u32) -> io::Result<()> {
                 field.name
             ),
         ));
-    } else if field.kind.is_numeric() && !field.exact {
+    } else if field.kind == FieldKind::Bool && (field.searchable || field.exact.is_some()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("bool field '{}' cannot be searchable or exact", field.name),
+        ));
+    } else if matches!(
+        field.kind,
+        FieldKind::Integer | FieldKind::Float | FieldKind::DateTime
+    ) && field.exact.is_some()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "numeric field '{}' must have exact = true (or omit it)",
+                "field '{}': $exact is not configurable for {} fields",
+                field.name,
+                field.kind.label()
+            ),
+        ));
+    } else if matches!(field.kind, FieldKind::Id | FieldKind::IdAuto)
+        && field.searchable
+        && field.exact.is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "field '{}': searchable id fields need an exact mode",
                 field.name
             ),
+        ));
+    }
+
+    if field.kind == FieldKind::DateTime && field.date_format.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("date field '{}' requires a $format", field.full_path),
         ));
     }
 
@@ -830,7 +1025,7 @@ fn stamp_field(
     } else {
         format!("{prefix}/{}", field.name)
     };
-    field.full_path = full.clone();
+    field.full_path.clone_from(&full);
 
     if field.kind == FieldKind::Struct {
         //bug fix
@@ -869,7 +1064,7 @@ struct FieldRegistry {
 }
 
 impl FieldRegistry {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             next_id: 1,
             ids: BTreeMap::new(),
@@ -899,7 +1094,7 @@ impl FieldRegistry {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.exact_ids.insert(name.to_string(), id);
+        self.exact_ids.insert(name.to_owned(), id);
         id
     }
 
@@ -922,7 +1117,7 @@ impl FieldRegistry {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.ids.insert(name.to_string(), id);
+        self.ids.insert(name.to_owned(), id);
         id
     }
 
@@ -954,7 +1149,7 @@ impl Serialize for Full<'_> {
         if !self.0.analyzers.is_empty() {
             m.serialize_entry("analyzers", &self.0.analyzers)?;
         }
-        let document: BTreeMap<&str, FullField> = self
+        let document: BTreeMap<&str, FullField<'_>> = self
             .0
             .fields
             .iter()
@@ -980,7 +1175,11 @@ impl Serialize for FullField<'_> {
         if let Some(a) = &f.analyzer {
             m.serialize_entry("$analyzer", a)?;
         }
-        m.serialize_entry("$exact", &f.exact)?;
+
+        if let Some(mode) = f.exact {
+            m.serialize_entry("$exact", mode.as_str())?;
+        }
+       
         m.serialize_entry("$repeated", &f.repeated)?;
         m.serialize_entry("$full_path", &f.full_path)?;
         m.serialize_entry("$row_keyed", &f.row_keyed)?;
@@ -989,6 +1188,23 @@ impl Serialize for FullField<'_> {
         for sub in &f.subfields {
             m.serialize_entry(&sub.name, &FullField(sub))?;
         }
+
         m.end()
     }
+}
+
+fn reject_unknown_setting(
+    obj: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+    field: &str,
+) -> Result<(), String> {
+    for key in obj.keys() {
+        if key.starts_with('$') && !allowed.contains(&key.as_str()) {
+            return Err(format!(
+                "field '{field}': unknown option '{key}' (valid: {})",
+                allowed.join(", ")
+            ));
+        }
+    }
+    Ok(())
 }

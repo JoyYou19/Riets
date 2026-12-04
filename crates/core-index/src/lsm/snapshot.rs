@@ -1,25 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use ahash::{ HashMap, HashMapExt };
+use ahash::{HashMap, HashMapExt};
 use arc_swap::ArcSwap;
 use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{ FuzzyExpansion, FuzzyOptions },
-    mem::MemIndex,
-    numeric_values::{ NumericBound, NumericValue },
-    posting::{
-        DeleteSet,
-        PostingCursor,
-        PostingList,
-        cursor::{ TermCursor, UnionCursor },
+    fuzzy::{FuzzyExpansion, FuzzyOptions}, mem::MemIndex, numeric_values::{NumericBound, NumericValue}, posting::{
+        DeleteSet, PostingCursor, PostingList,
+        cursor::{TermCursor, UnionCursor},
         ops::union_many,
-    },
-    search::{ SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo },
-    types::{ ArrayRowId, DocId, XPathId },
-    vector::{ SegmentVectors, VectorFilter, VectorHit, search_segments },
-    wildcard::WildcardPattern,
+    }, search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo}, types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}, vector::{SegmentVectors, VectorFilter, VectorHit, search_segments}, wildcard::WildcardPattern,
 };
 
 /*
@@ -29,20 +20,25 @@ use crate::{
 #[derive(Default, Clone)]
 pub struct IndexSnapshot {
     mem: Arc<MemIndex>,
-    segments: Arc<Vec<Arc<dyn SearchReader + Send + Sync>>>,
+    segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
     deleted: Arc<DeleteSet>,
+      /// Per field, how many deleted documents have it and their total length. Worked out on the
+    /// first query that asks; a delete publishes a new snapshot, which starts empty.
+    deleted_totals:Arc<Mutex<HashMap<XPathId,(u64,u64)>>>,
+    #[allow(clippy::rc_buffer, reason = "shared with LsmIndex, which mutates it via Arc::make_mut")]
     vectors: Arc<Vec<SegmentVectors>>,
 }
 
 impl SearchIndex for IndexSnapshot {
     fn lookup(&self, term: &str, xpath: XPathId) -> PostingList {
-        IndexSnapshot::lookup(self, term, xpath)
+        Self::lookup(self, term, xpath)
     }
     fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
-        IndexSnapshot::term_cursor(self, term, xpath)
+        Self::term_cursor(self, term, xpath)
     }
+
     fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
-        IndexSnapshot::lookup_prefix(self, prefix, xpath)
+        Self::lookup_prefix(self, prefix, xpath)
     }
 
     fn terms(&self, xpath: XPathId) -> Vec<String> {
@@ -53,12 +49,14 @@ impl SearchIndex for IndexSnapshot {
         }
         out.into_iter().collect()
     }
+
     fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
         let mut freq: HashMap<String, u32> = HashMap::new();
-        for (term, df) in self.mem
-            .prefix_terms(prefix, xpath)
-            .into_iter()
-            .chain(self.segments.iter().flat_map(|s| s.prefix_terms(prefix, xpath))) {
+        for (term, df) in self.mem.prefix_terms(prefix, xpath).into_iter().chain(
+            self.segments
+                .iter()
+                .flat_map(|s| s.prefix_terms(prefix, xpath)),
+        ) {
             *freq.entry(term).or_default() += df;
         }
         freq.into_iter().collect()
@@ -68,7 +66,9 @@ impl SearchIndex for IndexSnapshot {
         if let Some(e) = self.mem.element_index_of_row(row) {
             return Some(e);
         }
-        self.segments.iter().find_map(|seg| seg.element_index_of_row(row))
+        self.segments
+            .iter()
+            .find_map(|seg| seg.element_index_of_row(row))
     }
 
     fn is_deleted(&self, doc_id: DocId) -> bool {
@@ -98,20 +98,12 @@ impl SearchIndex for IndexSnapshot {
         self.segments.iter().find_map(|seg| seg.doc_of_row(row))
     }
 
-    fn bool_true_ids(&self, xpath: XPathId) -> RoaringTreemap {
-        let mut out = self.mem.bool_true_ids(xpath);
+    fn union_bool_ids(&self, xpath: XPathId, value: bool, out: &mut RoaringTreemap) {
+        self.mem.union_bool_ids(xpath, value, out);
         for seg in self.segments.iter() {
-            out |= seg.bool_true_ids(xpath);
+            seg.union_bool_ids(xpath, value, out);
         }
-        self.apply_deletes_to_bitset(out)
-    }
-
-    fn bool_false_ids(&self, xpath: XPathId) -> RoaringTreemap {
-        let mut out = self.mem.bool_false_ids(xpath);
-        for seg in self.segments.iter() {
-            out |= seg.bool_false_ids(xpath);
-        }
-        self.apply_deletes_to_bitset(out)
+        self.deleted.remove_from(out);
     }
 
     fn bool_value(&self, xpath: XPathId, doc_id: DocId) -> Option<bool> {
@@ -121,15 +113,17 @@ impl SearchIndex for IndexSnapshot {
         if let Some(value) = self.mem.bool_value(xpath, doc_id) {
             return Some(value);
         }
-        self.segments.iter().find_map(|seg| seg.bool_value(xpath, doc_id))
+        self.segments
+            .iter()
+            .find_map(|seg| seg.bool_value(xpath, doc_id))
     }
 
     fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
-        IndexSnapshot::lookup_wildcard(self, pattern, xpath)
+        Self::lookup_wildcard(self, pattern, xpath)
     }
 
     fn lookup_fuzzy(&self, term: &str, xpath: XPathId, opts: FuzzyOptions) -> PostingList {
-        IndexSnapshot::lookup_fuzzy(self, term, xpath, opts)
+        Self::lookup_fuzzy(self, term, xpath, opts)
     }
 
     fn doc_freq(&self, term: &str, xpath: XPathId) -> u32 {
@@ -146,18 +140,19 @@ impl SearchIndex for IndexSnapshot {
         &self,
         term: &str,
         xpath: XPathId,
-        opts: FuzzyOptions
+        opts: FuzzyOptions,
     ) -> Vec<FuzzyExpansion> {
-        let mut out: std::collections::BTreeMap<
-            String,
-            FuzzyExpansion
-        > = std::collections::BTreeMap::new();
+        let mut out: std::collections::BTreeMap<String, FuzzyExpansion> =
+            std::collections::BTreeMap::new();
 
-        let all = self.mem
+        let all = self
+            .mem
             .fuzzy_expansions(term, xpath, opts)
             .into_iter()
             .chain(
-                self.segments.iter().flat_map(|segment| segment.fuzzy_expansions(term, xpath, opts))
+                self.segments
+                    .iter()
+                    .flat_map(|segment| segment.fuzzy_expansions(term, xpath, opts)),
             );
 
         for expansion in all {
@@ -173,29 +168,65 @@ impl SearchIndex for IndexSnapshot {
         out.into_values().collect()
     }
     fn doc_ids_into(&self, term: &str, xpath: XPathId, out: &mut RoaringTreemap) {
-        let mut ids = RoaringTreemap::new();
-        self.mem.doc_ids_into(term, xpath, &mut ids);
-        for segment in self.segments.iter() {
-            segment.doc_ids_into(term, xpath, &mut ids);
+      
+        let Some(info) = self.term_cursor(term, xpath) else {
+            return;
+        };
+        let mut cursor = info.cursor;
+        while let Some(doc) = cursor.doc_id() {
+            out.insert(doc);
+            cursor.next();
         }
-        self.deleted.remove_from(&mut ids);
-        *out |= ids;
+    }
+    fn live_doc_ids(&self) -> Option<RoaringTreemap> {
+        let mut out = RoaringTreemap::new();
+        if let Some((min, max)) = self.doc_range() {
+            out.insert_range(min..=max);
+            self.deleted.remove_from(&mut out);
+        }
+        Some(out)
     }
 }
 
+impl IndexSnapshot {
+    /// Every value of one field on a live document, as (document, value): a value on an
+    /// array row is reported for the row's document. One pass over each segment's column
+    /// instead of one lookup per document in every segment.
+    pub fn for_each_doc_value(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        let mut visit = |part: &dyn SearchReader| {
+            part.numeric_entries(xpath, &mut |owner, value| {
+                let doc = if owner & ARRAY_ROW_FLAG == 0 {
+                    Some(owner)
+                } else {
+                    // a row and its document are always in the same segment
+                    part.doc_of_row(ArrayRowId::from_raw(owner))
+                };
+                if let Some(doc) = doc
+                    && !self.deleted.contains(doc)
+                {
+                    f(doc, value);
+                }
+            });
+        };
+        visit(&*self.mem);
+        for segment in self.segments.iter() {
+            visit(&**segment);
+        }
+    }
+}
 impl SearchNumeric for IndexSnapshot {
-    fn numeric_range(
+        fn numeric_range(
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
-        hi: Option<NumericBound>
-    ) -> RoaringTreemap {
-        let mut out = self.mem.numeric_range(xpath, lo, hi);
+        hi: Option<NumericBound>,
+        out: &mut RoaringTreemap,
+    ) {
+        self.mem.numeric_range(xpath, lo, hi, out);
         for segment in self.segments.iter() {
-            out |= segment.numeric_range(xpath, lo, hi);
+            segment.numeric_range(xpath, lo, hi, out);
         }
-        self.deleted.remove_from(&mut out);
-        out
+        self.deleted.remove_from(out);
     }
 
     fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue> {
@@ -214,6 +245,42 @@ impl SearchNumeric for IndexSnapshot {
         }
 
         None
+    }
+
+    fn numeric_top(
+        &self,
+        xpath: XPathId,
+        k: usize,
+        descending: bool,
+    ) -> Vec<(DocId, NumericValue)> {
+        let mut doc_ids: Vec<DocId> = self
+            .mem
+            .numeric_top(xpath, k, descending)
+            .into_iter()
+            .map(|(doc_id, _)| doc_id)
+            .collect();
+        for segment in self.segments.iter() {
+            doc_ids.extend(
+                segment
+                    .numeric_top(xpath, k, descending)
+                    .into_iter()
+                    .map(|(doc_id, _)| doc_id),
+            );
+        }
+        doc_ids.sort_unstable();
+        doc_ids.dedup();
+
+        let mut merged: Vec<(DocId, NumericValue)> = doc_ids
+            .into_iter()
+            .filter(|doc_id| !self.deleted.contains(*doc_id))
+            .filter_map(|doc_id| self.numeric_value(xpath, doc_id).map(|v| (doc_id, v)))
+            .collect();
+        merged.sort_by_key(|(_, v)| *v);
+        if descending {
+            merged.reverse();
+        }
+        merged.truncate(k);
+        merged
     }
 
     fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
@@ -237,17 +304,13 @@ impl SearchNumeric for IndexSnapshot {
 
 impl SearchStats for IndexSnapshot {
     fn doc_count(&self, xpath: XPathId) -> u64 {
-        let raw =
-            self.mem.doc_count(xpath) +
-            self.segments
+        let raw = self.mem.doc_count(xpath)
+            + self
+                .segments
                 .iter()
                 .map(|s| s.doc_count(xpath))
                 .sum::<u64>();
-        let deleted = self.deleted
-            .iter()
-            .filter(|&doc_id| self.doc_len(doc_id, xpath).is_some())
-            .count() as u64;
-        raw.saturating_sub(deleted)
+        raw.saturating_sub(self.deleted_totals(xpath).0)
     }
 
     fn doc_len(&self, doc_id: DocId, xpath: XPathId) -> Option<u32> {
@@ -255,7 +318,9 @@ impl SearchStats for IndexSnapshot {
             return Some(len);
         }
         for segment in self.segments.iter().rev() {
-            if let Some((lo, hi)) = segment.doc_range() && (doc_id < lo || doc_id > hi) {
+            if let Some((lo, hi)) = segment.doc_range()
+                && (doc_id < lo || doc_id > hi)
+            {
                 continue;
             }
             if let Some(len) = segment.doc_len(doc_id, xpath) {
@@ -266,18 +331,13 @@ impl SearchStats for IndexSnapshot {
     }
 
     fn total_doc_len(&self, xpath: XPathId) -> u64 {
-        let raw =
-            self.mem.total_doc_len(xpath) +
-            self.segments
+        let raw = self.mem.total_doc_len(xpath)
+            + self
+                .segments
                 .iter()
                 .map(|s| s.total_doc_len(xpath))
                 .sum::<u64>();
-        let deleted: u64 = self.deleted
-            .iter()
-            .filter_map(|doc_id| self.doc_len(doc_id, xpath))
-            .map(u64::from)
-            .sum();
-        raw.saturating_sub(deleted)
+        raw.saturating_sub(self.deleted_totals(xpath).1)
     }
 
     fn doc_range(&self) -> Option<(DocId, DocId)> {
@@ -299,13 +359,14 @@ impl SearchStats for IndexSnapshot {
 impl IndexSnapshot {
     pub fn new(
         mem: Arc<MemIndex>,
-        segments: Arc<Vec<Arc<dyn SearchReader + Send + Sync>>>,
-        deleted: Arc<DeleteSet>
+      segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
+        deleted: Arc<DeleteSet>,
     ) -> Self {
         Self {
             mem,
             segments,
             deleted,
+            deleted_totals: Arc::default(),
             vectors: Arc::default(),
         }
     }
@@ -315,16 +376,36 @@ impl IndexSnapshot {
         postings
     }
 
-    fn apply_deletes_to_bitset(&self, mut bitset: RoaringTreemap) -> RoaringTreemap {
-        self.deleted.remove_from(&mut bitset);
-        bitset
+    // fn apply_deletes_to_bitset(&self, mut bitset: RoaringTreemap) -> RoaringTreemap {
+    //     self.deleted.remove_from(&mut bitset);
+    //     bitset
+    // }
+        /// How many deleted documents have the field, and their total length in it.
+    fn deleted_totals(&self, xpath: XPathId) -> (u64, u64) {
+        if self.deleted.is_empty() {
+            return (0, 0);
+        }
+        // only a cache: after a panic elsewhere its values are still right, or get recomputed
+        let mut cache = self
+            .deleted_totals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *cache.entry(xpath).or_insert_with(|| {
+            self.deleted
+                .iter()
+                .filter_map(|doc_id| self.doc_len(doc_id, xpath))
+                .fold((0, 0), |(count, len), doc_len| {
+                    (count.saturating_add(1), len.saturating_add(u64::from(doc_len)))
+                })
+        })
     }
-
     #[timed(search)]
+    #[must_use]
     pub fn lookup(&self, term: &str, xpath: XPathId) -> PostingList {
         let mem_list = self.mem.lookup(term, xpath); // Option<&PostingList> — no clone
 
-        let mut segment_lists: Vec<PostingList> = self.segments
+        let mut segment_lists: Vec<PostingList> = self
+            .segments
             .iter()
             .map(|segment| segment.lookup(term, xpath))
             .collect();
@@ -343,12 +424,14 @@ impl IndexSnapshot {
     }
 
     #[timed(search)]
+    #[must_use]
     pub fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
         let terms = self.pattern_terms(prefix, xpath, |_| true);
         self.union_terms(&terms, xpath)
     }
 
     #[timed(search)]
+    #[must_use]
     pub fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
         let terms = self.pattern_terms(pattern.prefix(), xpath, |term| pattern.matches(term));
         self.union_terms(&terms, xpath)
@@ -357,12 +440,12 @@ impl IndexSnapshot {
         &self,
         prefix: &str,
         xpath: XPathId,
-        keep: impl Fn(&str) -> bool
+        keep: impl Fn(&str) -> bool,
     ) -> Vec<String> {
         let mut freq: HashMap<String, u32> = HashMap::new();
-        let sources = std::iter
-            ::once(&*self.mem as &dyn SearchReader)
-            .chain(self.segments.iter().map(|s| &**s as &dyn SearchReader));
+         let mem: &dyn SearchReader = &*self.mem;
+        let sources = std::iter::once(mem)
+            .chain(self.segments.iter().map(|s| -> &dyn SearchReader { &**s }));
         for source in sources {
             for (term, df) in source.prefix_terms(prefix, xpath) {
                 if keep(&term) {
@@ -373,10 +456,7 @@ impl IndexSnapshot {
         let mut terms: Vec<(String, u32)> = freq.into_iter().collect();
         terms.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         terms.truncate(crate::wildcard::MAX_PATTERN_TERMS);
-        terms
-            .into_iter()
-            .map(|(term, _)| term)
-            .collect()
+        terms.into_iter().map(|(term, _)| term).collect()
     }
 
     /// Union of the postings of `terms` from memory and every segment, deletes removed.
@@ -392,6 +472,7 @@ impl IndexSnapshot {
     }
 
     #[timed(search)]
+    #[must_use]
     pub fn lookup_fuzzy(&self, term: &str, xpath: XPathId, opts: FuzzyOptions) -> PostingList {
         let mut lists = Vec::new();
 
@@ -404,13 +485,19 @@ impl IndexSnapshot {
         self.apply_deletes(union_many(lists.iter()))
     }
     //vectors
+    #[must_use]
     pub fn with_vectors(mut self, vectors: Arc<Vec<SegmentVectors>>) -> Self {
         self.vectors = vectors;
         self
     }
     /// Vector files of the published segments.
+    #[must_use]
     pub fn vectors(&self) -> &[SegmentVectors] {
         &self.vectors
+    }
+    #[must_use]
+    pub fn deleted(&self) -> &DeleteSet{
+        &self.deleted
     }
 
     /// Exact vector search over the published segments. `query` must be L2-normalized.
@@ -419,7 +506,7 @@ impl IndexSnapshot {
         xpath: XPathId,
         query: &[f32],
         k: usize,
-        allowed: Option<&RoaringTreemap>
+        allowed: Option<&RoaringTreemap>,
     ) -> std::io::Result<Vec<VectorHit>> {
         let filter = VectorFilter::new(&self.deleted, allowed);
         search_segments(&self.vectors, xpath, query, k, &filter)
@@ -450,7 +537,11 @@ impl IndexSnapshot {
             TermCursor::Union(Box::new(UnionCursor::new(children, &self.deleted)))
         };
 
-        Some(TermCursorInfo { cursor, doc_freq, max_weight })
+        Some(TermCursorInfo {
+            cursor,
+            doc_freq,
+            max_weight,
+        })
     }
 }
 
@@ -460,6 +551,7 @@ pub struct SharedIndexSnapshot {
 }
 
 impl SharedIndexSnapshot {
+    #[must_use]
     pub fn new(snapshot: IndexSnapshot) -> Self {
         Self {
             inner: Arc::new(ArcSwap::new(Arc::new(snapshot))),
@@ -470,6 +562,7 @@ impl SharedIndexSnapshot {
         self.inner.store(Arc::new(IndexSnapshot::default()));
     }
 
+    #[must_use]
     pub fn empty() -> Self {
         Self::new(IndexSnapshot::default())
     }
@@ -478,6 +571,7 @@ impl SharedIndexSnapshot {
         self.inner.store(Arc::new(snapshot));
     }
 
+    #[must_use]
     pub fn get(&self) -> Arc<IndexSnapshot> {
         self.inner.load_full()
     }
