@@ -4,7 +4,10 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use core_index::analyzer::text_analyzer::Analyzer;
-use core_index::fuzzy::{DEFAULT_MAX_EXPANSIONS, DEFAULT_PREFIX_LENGTH, FuzzyExpansion, FuzzyOptions, FuzzySpec, TYPO_MAX_DOC_FREQ, TYPO_RATIO, select_expansions};
+use core_index::fuzzy::{
+    DEFAULT_MAX_EXPANSIONS, DEFAULT_PREFIX_LENGTH, FuzzyExpansion, FuzzyOptions, FuzzySpec,
+    TYPO_MAX_DOC_FREQ, TYPO_RATIO, select_expansions,
+};
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use core_index::types::{DocId, XPathId};
 use core_protocol::command_response_definitions::Fuzziness;
@@ -24,7 +27,7 @@ use super::rank::decay_score;
 // A fuzzy query with more words than this matches nothing (one bit per word is tracked).
 pub(super) const MAX_FUZZY_WORDS: usize = 64;
 
-impl<'a, I> QueryExecutor<'a, I>
+impl<I> QueryExecutor<'_, I>
 where
     I: SearchIndex + SearchStats + SearchNumeric,
 {
@@ -212,7 +215,12 @@ where
     /// The document count of the likely correction when `word` looks like a typo: the word is
     /// rare, and a candidate within the fuzzy edits is far more common ("holand", a few villages,
     /// next to "holland"). `None` for an unknown word (fuzzy's case already) and a common one.
-    pub(super) fn likely_typo(&self, word: &str, xpaths: &[XPathId], spec: FuzzySpec) -> Option<u32> {
+    pub(super) fn likely_typo(
+        &self,
+        word: &str,
+        xpaths: &[XPathId],
+        spec: FuzzySpec,
+    ) -> Option<u32> {
         let own = xpaths
             .iter()
             .map(|&xpath| self.term_doc_freq(word, xpath))

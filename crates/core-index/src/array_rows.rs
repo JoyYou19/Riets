@@ -21,7 +21,10 @@ impl ArrayRowAllocator {
         Self { next }
     }
 
-     #[allow(clippy::expect_used, reason = "2^63 array row ids cannot be exhausted in practice")]
+    #[allow(
+        clippy::expect_used,
+        reason = "2^63 array row ids cannot be exhausted in practice"
+    )]
     pub const fn alloc(&mut self) -> ArrayRowId {
         let id = self.next;
         self.next = ArrayRowId(

@@ -10,7 +10,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use core_graph::{GraphRecord, GraphStore, encode_snapshot, read_snapshot_file, write_snapshot_file};
+use core_graph::{
+    GraphRecord, GraphStore, encode_snapshot, read_snapshot_file, write_snapshot_file,
+};
 use core_storage::wal::{SyncMode, Wal};
 use parking_lot::{Mutex, RwLock};
 
@@ -45,7 +47,7 @@ impl GraphJournal {
         let folder = database_root.join(GRAPH_FOLDER_NAME);
         fs::create_dir_all(&folder)?;
         let wal = Wal::open(folder.join(WAL_FOLDER_NAME), sync_mode)?;
-       let journal = Self {
+        let journal = Self {
             folder,
             wal,
             records_since_snapshot: AtomicU64::new(0),
@@ -85,13 +87,16 @@ impl GraphJournal {
                 continue; // already in the snapshot; left over from a crash before cleanup
             }
             let record = GraphRecord::decode(&payload).map_err(|error| {
-                invalid_data(format!("graph WAL segment {segment}, record {record_number}: {error}"))
+                invalid_data(format!(
+                    "graph WAL segment {segment}, record {record_number}: {error}"
+                ))
             })?;
             // an apply error here is the same one the live graph got: skip it the same way
             let _apply_result = record.apply(&mut graph);
             replayed_records = replayed_records.saturating_add(record.change_count());
         }
-        self.records_since_snapshot.store(replayed_records, Ordering::Relaxed);
+        self.records_since_snapshot
+            .store(replayed_records, Ordering::Relaxed);
         Ok(graph)
     }
 
@@ -100,7 +105,8 @@ impl GraphJournal {
     /// successful append, the record stays in the WAL and is skipped the same way on load.
     pub fn append(&self, record: &GraphRecord) -> io::Result<()> {
         self.wal.append(&record.encode())?;
-        self.records_since_snapshot.fetch_add(record.change_count(), Ordering::Relaxed);
+        self.records_since_snapshot
+            .fetch_add(record.change_count(), Ordering::Relaxed);
         Ok(())
     }
 
@@ -159,9 +165,13 @@ impl GraphJournal {
     fn snapshot_path(&self) -> PathBuf {
         self.folder.join(SNAPSHOT_FILE_NAME)
     }
-        /// Writes every explicit edge to `<backup_folder>/graph/explicit_edges.bin`. The WAL is
+    /// Writes every explicit edge to `<backup_folder>/graph/explicit_edges.bin`. The WAL is
     /// not touched. Blocking: run it off async threads.
-    pub fn write_graph_backup(&self, graph: &RwLock<GraphStore>, backup_folder: &Path) -> io::Result<u64> {
+    pub fn write_graph_backup(
+        &self,
+        graph: &RwLock<GraphStore>,
+        backup_folder: &Path,
+    ) -> io::Result<u64> {
         let (snapshot_bytes, explicit_edge_count) = {
             let graph = graph.read();
             (encode_snapshot(&graph, 0), graph.explicit_edges().count())
@@ -183,7 +193,10 @@ impl GraphJournal {
         };
         let explicit_edge_count =
             u64::try_from(backed_up_graph.explicit_edges().count()).unwrap_or(u64::MAX);
-        write_snapshot_file(&self.restore_prepared_path(), &encode_snapshot(&backed_up_graph, 0))?;
+        write_snapshot_file(
+            &self.restore_prepared_path(),
+            &encode_snapshot(&backed_up_graph, 0),
+        )?;
         Ok(explicit_edge_count)
     }
 
@@ -207,11 +220,18 @@ impl GraphJournal {
         let _snapshot_guard = self.snapshot_lock.lock();
         let committed_path = self.restore_committed_path();
         let restored_graph = read_snapshot_file(&committed_path)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound,
-                format!("{} is missing", committed_path.display())))?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{} is missing", committed_path.display()),
+                )
+            })?
             .graph;
         let closed_segment = self.wal.rotate()?;
-        write_snapshot_file(&self.snapshot_path(), &encode_snapshot(&restored_graph, closed_segment))?;
+        write_snapshot_file(
+            &self.snapshot_path(),
+            &encode_snapshot(&restored_graph, closed_segment),
+        )?;
         self.wal.remove_through(closed_segment)?;
         self.records_since_snapshot.store(0, Ordering::Relaxed);
         fs::remove_file(&committed_path)?;
@@ -225,7 +245,6 @@ impl GraphJournal {
     fn restore_committed_path(&self) -> PathBuf {
         self.folder.join(RESTORE_COMMITTED_FILE_NAME)
     }
-
 }
 
 fn invalid_data(message: String) -> io::Error {
@@ -240,12 +259,15 @@ fn remove_file_if_exists(path: &Path) -> io::Result<()> {
 
 fn sync_folder(folder: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    { fs::File::open(folder)?.sync_all() }
+    {
+        fs::File::open(folder)?.sync_all()
+    }
     #[cfg(not(unix))]
-    { let _ = folder; Ok(()) }
+    {
+        let _ = folder;
+        Ok(())
+    }
 }
-
-
 
 //stupid tests
 #[cfg(test)]
@@ -253,7 +275,8 @@ mod tests {
     use super::*;
 
     fn test_folder(test_name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("graph-journal-{}-{test_name}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("graph-journal-{}-{test_name}", std::process::id()));
         drop(fs::remove_dir_all(&folder));
         assert!(fs::create_dir_all(&folder).is_ok());
         folder
@@ -270,7 +293,12 @@ mod tests {
     }
 
     fn unlink(from: &str, to: &str) -> GraphRecord {
-        GraphRecord::Unlink { from: from.to_owned(), to: to.to_owned(), relation: "KNOWS".to_owned(), edge_key: None }
+        GraphRecord::Unlink {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            relation: "KNOWS".to_owned(),
+            edge_key: None,
+        }
     }
 
     /// Writes a record and applies it, the way `ShardManager` will.
@@ -281,8 +309,11 @@ mod tests {
     }
 
     fn targets_of(graph: &GraphStore, from: &str) -> Vec<String> {
-        let mut targets: Vec<String> =
-            graph.outgoing(from, None).iter().map(|edge| edge.other_id.to_owned()).collect();
+        let mut targets: Vec<String> = graph
+            .outgoing(from, None)
+            .iter()
+            .map(|edge| edge.other_id.to_owned())
+            .collect();
         targets.sort();
         targets
     }
@@ -290,7 +321,9 @@ mod tests {
     fn reopen(root: &Path) -> GraphStore {
         let journal = GraphJournal::open(root, SyncMode::Manual);
         assert!(journal.is_ok());
-        journal.and_then(|journal| journal.load()).unwrap_or_default()
+        journal
+            .and_then(|journal| journal.load())
+            .unwrap_or_default()
     }
 
     #[test]
@@ -305,7 +338,9 @@ mod tests {
     fn wal_only_replays_after_reopen() {
         let root = test_folder("wal-only");
         {
-            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+                return;
+            };
             let graph = RwLock::new(GraphStore::new());
             write(&journal, &graph, &link("p1", "p2"));
             write(&journal, &graph, &link("p1", "p3"));
@@ -319,15 +354,22 @@ mod tests {
     fn snapshot_then_more_records_survive_reopen_and_old_segments_are_removed() {
         let root = test_folder("snapshot");
         {
-            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+                return;
+            };
             let graph = RwLock::new(GraphStore::new());
             write(&journal, &graph, &link("p1", "p2"));
             write(&journal, &graph, &link("p1", "p3"));
             assert!(matches!(journal.take_snapshot(&graph), Ok(true)));
             write(&journal, &graph, &unlink("p1", "p3"));
             write(&journal, &graph, &link("p1", "p4"));
-            let segments = fs::read_dir(root.join(GRAPH_FOLDER_NAME).join(WAL_FOLDER_NAME)).map(Iterator::count);
-            assert_eq!(segments.ok(), Some(1), "the segment covered by the snapshot is deleted");
+            let segments = fs::read_dir(root.join(GRAPH_FOLDER_NAME).join(WAL_FOLDER_NAME))
+                .map(Iterator::count);
+            assert_eq!(
+                segments.ok(),
+                Some(1),
+                "the segment covered by the snapshot is deleted"
+            );
         }
         assert_eq!(targets_of(&reopen(&root), "p1"), vec!["p2", "p4"]);
         drop(fs::remove_dir_all(&root));
@@ -336,7 +378,9 @@ mod tests {
     #[test]
     fn snapshot_with_nothing_new_is_skipped() {
         let root = test_folder("nothing-new");
-        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+            return;
+        };
         let graph = RwLock::new(GraphStore::new());
         assert!(matches!(journal.take_snapshot(&graph), Ok(false)));
         write(&journal, &graph, &link("p1", "p2"));
@@ -351,7 +395,9 @@ mod tests {
         let root = test_folder("leftover-segments");
         let graph_folder = root.join(GRAPH_FOLDER_NAME);
         {
-            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+                return;
+            };
             let graph = RwLock::new(GraphStore::new());
             write(&journal, &graph, &link("p1", "p2"));
             write(&journal, &graph, &unlink("p1", "p2"));
@@ -363,7 +409,9 @@ mod tests {
         }
         // replaying segment 1 again on top of the snapshot would still give p3 only, but the
         // load must skip it: the count of replayed records shows it did
-        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+            return;
+        };
         let loaded = journal.load().unwrap_or_default();
         assert_eq!(targets_of(&loaded, "p1"), vec!["p3"]);
         assert!(!journal.wants_snapshot());
@@ -375,7 +423,9 @@ mod tests {
     fn clear_survives_reopen_and_the_journal_keeps_working() {
         let root = test_folder("clear");
         {
-            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+                return;
+            };
             let graph = RwLock::new(GraphStore::new());
             write(&journal, &graph, &link("p1", "p2"));
             assert!(matches!(journal.take_snapshot(&graph), Ok(true)));
@@ -397,7 +447,9 @@ mod tests {
     fn crash_after_clear_record_but_before_reset_still_loads_empty() {
         let root = test_folder("clear-crash");
         {
-            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+                return;
+            };
             let graph = RwLock::new(GraphStore::new());
             write(&journal, &graph, &link("p1", "p2"));
             assert!(matches!(journal.take_snapshot(&graph), Ok(true)));
@@ -413,7 +465,9 @@ mod tests {
     fn damaged_snapshot_stops_the_load() {
         let root = test_folder("damaged");
         {
-            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+                return;
+            };
             let graph = RwLock::new(GraphStore::new());
             write(&journal, &graph, &link("p1", "p2"));
             assert!(matches!(journal.take_snapshot(&graph), Ok(true)));
@@ -424,8 +478,14 @@ mod tests {
             *last_byte ^= 1;
         }
         assert!(fs::write(&snapshot_path, bytes).is_ok());
-        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
-        assert!(journal.load().is_err_and(|error| error.kind() == io::ErrorKind::InvalidData));
+        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+            return;
+        };
+        assert!(
+            journal
+                .load()
+                .is_err_and(|error| error.kind() == io::ErrorKind::InvalidData)
+        );
         drop(fs::remove_dir_all(&root));
     }
 
@@ -433,7 +493,9 @@ mod tests {
     fn removed_wal_folder_with_a_snapshot_is_reported() {
         let root = test_folder("wal-removed");
         {
-            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+                return;
+            };
             let graph = RwLock::new(GraphStore::new());
             write(&journal, &graph, &link("p1", "p2"));
             assert!(matches!(journal.take_snapshot(&graph), Ok(true)));
@@ -441,8 +503,14 @@ mod tests {
             assert!(matches!(journal.take_snapshot(&graph), Ok(true)));
         }
         assert!(fs::remove_dir_all(root.join(GRAPH_FOLDER_NAME).join(WAL_FOLDER_NAME)).is_ok());
-        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
-        assert!(journal.load().is_err_and(|error| error.kind() == io::ErrorKind::InvalidData));
+        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+            return;
+        };
+        assert!(
+            journal
+                .load()
+                .is_err_and(|error| error.kind() == io::ErrorKind::InvalidData)
+        );
         drop(fs::remove_dir_all(&root));
     }
 
@@ -450,7 +518,9 @@ mod tests {
     fn a_record_that_failed_to_apply_is_skipped_on_load() {
         let root = test_folder("apply-error");
         {
-            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+            let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+                return;
+            };
             let graph = RwLock::new(GraphStore::new());
             write(&journal, &graph, &link("p1", "p2"));
             // a self-link can't be applied; written anyway to stand for any apply error
@@ -466,9 +536,13 @@ mod tests {
     #[test]
     fn wants_snapshot_after_the_threshold() {
         let root = test_folder("threshold");
-        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
+        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else {
+            return;
+        };
         assert!(!journal.wants_snapshot());
-        journal.records_since_snapshot.store(SNAPSHOT_EVERY_RECORDS, Ordering::Relaxed);
+        journal
+            .records_since_snapshot
+            .store(SNAPSHOT_EVERY_RECORDS, Ordering::Relaxed);
         assert!(journal.wants_snapshot());
         drop(fs::remove_dir_all(&root));
     }

@@ -1,14 +1,14 @@
 use std::io;
 
-use bitpacking::{ BitPacker, BitPacker4x };
+use bitpacking::{BitPacker, BitPacker4x};
 
 use crate::{
     disk::{
-        codec::{ DecodedBlock, decode_block, read_var_u32, skip_varints },
-        format::{ SKIP_ENTRY_LEN, SkipEntry },
+        codec::{DecodedBlock, decode_block, read_var_u32, skip_varints},
+        format::{SKIP_ENTRY_LEN, SkipEntry},
     },
     term_dict::TermMeta,
-    types::{ DocId, position_start },
+    types::{DocId, position_start},
 };
 
 fn invalid(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
@@ -29,14 +29,16 @@ fn decode_positions(
     start: usize,
     before: usize,
     freq: u32,
-    out: &mut Vec<u32>
+    out: &mut Vec<u32>,
 ) -> io::Result<()> {
     let mut at = start;
     skip_varints(positions, &mut at, before)?;
     let mut position = 0u32;
     for _ in 0..freq {
         let delta = read_var_u32(positions, &mut at)?;
-        position = position.checked_add(delta).ok_or_else(|| invalid("position overflow"))?;
+        position = position
+            .checked_add(delta)
+            .ok_or_else(|| invalid("position overflow"))?;
         out.push(position);
     }
     Ok(())
@@ -67,7 +69,13 @@ impl<'a> TermRegion<'a> {
         let (blocks, rest) = rest.split_at_checked(blocks_len).ok_or_else(truncated)?;
         let (positions, offsets) = rest.split_at_checked(positions_len).ok_or_else(truncated)?;
 
-        Ok(Self { skip_table, blocks, positions, offsets, block_count })
+        Ok(Self {
+            skip_table,
+            blocks,
+            positions,
+            offsets,
+            block_count,
+        })
     }
 }
 
@@ -140,7 +148,9 @@ impl<'a> BlockCursor<'a> {
 
         let entry = SkipEntry::read_at(self.region.skip_table, index)?;
         let start = usize::try_from(entry.block_start_offset).map_err(invalid)?;
-        let bytes = self.region.blocks
+        let bytes = self
+            .region
+            .blocks
             .get(start..)
             .ok_or_else(|| invalid("block offset past blocks area"))?;
         let block = self.block.get_or_insert_with(Box::default);
@@ -298,7 +308,8 @@ impl<'a> BlockCursor<'a> {
             return Ok(false);
         }
         self.ensure_positions_decoded()?;
-        while self.position_cache
+        while self
+            .position_cache
             .get(self.position_index)
             .is_some_and(|&p| position_start(p) < target)
         {
@@ -317,18 +328,30 @@ impl<'a> BlockCursor<'a> {
         if !self.position_cache.is_empty() || self.term_freq() == 0 || self.exhausted {
             return Ok(()); // term_freq() also loads the block
         }
-        let Some((freq, before)) = self.block
+        let Some((freq, before)) = self
+            .block
             .as_ref()
-            .and_then(|b| freq_and_before(&b.term_freq, self.slot)) else {
+            .and_then(|b| freq_and_before(&b.term_freq, self.slot))
+        else {
             return Ok(());
         };
         let start = usize::try_from(self.entry.positions_start_offset).map_err(invalid)?;
-        decode_positions(self.region.positions, start, before, freq, &mut self.position_cache)
+        decode_positions(
+            self.region.positions,
+            start,
+            before,
+            freq,
+            &mut self.position_cache,
+        )
     }
 
     fn decode_current_positions(&self, out: &mut Vec<u32>) -> io::Result<()> {
         out.clear();
-        let Some(block) = self.block.as_ref().filter(|_| !self.exhausted && self.loaded) else {
+        let Some(block) = self
+            .block
+            .as_ref()
+            .filter(|_| !self.exhausted && self.loaded)
+        else {
             return Ok(());
         };
         let Some((freq, before)) = freq_and_before(&block.term_freq, self.slot) else {
@@ -353,9 +376,7 @@ impl<'a> BlockCursor<'a> {
             offsets
                 .get(index)
                 .map(|&flag| flag != 0)
-                .ok_or_else(||
-                    io::Error::new(io::ErrorKind::UnexpectedEof, "missing offsets flag")
-                )
+                .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "missing offsets flag"))
         };
 
         let (Some(earlier), Some(&current_freq)) = (
@@ -379,7 +400,9 @@ impl<'a> BlockCursor<'a> {
             for _ in 0..current_freq {
                 let start = read_var_u32(offsets, &mut at)?;
                 let len = read_var_u32(offsets, &mut at)?;
-                let end = start.checked_add(len).ok_or_else(|| invalid("offset overflow"))?;
+                let end = start
+                    .checked_add(len)
+                    .ok_or_else(|| invalid("offset overflow"))?;
                 out.push((start, end));
             }
         }

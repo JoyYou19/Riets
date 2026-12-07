@@ -5,18 +5,21 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
-use core_protocol::command_response_definitions::{Command, GraphEdgesCommand, GraphShortestPathCommand, GraphTraverseCommand, LinkCommand, UnlinkCommand};
+use core_protocol::command_response_definitions::{
+    Command, GraphEdgesCommand, GraphShortestPathCommand, GraphTraverseCommand, LinkCommand,
+    UnlinkCommand,
+};
 use core_protocol::errors::CorelamoError;
 use core_timing::timed;
 
+use super::{check_permission, require_body};
 use crate::AppState;
 use crate::http_response::{BatchOutcome, HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
 
 //GRAPH METHODS
 #[timed(modifying_documents)]
-pub(crate) async fn link_handler(
+pub async fn link_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -57,11 +60,13 @@ pub(crate) async fn link_handler(
         outcome.succeeded_count(),
         outcome.failed_count()
     );
-    outcome.into_ok(StatusCode::OK, title, &db_name, &ctx).into_response()
+    outcome
+        .into_ok(StatusCode::OK, title, &db_name, &ctx)
+        .into_response()
 }
 
 #[timed(modifying_documents)]
-pub(crate) async fn unlink_handler(
+pub async fn unlink_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -102,11 +107,13 @@ pub(crate) async fn unlink_handler(
         outcome.succeeded_count(),
         outcome.failed_count()
     );
-    outcome.into_ok(StatusCode::OK, title, &db_name, &ctx).into_response()
+    outcome
+        .into_ok(StatusCode::OK, title, &db_name, &ctx)
+        .into_response()
 }
 
 #[timed(retrieve_opps)]
-pub(crate) async fn graph_edges_handler(
+pub async fn graph_edges_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -137,13 +144,14 @@ pub(crate) async fn graph_edges_handler(
     }
     match handle.graph_edges(&command).await {
         Ok(response) => {
-            HttpOk::with_response(format!("{} edge(s)", response.edges.len()), response, &ctx).into_response()
+            HttpOk::with_response(format!("{} edge(s)", response.edges.len()), response, &ctx)
+                .into_response()
         }
         Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 #[timed(retrieve_opps)]
-pub(crate) async fn graph_traverse_handler(
+pub async fn graph_traverse_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -173,14 +181,17 @@ pub(crate) async fn graph_traverse_handler(
         .into_response();
     }
     match handle.graph_traverse(&command).await {
-        Ok(response) => {
-            HttpOk::with_response(format!("reached {} document(s)", response.reached.len()), response, &ctx).into_response()
-        }
+        Ok(response) => HttpOk::with_response(
+            format!("reached {} document(s)", response.reached.len()),
+            response,
+            &ctx,
+        )
+        .into_response(),
         Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
 }
 #[timed(retrieve_opps)]
-pub(crate) async fn graph_shortest_path_handler(
+pub async fn graph_shortest_path_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -210,7 +221,7 @@ pub(crate) async fn graph_shortest_path_handler(
         .into_response();
     }
     match handle.graph_shortest_path(&command).await {
-       Ok(response) => {
+        Ok(response) => {
             let title = response.path.as_ref().map_or_else(
                 || "no path found".to_owned(),
                 |path| format!("path of {} edge(s)", path.len().saturating_sub(1)),

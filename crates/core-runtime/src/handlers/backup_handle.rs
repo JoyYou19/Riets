@@ -10,13 +10,13 @@ use core_timing::timed;
 use simd_json::json;
 use slog::{error, o};
 
+use super::check_permission;
 use crate::AppState;
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::check_permission;
 
 #[timed(backup)]
-pub(crate) async fn backup_handler(
+pub async fn backup_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -47,7 +47,7 @@ pub(crate) async fn backup_handler(
 }
 
 #[timed(backup)]
-pub(crate) async fn backup_incremental_handler(
+pub async fn backup_incremental_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -97,7 +97,7 @@ pub(crate) async fn backup_incremental_handler(
 }
 
 #[timed(backup)]
-pub(crate) async fn list_backups_handler(
+pub async fn list_backups_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -131,7 +131,7 @@ pub(crate) async fn list_backups_handler(
 }
 
 #[timed(backup)]
-pub(crate) async fn backup_delete_handler(
+pub async fn backup_delete_handler(
     State(state): State<AppState>,
     Path((db_name, backup_id)): Path<(String, String)>,
     Extension(ctx): Extension<RequestContext>,
@@ -171,7 +171,7 @@ pub(crate) async fn backup_delete_handler(
 }
 
 #[timed(restore)]
-pub(crate) async fn backup_restore_handler(
+pub async fn backup_restore_handler(
     State(state): State<AppState>,
     Path((db_name, backup_id)): Path<(String, String)>,
     Extension(ctx): Extension<RequestContext>,

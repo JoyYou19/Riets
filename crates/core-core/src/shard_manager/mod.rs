@@ -6,10 +6,10 @@ mod analyze;
 mod backup_shards;
 mod documents;
 mod graph;
+mod graph_reads;
 mod lifecycle;
 mod search;
 mod settings;
-mod graph_reads;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -25,13 +25,13 @@ use core_protocol::errors::CorelamoError;
 use core_query::dictionary::SynonymManager;
 use parking_lot::{Mutex, RwLock};
 
-use crate::{DatabaseOptions, shard_for};
 use crate::aggregation::LabelCache;
 use crate::graph_journal::GraphJournal;
 use crate::metrics::DbStats;
 use crate::shard_db::DatabaseStats;
 use crate::shard_manager_helpers::{WriteReport, mark_all_failed, set_request_positions};
 use crate::shard_worker::ShardHandle;
+use crate::{DatabaseOptions, shard_for};
 
 pub struct ShardManager {
     shards: Vec<ShardHandle>,

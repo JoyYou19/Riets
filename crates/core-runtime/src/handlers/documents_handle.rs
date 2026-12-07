@@ -7,19 +7,21 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
-use core_protocol::command_response_definitions::{AnalyzeRequest, Command, DocumentIds, LookupCommand, PartialReplaceCommand, RetrieveResponse};
+use core_protocol::command_response_definitions::{
+    AnalyzeRequest, Command, DocumentIds, LookupCommand, PartialReplaceCommand, RetrieveResponse,
+};
 use core_protocol::errors::CorelamoError;
 use core_timing::timed;
-use simd_json::{OwnedValue, json};
 use simd_json::owned::Object;
+use simd_json::{OwnedValue, json};
 
-use crate::{AppState, doc_parser};
+use super::{check_permission, require_body};
 use crate::http_response::{BatchOutcome, HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
+use crate::{AppState, doc_parser};
 
 #[timed(inserting)]
-pub(crate) async fn insert_handler(
+pub async fn insert_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -105,7 +107,7 @@ pub(crate) async fn insert_handler(
 }
 
 #[timed(modifying_documents)]
-pub(crate) async fn upsert_document_handler(
+pub async fn upsert_document_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -193,7 +195,7 @@ pub(crate) async fn upsert_document_handler(
 }
 
 #[timed(modifying_documents)]
-pub(crate) async fn replace_document_handler(
+pub async fn replace_document_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -284,7 +286,7 @@ pub(crate) async fn replace_document_handler(
 }
 
 #[timed(modifying_documents)]
-pub(crate) async fn partial_replace_handler(
+pub async fn partial_replace_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -360,7 +362,7 @@ pub(crate) async fn partial_replace_handler(
 }
 
 #[timed(modifying_documents)]
-pub(crate) async fn delete_document_handler(
+pub async fn delete_document_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -429,7 +431,7 @@ pub(crate) async fn delete_document_handler(
 }
 
 #[timed(retrieve_opps)]
-pub(crate) async fn retrieve_handler(
+pub async fn retrieve_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -506,7 +508,7 @@ pub(crate) async fn retrieve_handler(
 }
 
 #[timed(retrieve_opps)]
-pub(crate) async fn lookup_handler(
+pub async fn lookup_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -553,7 +555,7 @@ pub(crate) async fn lookup_handler(
 }
 
 #[timed(retrieve_opps)]
-pub(crate) async fn analyze_handler(
+pub async fn analyze_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -628,7 +630,7 @@ pub(crate) async fn analyze_handler(
     HttpOk::with_data(format!("analyzed {rescount} document(s)"), data, &ctx).into_response()
 }
 
-pub(crate) async fn get_all_fields_handler(
+pub async fn get_all_fields_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,

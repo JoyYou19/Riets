@@ -16,14 +16,14 @@ use core_timing::timed;
 use simd_json::json;
 use slog::{error, info, o, warn};
 
+use super::{check_permission, require_body};
 use crate::AppState;
 use crate::database_helpers::{normalize_db_name, trash_dir_for, validate_db_name};
 use crate::database_manager::{DbSlot, SlotState};
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
 
-pub(crate) async fn list_databases_handler(
+pub async fn list_databases_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
@@ -68,7 +68,7 @@ pub(crate) async fn list_databases_handler(
 }
 
 #[timed(database_lifecycle)]
-pub(crate) async fn create_database_handler(
+pub async fn create_database_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -185,7 +185,7 @@ fn discard_failed_create(state: &AppState, slot: &DbSlot, db_name: &str) {
 }
 
 #[timed(database_lifecycle)]
-pub(crate) async fn delete_database_handler(
+pub async fn delete_database_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -299,7 +299,7 @@ pub(crate) async fn delete_database_handler(
 }
 
 #[timed(database_lifecycle)]
-pub(crate) async fn rename_database_handler(
+pub async fn rename_database_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -366,7 +366,7 @@ pub(crate) async fn rename_database_handler(
 
     if manager.any_running() {
         return HttpError::from_corelamo(
-            &&CorelamoError::Conflict(format!(
+            &CorelamoError::Conflict(format!(
                 "database '{db_name}' must be stopped before renaming; call stop-database first"
             )),
             &ctx,
@@ -490,7 +490,7 @@ pub(crate) async fn rename_database_handler(
 }
 
 #[timed(database_lifecycle)]
-pub(crate) async fn start_database_handler(
+pub async fn start_database_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -514,7 +514,7 @@ pub(crate) async fn start_database_handler(
 }
 
 #[timed(database_lifecycle)]
-pub(crate) async fn stop_database_handler(
+pub async fn stop_database_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -538,7 +538,7 @@ pub(crate) async fn stop_database_handler(
 }
 
 #[timed(database_lifecycle)]
-pub(crate) async fn restart_database_handler(
+pub async fn restart_database_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -564,7 +564,7 @@ pub(crate) async fn restart_database_handler(
 }
 
 #[timed(database_lifecycle)]
-pub(crate) async fn clear_database_handler(
+pub async fn clear_database_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,

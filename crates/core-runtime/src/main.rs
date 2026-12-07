@@ -246,11 +246,14 @@ async fn shutdown_signal() {
 /// processes at 256, far too few for a database: index segments, WALs, backups and document
 /// reads all hold files. Returns the limit in force afterwards.
 #[cfg(unix)]
-fn raise_open_file_limit() -> std::io::Result<u64> {
-    let mut limits = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+fn raise_open_file_limit() -> io::Result<u64> {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     // SAFETY: getrlimit only writes into the struct it is given, which lives on this stack
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limits) } != 0 {
-        return Err(std::io::Error::last_os_error());
+        return Err(io::Error::last_os_error());
     }
     // macOS refuses a soft limit above kern.maxfilesperproc even when the hard limit is
     // "unlimited", so try the hard limit first, then smaller common values
@@ -258,13 +261,16 @@ fn raise_open_file_limit() -> std::io::Result<u64> {
         if wanted_limit <= limits.rlim_cur || wanted_limit > limits.rlim_max {
             continue;
         }
-        let raised = libc::rlimit { rlim_cur: wanted_limit, rlim_max: limits.rlim_max };
+        let raised = libc::rlimit {
+            rlim_cur: wanted_limit,
+            rlim_max: limits.rlim_max,
+        };
         // SAFETY: setrlimit only reads the struct it is given
         if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) } == 0 {
-            return Ok(u64::from(wanted_limit));
+            return Ok(wanted_limit);
         }
     }
-    Ok(u64::from(limits.rlim_cur))
+    Ok(limits.rlim_cur)
 }
 
 #[cfg(not(unix))]
@@ -593,7 +599,10 @@ async fn run() -> io::Result<()> {
             "/api/databases/{db_name}/disk-usage",
             get(handlers::disk_usage_handler),
         )
-        .route("/api/databases/{db_name}/aggregate", post(handlers::aggregate_handler))
+        .route(
+            "/api/databases/{db_name}/aggregate",
+            post(handlers::aggregate_handler),
+        )
         .route(
             "/api/databases/{db_name}/graph/link",
             post(handlers::link_handler),

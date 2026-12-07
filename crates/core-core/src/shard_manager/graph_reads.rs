@@ -1,16 +1,15 @@
 //! Reading the graph. `graph/edges`: the edges of a set of documents, one step out, in or both
-//! ways, with the documents at the other ends 
+//! ways, with the documents at the other ends
 use std::collections::HashMap as StdHashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use ahash::{HashMap, HashMapExt};
 use core_graph::{EdgeOrigin, EdgeView, GraphStore};
-use core_index::document::policy;
 use core_protocol::command_response_definitions::{
     EdgeDirection, GraphEdgeOut, GraphEdgesCommand, GraphEdgesResponse, GraphShortestPathCommand,
-    GraphShortestPathResponse, GraphTraverseCommand, GraphTraverseResponse, LookupCommand, TotalHits,
-    TraversedNode,
+    GraphShortestPathResponse, GraphTraverseCommand, GraphTraverseResponse, LookupCommand,
+    TotalHits, TraversedNode,
 };
 use core_protocol::document_out::DocumentOut;
 use core_protocol::errors::CorelamoError;
@@ -52,11 +51,14 @@ impl ShardManager {
     /// `graph/edges`: per requested document, its edges in `direction`, filtered by type and by
     /// `where` on the document at the other end, sorted by type, other end and key, and paged
     /// per document so one hub can't fill the whole reply.
-    pub async fn graph_edges(&self, command: &GraphEdgesCommand) -> Result<GraphEdgesResponse, CorelamoError> {
+    pub async fn graph_edges(
+        &self,
+        command: &GraphEdgesCommand,
+    ) -> Result<GraphEdgesResponse, CorelamoError> {
         for shard in &self.shards {
             shard.ensure_readable()?;
         }
-        let target_filters =self.graph_where_filters(command.where_filters.as_ref())?;
+        let target_filters = self.graph_where_filters(command.where_filters.as_ref())?;
         let requested_ids = unique_in_request_order(&command.ids);
 
         let graph = Arc::clone(&self.graph);
@@ -67,13 +69,21 @@ impl ShardManager {
         let offset = command.offset.unwrap_or(0);
         let limit_per_document = command.limit_per_document();
         let edges_per_document = tokio::task::spawn_blocking(move || {
-            let found_per_document = copy_edges(&graph, &ids_for_task, direction, relation_types.as_deref());
+            let found_per_document =
+                copy_edges(&graph, &ids_for_task, direction, relation_types.as_deref());
             let mut target_filter = target_filters
                 .as_ref()
                 .map(|filters| TargetFilter::new(filters, &shards));
             found_per_document
                 .into_iter()
-                .map(|found_edges| page_edges(found_edges, target_filter.as_mut(), offset, limit_per_document))
+                .map(|found_edges| {
+                    page_edges(
+                        found_edges,
+                        target_filter.as_mut(),
+                        offset,
+                        limit_per_document,
+                    )
+                })
                 .collect::<Vec<_>>()
         })
         .await
@@ -109,8 +119,8 @@ impl ShardManager {
                     .iter()
                     .chain(edges.iter().flat_map(|edge| [&edge.from, &edge.to])),
             );
-            self.graph_documents(node_ids, command.return_fields.as_ref()).await?
-            
+            self.graph_documents(node_ids, command.return_fields.as_ref())
+                .await?
         } else {
             Vec::new()
         };
@@ -121,35 +131,49 @@ impl ShardManager {
             nodes,
             with_documents: command.with_documents,
             truncated,
-            total_hits: TotalHits { value: matching_total, more },
+            total_hits: TotalHits {
+                value: matching_total,
+                more,
+            },
         })
     }
     /// `where` of a graph read
     fn graph_where_filters(
         &self,
-        where_filters:Option<&IndexMap<String, OwnedValue>>
-    )-> Result<Option<StdHashMap<String , FieldQuery>>, CorelamoError>{
-        match where_filters{
+        where_filters: Option<&IndexMap<String, OwnedValue>>,
+    ) -> Result<Option<StdHashMap<String, FieldQuery>>, CorelamoError> {
+        match where_filters {
             Some(where_filters) if !where_filters.is_empty() => {
                 let policy = self.policy.read().clone();
-                Ok(Some(resolve_filters(where_filters, &self.analyzer_set.read(), &policy, true)?))
+                Ok(Some(resolve_filters(
+                    where_filters,
+                    &self.analyzer_set.read(),
+                    &policy,
+                    true,
+                )?))
             }
-            _ => Ok(None)
+            _ => Ok(None),
         }
     }
-      /// The documents of `ids` for a graph reply. A placeholder has none and is left out.
+    /// The documents of `ids` for a graph reply. A placeholder has none and is left out.
     async fn graph_documents(
         &self,
         ids: Vec<String>,
         return_fields: Option<&IndexMap<String, bool>>,
     ) -> Result<Vec<(String, DocumentOut)>, CorelamoError> {
-        let lookup_command = LookupCommand { ids, return_fields: return_fields.cloned() };
+        let lookup_command = LookupCommand {
+            ids,
+            return_fields: return_fields.cloned(),
+        };
         Ok(self.lookup(&lookup_command).await?.docs)
     }
     /// `graph/traverse`: walks breadth first from the start documents, up to `max_depth` steps
     /// and `max_nodes` documents. Each document is listed once, at the depth it was first
     /// reached, with the edge it was reached by.
-    pub async fn graph_traverse(&self, command: &GraphTraverseCommand) -> Result<GraphTraverseResponse, CorelamoError> {
+    pub async fn graph_traverse(
+        &self,
+        command: &GraphTraverseCommand,
+    ) -> Result<GraphTraverseResponse, CorelamoError> {
         for shard in &self.shards {
             shard.ensure_readable()?;
         }
@@ -167,18 +191,30 @@ impl ShardManager {
             let mut target_filter = target_filters
                 .as_ref()
                 .map(|filters| TargetFilter::new(filters, &shards));
-            walk_breadth_first(&graph.read(), &shards, &start_ids, &walk, target_filter.as_mut())
+            walk_breadth_first(
+                &graph.read(),
+                &shards,
+                &start_ids,
+                &walk,
+                target_filter.as_mut(),
+            )
         })
         .await
         .map_err(|error| CorelamoError::Internal(format!("graph traverse panicked: {error}")))?;
 
         let nodes = if command.with_documents {
             let reached_ids = reached.iter().map(|node| node.id.clone()).collect();
-            self.graph_documents(reached_ids, command.return_fields.as_ref()).await?
+            self.graph_documents(reached_ids, command.return_fields.as_ref())
+                .await?
         } else {
             Vec::new()
         };
-        Ok(GraphTraverseResponse { reached, nodes, with_documents: command.with_documents, truncated })
+        Ok(GraphTraverseResponse {
+            reached,
+            nodes,
+            with_documents: command.with_documents,
+            truncated,
+        })
     }
     /// `graph/shortest_path`: the shortest path from `from` to `to`, counted in edges, searched
     /// from both ends at once. Several equally short paths: one of them, the same one each time
@@ -199,20 +235,35 @@ impl ShardManager {
         };
         let graph = Arc::clone(&self.graph);
         let shards = self.shards.clone();
-        let (found_path, complete) =
-            tokio::task::spawn_blocking(move || find_shortest_path(&graph.read(), &shards, &search))
-                .await
-                .map_err(|error| CorelamoError::Internal(format!("graph shortest path panicked: {error}")))?;
+        let (found_path, complete) = tokio::task::spawn_blocking(move || {
+            find_shortest_path(&graph.read(), &shards, &search)
+        })
+        .await
+        .map_err(|error| {
+            CorelamoError::Internal(format!("graph shortest path panicked: {error}"))
+        })?;
 
         let (path, edges) = match found_path {
-            Some((path_ids, path_edges)) => (Some(path_ids), path_edges.into_iter().map(edge_out).collect()),
+            Some((path_ids, path_edges)) => (
+                Some(path_ids),
+                path_edges.into_iter().map(edge_out).collect(),
+            ),
             None => (None, Vec::new()),
         };
         let nodes = match (&path, command.with_documents) {
-            (Some(path_ids), true) => self.graph_documents(path_ids.clone(), command.return_fields.as_ref()).await?,
+            (Some(path_ids), true) => {
+                self.graph_documents(path_ids.clone(), command.return_fields.as_ref())
+                    .await?
+            }
             _ => Vec::new(),
         };
-        Ok(GraphShortestPathResponse { path, edges, nodes, with_documents: command.with_documents, complete })
+        Ok(GraphShortestPathResponse {
+            path,
+            edges,
+            nodes,
+            with_documents: command.with_documents,
+            complete,
+        })
     }
 }
 /// What `graph/traverse` follows, and how far.
@@ -234,7 +285,11 @@ fn walk_breadth_first(
 ) -> (Vec<TraversedNode>, bool) {
     let mut reached: Vec<TraversedNode> = start_ids
         .iter()
-        .map(|start_id| TraversedNode { id: start_id.clone(), depth: 0, via: None })
+        .map(|start_id| TraversedNode {
+            id: start_id.clone(),
+            depth: 0,
+            via: None,
+        })
         .collect();
     let mut visited: HashSet<String> = start_ids.iter().cloned().collect();
     let mut frontier: Vec<String> = start_ids.to_vec();
@@ -248,7 +303,12 @@ fn walk_breadth_first(
             if depth > 1 && !document_exists(shards, node_id) {
                 continue;
             }
-            let mut edges = edges_of(graph, node_id, walk.direction, walk.relation_types.as_deref());
+            let mut edges = edges_of(
+                graph,
+                node_id,
+                walk.direction,
+                walk.relation_types.as_deref(),
+            );
             sort_edges(&mut edges);
             for edge in edges {
                 if visited.contains(&edge.other_id) {
@@ -265,7 +325,11 @@ fn walk_breadth_first(
                 let other_id = edge.other_id.clone();
                 visited.insert(other_id.clone());
                 next_frontier.push(other_id.clone());
-                reached.push(TraversedNode { id: other_id, depth, via: Some(edge_out(edge)) });
+                reached.push(TraversedNode {
+                    id: other_id,
+                    depth,
+                    via: Some(edge_out(edge)),
+                });
                 reached_count += 1;
             }
         }
@@ -299,11 +363,19 @@ impl SearchSide {
     fn new(origin: &str, direction: EdgeDirection) -> Self {
         let mut reached = HashMap::new();
         reached.insert(origin.to_owned(), (0, None));
-        Self { origin: origin.to_owned(), direction, reached, frontier: vec![origin.to_owned()], depth: 0 }
+        Self {
+            origin: origin.to_owned(),
+            direction,
+            reached,
+            frontier: vec![origin.to_owned()],
+            depth: 0,
+        }
     }
 
     fn distance_to(&self, node_id: &str) -> usize {
-        self.reached.get(node_id).map_or(usize::MAX, |(distance, _)| *distance)
+        self.reached
+            .get(node_id)
+            .map_or(usize::MAX, |(distance, _)| *distance)
     }
 }
 
@@ -327,7 +399,11 @@ fn find_shortest_path(
 
     while forward.depth + backward.depth < search.max_depth {
         let grow_forward = forward.frontier.len() <= backward.frontier.len();
-        let (growing, other_side) = if grow_forward { (&mut forward, &backward) } else { (&mut backward, &forward) };
+        let (growing, other_side) = if grow_forward {
+            (&mut forward, &backward)
+        } else {
+            (&mut backward, &forward)
+        };
         growing.depth += 1;
         let mut next_frontier = Vec::new();
         let mut meeting_nodes = Vec::new();
@@ -335,7 +411,12 @@ fn find_shortest_path(
             if node_id != growing.origin && !document_exists(shards, &node_id) {
                 continue; // never walk through a placeholder
             }
-            let mut edges = edges_of(graph, &node_id, growing.direction, search.relation_types.as_deref());
+            let mut edges = edges_of(
+                graph,
+                &node_id,
+                growing.direction,
+                search.relation_types.as_deref(),
+            );
             sort_edges(&mut edges);
             for edge in edges {
                 if growing.reached.contains_key(&edge.other_id) {
@@ -347,7 +428,10 @@ fn find_shortest_path(
                 {
                     meeting_nodes.push(other_id.clone());
                 }
-                growing.reached.insert(other_id.clone(), (growing.depth, Some((node_id.clone(), edge))));
+                growing.reached.insert(
+                    other_id.clone(),
+                    (growing.depth, Some((node_id.clone(), edge))),
+                );
                 next_frontier.push(other_id);
                 visited_count += 1;
             }
@@ -356,16 +440,22 @@ fn find_shortest_path(
             }
         }
         // finish the whole level first: of the meetings found in it, the shortest one wins
-        let best_meeting = meeting_nodes
-            .into_iter()
-            .min_by_key(|meeting| forward.distance_to(meeting).saturating_add(backward.distance_to(meeting)));
+        let best_meeting = meeting_nodes.into_iter().min_by_key(|meeting| {
+            forward
+                .distance_to(meeting)
+                .saturating_add(backward.distance_to(meeting))
+        });
         if let Some(meeting) = best_meeting {
             return (Some(join_path(forward, backward, &meeting)), true);
         }
         if next_frontier.is_empty() {
             return (None, true); // this end can't reach anything new: there is no path
         }
-        let growing = if grow_forward { &mut forward } else { &mut backward };
+        let growing = if grow_forward {
+            &mut forward
+        } else {
+            &mut backward
+        };
         growing.frontier = next_frontier;
     }
     (None, true)
@@ -373,7 +463,11 @@ fn find_shortest_path(
 
 /// The path through `meeting`: back from it to `from` on the forward side, then on from it to
 /// `to` on the backward side. Every edge keeps its real direction.
-fn join_path(mut forward: SearchSide, mut backward: SearchSide, meeting: &str) -> (Vec<String>, Vec<FoundEdge>) {
+fn join_path(
+    mut forward: SearchSide,
+    mut backward: SearchSide,
+    meeting: &str,
+) -> (Vec<String>, Vec<FoundEdge>) {
     let mut path_ids = vec![meeting.to_owned()];
     let mut path_edges = Vec::new();
     let mut current = meeting.to_owned();
@@ -411,7 +505,11 @@ struct TargetFilter<'a> {
 
 impl<'a> TargetFilter<'a> {
     fn new(filters: &'a StdHashMap<String, FieldQuery>, shards: &'a [ShardHandle]) -> Self {
-        Self { filters, shards, passing_by_shard: HashMap::new() }
+        Self {
+            filters,
+            shards,
+            passing_by_shard: HashMap::new(),
+        }
     }
 
     /// False for a placeholder: there is no document to match.
@@ -425,44 +523,69 @@ impl<'a> TargetFilter<'a> {
         let filters = self.filters;
         self.passing_by_shard
             .entry(shard_index)
-            .or_insert_with(|| docs_or_all(&shard.shared().snapshot.get(), shard.query_analyzer(), Some(filters)))
+            .or_insert_with(|| {
+                docs_or_all(
+                    &shard.shared().snapshot.get(),
+                    shard.query_analyzer(),
+                    Some(filters),
+                )
+            })
             .contains(internal_id)
     }
 }
 
-fn document_location(shards: &[ShardHandle], document_id: &str) -> Option<(usize, u64)>{
-    let shard_count =u16::try_from(shards.len()).unwrap_or(u16::MAX);
+fn document_location(shards: &[ShardHandle], document_id: &str) -> Option<(usize, u64)> {
+    let shard_count = u16::try_from(shards.len()).unwrap_or(u16::MAX);
     let shard_index = usize::from(shard_for(document_id, shard_count));
     let internal_id = shards
-            .get(shard_index)?
-            .shared()
-            .locations
-            .get(document_id)
-            .map(|location| location.internal_id)?;
-        Some((shard_index, internal_id))
+        .get(shard_index)?
+        .shared()
+        .locations
+        .get(document_id)
+        .map(|location| location.internal_id)?;
+    Some((shard_index, internal_id))
 }
-fn document_exists(shards: &[ShardHandle], document_id: &str) -> bool{
+fn document_exists(shards: &[ShardHandle], document_id: &str) -> bool {
     document_location(shards, document_id).is_some()
 }
-fn copy_edges(graph: &RwLock<GraphStore>, requested_ids: &[String], direction: EdgeDirection,
-              relation_types: Option<&[String]>) -> Vec<Vec<FoundEdge>> {
+fn copy_edges(
+    graph: &RwLock<GraphStore>,
+    requested_ids: &[String],
+    direction: EdgeDirection,
+    relation_types: Option<&[String]>,
+) -> Vec<Vec<FoundEdge>> {
     let graph = graph.read();
-    requested_ids.iter().map(|document_id| edges_of(&graph, document_id, direction, relation_types)).collect()
+    requested_ids
+        .iter()
+        .map(|document_id| edges_of(&graph, document_id, direction, relation_types))
+        .collect()
 }
 
 /// One document's edges in `direction`, of the wanted types, copied out of the graph.
-fn edges_of(graph: &GraphStore, document_id: &str, direction: EdgeDirection,
-            relation_types: Option<&[String]>) -> Vec<FoundEdge> {
+fn edges_of(
+    graph: &GraphStore,
+    document_id: &str,
+    direction: EdgeDirection,
+    relation_types: Option<&[String]>,
+) -> Vec<FoundEdge> {
     let mut found_edges = Vec::new();
     if matches!(direction, EdgeDirection::Out | EdgeDirection::Both) {
-        found_edges.extend(graph.outgoing(document_id, None).iter()
-            .filter(|edge| is_wanted_type(edge.relation, relation_types))
-            .map(|edge| found_edge(edge, document_id, edge.other_id)));
+        found_edges.extend(
+            graph
+                .outgoing(document_id, None)
+                .iter()
+                .filter(|edge| is_wanted_type(edge.relation, relation_types))
+                .map(|edge| found_edge(edge, document_id, edge.other_id)),
+        );
     }
     if matches!(direction, EdgeDirection::In | EdgeDirection::Both) {
-        found_edges.extend(graph.incoming(document_id, None).iter()
-            .filter(|edge| is_wanted_type(edge.relation, relation_types))
-            .map(|edge| found_edge(edge, edge.other_id, document_id)));
+        found_edges.extend(
+            graph
+                .incoming(document_id, None)
+                .iter()
+                .filter(|edge| is_wanted_type(edge.relation, relation_types))
+                .map(|edge| found_edge(edge, edge.other_id, document_id)),
+        );
     }
     found_edges
 }
@@ -480,7 +603,11 @@ fn found_edge(edge: &EdgeView<'_>, from: &str, to: &str) -> FoundEdge {
 }
 
 fn is_wanted_type(relation: &str, relation_types: Option<&[String]>) -> bool {
-    relation_types.is_none_or(|wanted_types| wanted_types.iter().any(|wanted_type| wanted_type == relation))
+    relation_types.is_none_or(|wanted_types| {
+        wanted_types
+            .iter()
+            .any(|wanted_type| wanted_type == relation)
+    })
 }
 
 /// Filters one document's edges by `where`, sorts them (type, other end, key, embedded before
@@ -496,21 +623,31 @@ fn page_edges(
     }
     sort_edges(&mut found_edges);
     let matching_count = found_edges.len();
-    let page = found_edges.into_iter().skip(offset).take(limit_per_document).collect();
+    let page = found_edges
+        .into_iter()
+        .skip(offset)
+        .take(limit_per_document)
+        .collect();
     DocumentEdges {
         page,
         matching_count,
         has_more: matching_count > offset.saturating_add(limit_per_document),
     }
 }
-fn sort_edges(edges:&mut [FoundEdge]){
-    edges.sort_by(|left,right|{
-        (left.relation.as_str(), left.other_id.as_str(), left.edge_key.as_deref(), origin_order(left.origin)).cmp(&(
-            right.relation.as_str(),
-            right.other_id.as_str(),
-            right.edge_key.as_deref(),
-            origin_order(right.origin),
-        ))
+fn sort_edges(edges: &mut [FoundEdge]) {
+    edges.sort_by(|left, right| {
+        (
+            left.relation.as_str(),
+            left.other_id.as_str(),
+            left.edge_key.as_deref(),
+            origin_order(left.origin),
+        )
+            .cmp(&(
+                right.relation.as_str(),
+                right.other_id.as_str(),
+                right.edge_key.as_deref(),
+                origin_order(right.origin),
+            ))
     });
 }
 fn edge_out(found_edge: FoundEdge) -> GraphEdgeOut {
@@ -541,5 +678,8 @@ const fn origin_order(origin: EdgeOrigin) -> u8 {
 
 fn unique_in_request_order<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
     let mut seen = HashSet::new();
-    ids.into_iter().filter(|id| seen.insert(id.as_str())).cloned().collect()
+    ids.into_iter()
+        .filter(|id| seen.insert(id.as_str()))
+        .cloned()
+        .collect()
 }

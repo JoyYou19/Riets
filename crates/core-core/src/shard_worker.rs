@@ -253,8 +253,12 @@ impl ShardHandle {
         self.shared.is_clearing.load(Ordering::Acquire)
     }
 
-    pub(crate) const fn shared(&self) -> &Arc<SharedShardState> { &self.shared }
-    pub(crate) const fn query_analyzer(&self) -> &Analyzer { &self.analyzer }
+    pub(crate) const fn shared(&self) -> &Arc<SharedShardState> {
+        &self.shared
+    }
+    pub(crate) const fn query_analyzer(&self) -> &Analyzer {
+        &self.analyzer
+    }
 
     /// For each candidate, the documents of this shard holding it together with every context
     /// word, each word in any of `xpaths`. No context: the documents holding the candidate.
@@ -761,7 +765,9 @@ impl ShardHandle {
         let (hit_positions, wanted_ids): (Vec<usize>, Vec<String>) = external_ids
             .into_iter()
             .enumerate()
-            .filter_map(|(position, external_id)| external_id.map(|external_id| (position, external_id.to_string())))
+            .filter_map(|(position, external_id)| {
+                external_id.map(|external_id| (position, external_id.to_string()))
+            })
             .unzip();
         let found_documents = self
             .shared
@@ -1102,11 +1108,7 @@ type Response = Result<
     CorelamoError,
 >;
 #[timed(database_lifecycle)]
-pub fn spawn(
-    mut shard: ShardDb,
-    queue_depth: usize,
-    bootable: bool,
-) -> Response {
+pub fn spawn(mut shard: ShardDb, queue_depth: usize, bootable: bool) -> Response {
     let id = shard.shard_id();
     let progress = shard.progress();
     let alive = Arc::new(AtomicBool::new(true));
@@ -1149,7 +1151,7 @@ pub fn spawn(
     ))
 }
 
-fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared:& Arc<SharedShardState>) {
+fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared: &Arc<SharedShardState>) {
     loop {
         let cmd = match rx.recv_timeout(IDLE_FLUSH_POLL) {
             Ok(cmd) => cmd,

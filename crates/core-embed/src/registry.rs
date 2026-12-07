@@ -3,26 +3,21 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::path::{ Path, PathBuf };
+use std::path::{Path, PathBuf};
 use std::sync::Condvar;
-use std::sync::{ Arc, Mutex };
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
 
-
-
 use crate::config::ModelConfig;
 
-use crate::embedder::{ Embedder, vector_id };
-use crate::model::{ ModelSpec, find_model, known_model_ids };
+use crate::embedder::{Embedder, vector_id};
+use crate::model::{ModelSpec, find_model, known_model_ids};
 
 enum ModelState {
     Loading,
     Ready(Arc<Embedder>),
-    Failed {
-        error: String,
-        at: Instant,
-    },
+    Failed { error: String, at: Instant },
 }
 
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -33,7 +28,6 @@ pub struct ModelRegistry {
     config: ModelConfig,
     model_status: Mutex<HashMap<&'static str, ModelState>>,
     loaded_changed: Condvar,
-
 }
 
 impl fmt::Debug for ModelRegistry {
@@ -52,7 +46,7 @@ impl ModelRegistry {
         let default_model = find_model(&config.model_id).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("unknown model id `{}`", config.model_id)
+                format!("unknown model id `{}`", config.model_id),
             )
         })?;
         std::fs::create_dir_all(&cache_dir)?;
@@ -78,14 +72,17 @@ impl ModelRegistry {
         let spec = find_model(model_id).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("unknown embedding model '{model_id}' (known: {})", known_model_ids())
+                format!(
+                    "unknown embedding model '{model_id}' (known: {})",
+                    known_model_ids()
+                ),
             )
         })?;
 
-       let mut status = self
-    .model_status
-    .lock()
-    .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut status = self
+            .model_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             match status.get(spec.id) {
                 Some(ModelState::Ready(embedder)) => {
@@ -93,24 +90,24 @@ impl ModelRegistry {
                 }
                 Some(ModelState::Loading) => {
                     // releases the lock while asleep, takes it back when woken
-                    let (guard, wait) = self.loaded_changed
+                    let (guard, wait) = self
+                        .loaded_changed
                         .wait_timeout(status, LOAD_WAIT)
                         .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
                     status = guard;
-                    if wait.timed_out() && matches!(status.get(spec.id), Some(ModelState::Loading)) {
-                        return Err(
-                            io::Error::other(
-                                format!("embedding model '{}' is still loading", spec.id)
-                            )
-                        );
+                    if wait.timed_out() && matches!(status.get(spec.id), Some(ModelState::Loading))
+                    {
+                        return Err(io::Error::other(format!(
+                            "embedding model '{}' is still loading",
+                            spec.id
+                        )));
                     }
                 }
                 Some(ModelState::Failed { error, at }) if at.elapsed() < RETRY_AFTER => {
-                    return Err(
-                        io::Error::other(
-                            format!("loading embedding model '{}' failed: {error}", spec.id)
-                        )
-                    );
+                    return Err(io::Error::other(format!(
+                        "loading embedding model '{}' failed: {error}",
+                        spec.id
+                    )));
                 }
                 _ => {
                     status.insert(spec.id, ModelState::Loading);
@@ -122,16 +119,17 @@ impl ModelRegistry {
         self.load_and_record(spec)
     }
     fn load_and_record(&self, spec: &'static ModelSpec) -> io::Result<Arc<Embedder>> {
-        let result = std::panic
-            ::catch_unwind(
-                std::panic::AssertUnwindSafe(|| {
-                    Embedder::load(spec, self.cache_dir.clone(), &self.config)
-                })
-            )
-            .unwrap_or_else(|_| {
-                Err(io::Error::other(format!("loading embedding model '{}' panicked", spec.id)))
-            });
-        let mut status = self.model_status
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Embedder::load(spec, self.cache_dir.clone(), &self.config)
+        }))
+        .unwrap_or_else(|_| {
+            Err(io::Error::other(format!(
+                "loading embedding model '{}' panicked",
+                spec.id
+            )))
+        });
+        let mut status = self
+            .model_status
             .lock()
             .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
         let outcome = match result {
@@ -141,10 +139,13 @@ impl ModelRegistry {
                 Ok(embedder)
             }
             Err(e) => {
-                status.insert(spec.id, ModelState::Failed {
-                    error: e.to_string(),
-                    at: Instant::now(),
-                });
+                status.insert(
+                    spec.id,
+                    ModelState::Failed {
+                        error: e.to_string(),
+                        at: Instant::now(),
+                    },
+                );
                 Err(e)
             }
         };
@@ -156,11 +157,15 @@ impl ModelRegistry {
         let spec = find_model(model_id).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("unknown embedding model '{model_id}' (known: {})", known_model_ids())
+                format!(
+                    "unknown embedding model '{model_id}' (known: {})",
+                    known_model_ids()
+                ),
             )
         })?;
 
-        let mut status = self.model_status
+        let mut status = self
+            .model_status
             .lock()
             .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
         match status.get(spec.id) {
@@ -171,11 +176,10 @@ impl ModelRegistry {
                 return Ok(None);
             }
             Some(ModelState::Failed { error, at }) if at.elapsed() < RETRY_AFTER => {
-                return Err(
-                    io::Error::other(
-                        format!("loading embedding model '{}' failed: {error}", spec.id)
-                    )
-                );
+                return Err(io::Error::other(format!(
+                    "loading embedding model '{}' failed: {error}",
+                    spec.id
+                )));
             }
             _ => {
                 status.insert(spec.id, ModelState::Loading);
@@ -183,8 +187,7 @@ impl ModelRegistry {
         }
         drop(status);
         let registry = Arc::clone(self);
-        let started = std::thread::Builder
-            ::new()
+        let started = std::thread::Builder::new()
             .name("model-load".into())
             .spawn(move || {
                 // the outcome is recorded in the map; callers read it from there
@@ -194,13 +197,17 @@ impl ModelRegistry {
             // nobody will load it: record that, so callers don't wait for a load that
             // never started
             let message = format!("starting the model load thread: {e}");
-            let mut status = self.model_status
+            let mut status = self
+                .model_status
                 .lock()
                 .map_err(|_poisoned| io::Error::other("model registry lock poisoned"))?;
-            status.insert(spec.id, ModelState::Failed {
-                error: message.clone(),
-                at: Instant::now(),
-            });
+            status.insert(
+                spec.id,
+                ModelState::Failed {
+                    error: message.clone(),
+                    at: Instant::now(),
+                },
+            );
             drop(status);
             self.loaded_changed.notify_all();
             return Err(io::Error::other(message));
@@ -221,7 +228,10 @@ impl ModelRegistry {
     }
     /// Ids of the models loaded so far, sorted.
     pub fn loaded_model_ids(&self) -> Vec<&'static str> {
-        let loaded = self.model_status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let loaded = self
+            .model_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut ids: Vec<&'static str> = loaded
             .iter()
             .filter(|(_, state)| matches!(state, ModelState::Ready(_)))

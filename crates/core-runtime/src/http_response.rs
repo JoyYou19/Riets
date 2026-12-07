@@ -1,6 +1,7 @@
 //INFO: response.rs is responsible for sending messages in a constant format with the help of
 use axum::{
-    http::{HeaderValue, StatusCode, header}, response::{IntoResponse, Response},
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use core_protocol::{
     command_response_definitions::ResponseData,
@@ -53,17 +54,23 @@ fn escape_json_text(s: &str) -> String {
 const fn error_to_status(err: &CorelamoError) -> StatusCode {
     match err {
         CorelamoError::InvalidData(_) => StatusCode::BAD_REQUEST,
-        CorelamoError::Internal(_) | CorelamoError::FailedToEx(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        CorelamoError::Internal(_) | CorelamoError::FailedToEx(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
         CorelamoError::PermissionDenied(_) => StatusCode::FORBIDDEN,
         CorelamoError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
         CorelamoError::UnsupportedFormat(_) => StatusCode::NOT_ACCEPTABLE,
         CorelamoError::NotFound(_) | CorelamoError::UnknownRole(_) => StatusCode::NOT_FOUND,
-        CorelamoError::AlreadyExists(_) | CorelamoError::Conflict(_) | CorelamoError::DatabaseAlreadyRunning(_) | CorelamoError::PathNotIndexed(_) | CorelamoError::DatabaseNotRunning(_) => StatusCode::CONFLICT,
+        CorelamoError::AlreadyExists(_)
+        | CorelamoError::Conflict(_)
+        | CorelamoError::DatabaseAlreadyRunning(_)
+        | CorelamoError::PathNotIndexed(_)
+        | CorelamoError::DatabaseNotRunning(_) => StatusCode::CONFLICT,
         CorelamoError::Busy(_) => StatusCode::SERVICE_UNAVAILABLE,
-        }
+    }
 }
 
-pub(crate) struct HttpError {
+pub struct HttpError {
     pub error_type: String,
     pub title: String,
     pub status: StatusCode,
@@ -146,7 +153,12 @@ impl IntoResponse for HttpError {
                     self.request_id,
                     self.time_taken_ms,
                 );
-                build_response(self.status, "application/problem+json", &self.request_id, body)
+                build_response(
+                    self.status,
+                    "application/problem+json",
+                    &self.request_id,
+                    body,
+                )
             } //Format::XML => todo!(),
         }
     }
@@ -191,7 +203,7 @@ fn envelope_raw(
     body
 }
 
-pub(crate) struct HttpOk {
+pub struct HttpOk {
     pub status: StatusCode,
     pub title: String,
     pub data: Option<Box<dyn ResponseData>>,
@@ -379,7 +391,7 @@ impl IntoResponse for HttpOk {
     }
 }
 
-pub(crate) struct BatchOutcome {
+pub struct BatchOutcome {
     success_label: &'static str,
     all_failed_status: StatusCode,
     succeeded: u32,
@@ -479,6 +491,6 @@ impl BatchOutcome {
         HttpOk::with_data_and_status(status, title, body, ctx)
     }
 }
-pub(crate) fn millis(d: std::time::Duration) -> u64 {
+pub fn millis(d: std::time::Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

@@ -103,10 +103,7 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
         let mut cur = vec![i + 1];
         for (j, cb) in b.iter().enumerate() {
             let left = cur.last().copied().unwrap_or_default();
-            let up = prev
-                .get(j + 1)
-                .copied()
-                .unwrap_or_default();
+            let up = prev.get(j + 1).copied().unwrap_or_default();
             let diag = prev.get(j).copied().unwrap_or_default();
             cur.push((up + 1).min(left + 1).min(diag + usize::from(ca != *cb)));
         }
@@ -181,7 +178,9 @@ impl LevenshteinAutomaton {
     /// Query column held by band slot `t` of the row after `chars` input chars.
     fn column(&self, chars: u32, t: usize) -> Option<usize> {
         let slot = u32::try_from(t).ok()?;
-        let j = chars.checked_add(slot)?.checked_sub(u32::from(self.max_edits))?;
+        let j = chars
+            .checked_add(slot)?
+            .checked_sub(u32::from(self.max_edits))?;
         let j = usize::try_from(j).ok()?;
         (j <= self.query.len()).then_some(j)
     }
@@ -219,20 +218,23 @@ impl LevenshteinAutomaton {
                 continue;
             };
             // Same column in the previous row sits one slot to the right.
-            let mut v = if t + 1 < width { cell(old, t + 1).saturating_add(1) } else { cap };
+            let mut v = if t + 1 < width {
+                cell(old, t + 1).saturating_add(1)
+            } else {
+                cap
+            };
             if let Some(before_j) = j.checked_sub(1) {
                 if let Some(left) = t.checked_sub(1) {
                     v = v.min(cell(&next, left).saturating_add(1));
                 }
                 let mismatch = u8::from(self.query.get(before_j) != Some(&c));
                 v = v.min(cell(old, t).saturating_add(mismatch));
-                if
-                    let Some(p) = state.prev_char &&
-                    state.chars >= 1 &&
-                    c != p &&
-                    let Some(two_back) = j.checked_sub(2) &&
-                    self.query.get(two_back) == Some(&c) &&
-                    self.query.get(before_j) == Some(&p)
+                if let Some(p) = state.prev_char
+                    && state.chars >= 1
+                    && c != p
+                    && let Some(two_back) = j.checked_sub(2)
+                    && self.query.get(two_back) == Some(&c)
+                    && self.query.get(before_j) == Some(&p)
                 {
                     v = v.min(cell(&state.prev_row, t).saturating_add(1));
                 }
@@ -317,11 +319,9 @@ impl LevenshteinAutomaton {
         let Some(bytes) = pending.utf8.get(..usize::from(pending.utf8_len)) else {
             return LevState::Dead;
         };
-        match
-            std::str
-                ::from_utf8(bytes)
-                .ok()
-                .and_then(|text| text.chars().next())
+        match std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.chars().next())
         {
             Some(c) => self.step_char(&pending, c),
             None => LevState::Dead,
@@ -342,7 +342,11 @@ impl Automaton for LevenshteinAutomaton {
     type State = LevState;
 
     fn start(&self) -> LevState {
-        if self.exact.is_empty() { self.initial_fuzzy() } else { LevState::Exact(0) }
+        if self.exact.is_empty() {
+            self.initial_fuzzy()
+        } else {
+            LevState::Exact(0)
+        }
     }
 
     fn is_match(&self, state: &LevState) -> bool {
@@ -436,17 +440,11 @@ impl Automaton for LevenshteinAutomaton {
 // ---------------------------------------------------------------------------
 fn keyboard_position(c: char) -> Option<(usize, usize)> {
     // x in quarter-key units, so the row offsets 0.0 / 0.25 / 0.75 become 0 / 1 / 3
-    const ROWS: [(&str, usize); 3] = [
-        ("qwertyuiop", 0),
-        ("asdfghjkl", 1),
-        ("zxcvbnm", 3),
-    ];
-    ROWS.iter()
-        .enumerate()
-        .find_map(|(row, &(keys, shift))| {
-            let key = keys.chars().position(|k| k == c)?;
-            Some((key * 4 + shift, row))
-        })
+    const ROWS: [(&str, usize); 3] = [("qwertyuiop", 0), ("asdfghjkl", 1), ("zxcvbnm", 3)];
+    ROWS.iter().enumerate().find_map(|(row, &(keys, shift))| {
+        let key = keys.chars().position(|k| k == c)?;
+        Some((key * 4 + shift, row))
+    })
 }
 
 fn keyboard_neighbors(a: char, b: char) -> bool {
@@ -501,7 +499,7 @@ pub fn weighted_distance(query: &str, candidate: &str) -> f64 {
     };
 
     let mut first = vec![0.0_f64];
-    for j in 1..=cand_len{
+    for j in 1..=cand_len {
         let next = row_cell(&first, j - 1) + indel(j, cand_len);
         first.push(next);
     }
@@ -518,12 +516,12 @@ pub fn weighted_distance(query: &str, candidate: &str) -> f64 {
             let mut v = (row_cell(&prev, j + 1) + indel(i + 1, query_len))
                 .min(row_cell(&cur, j) + indel(j + 1, cand_len))
                 .min(row_cell(&prev, j) + sub);
-            if
-                let (Some(i_back), Some(j_back)) = (i.checked_sub(1), j.checked_sub(1)) &&
-                let (Some(&q_prev), Some(&c_prev)) = (query_chars.get(i_back), cand_chars.get(j_back)) &&
-                qc == c_prev &&
-                q_prev == cc &&
-                qc != q_prev
+            if let (Some(i_back), Some(j_back)) = (i.checked_sub(1), j.checked_sub(1))
+                && let (Some(&q_prev), Some(&c_prev)) =
+                    (query_chars.get(i_back), cand_chars.get(j_back))
+                && qc == c_prev
+                && q_prev == cc
+                && qc != q_prev
             {
                 v = v.min(row_cell(&before, j_back) + COST_TRANSPOSE);
             }
@@ -537,7 +535,10 @@ pub fn weighted_distance(query: &str, candidate: &str) -> f64 {
 /// Noisy-channel score: how likely `candidate` is what the user meant.
 #[must_use]
 pub fn expansion_score(query: &str, candidate: &str, doc_freq: u32) -> f64 {
-    EDIT_WEIGHT.mul_add(-weighted_distance(query, candidate), f64::from(doc_freq.max(1)).log10())
+    EDIT_WEIGHT.mul_add(
+        -weighted_distance(query, candidate),
+        f64::from(doc_freq.max(1)).log10(),
+    )
 }
 
 /// Ranks candidates `(term, edits, doc_freq)` and keeps at most
@@ -546,7 +547,8 @@ pub fn expansion_score(query: &str, candidate: &str, doc_freq: u32) -> f64 {
 /// should be the database-wide value so every shard picks the same terms.
 /// Ties break on the term string, keeping the choice deterministic.
 pub fn select_expansions<I>(term: &str, candidates: I, max_expansions: usize) -> Vec<FuzzyExpansion>
-    where I: IntoIterator<Item = (String, u8, u32)>
+where
+    I: IntoIterator<Item = (String, u8, u32)>,
 {
     if max_expansions == 0 {
         return Vec::new();
@@ -556,7 +558,10 @@ pub fn select_expansions<I>(term: &str, candidates: I, max_expansions: usize) ->
         .into_iter()
         .filter(|(_, _, df)| *df > 0)
         .map(|(t, edits, df)| {
-            (expansion_score(&query, &t, df), FuzzyExpansion::new(t, edits, df))
+            (
+                expansion_score(&query, &t, df),
+                FuzzyExpansion::new(t, edits, df),
+            )
         })
         .collect();
     if scored.is_empty() {
@@ -564,9 +569,8 @@ pub fn select_expansions<I>(term: &str, candidates: I, max_expansions: usize) ->
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.term.cmp(&b.1.term)));
 
-    let mut selected: Vec<(f64, FuzzyExpansion)> = Vec::with_capacity(
-        max_expansions.min(scored.len())
-    );
+    let mut selected: Vec<(f64, FuzzyExpansion)> =
+        Vec::with_capacity(max_expansions.min(scored.len()));
     if let Some(pos) = scored.iter().position(|(_, e)| e.term == query) {
         selected.push(scored.remove(pos));
     }
@@ -607,7 +611,7 @@ impl FuzzyMatcher {
                 &[],
                 &term.to_lowercase(),
                 max_edits,
-                prefix_length
+                prefix_length,
             ),
         }
     }

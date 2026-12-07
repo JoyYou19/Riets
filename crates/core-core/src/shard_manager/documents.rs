@@ -134,7 +134,7 @@ impl ShardManager {
     ) -> Result<ReplaceReport, CorelamoError> {
         let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
         // a patch without `relationships` leaves the document's edges as they are
-       let max_relationships_per_document = self.options.read().max_relationships_per_document;
+        let max_relationships_per_document = self.options.read().max_relationships_per_document;
         let relationships = items
             .iter()
             .map(|(id, patch)| {

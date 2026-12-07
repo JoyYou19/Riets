@@ -13,10 +13,10 @@ use serde::Deserialize;
 use simd_json::json;
 use slog::{o, warn};
 
+use super::{auth_unavailable, check_permission, require_body};
 use crate::AppState;
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{auth_unavailable, check_permission, require_body};
 
 #[derive(Deserialize)]
 struct LoginRequest {
@@ -41,7 +41,7 @@ struct UpdateRolesRequest {
     roles: Vec<String>,
 }
 
-pub(crate) async fn login_handler(
+pub async fn login_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     body: String,
@@ -49,7 +49,7 @@ pub(crate) async fn login_handler(
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
-            return HttpError::from_corelamo(&&e, &ctx).into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
     let mut buf = body.as_bytes().to_vec();
@@ -69,17 +69,17 @@ pub(crate) async fn login_handler(
     // Argon2 is slow on purpose: off the async threads, under the read lock, so other
     // requests (which also only read) are not held up
     let Ok(Ok(token)) = tokio::task::spawn_blocking(move || {
-         let auth = auth.read().map_err(|_read_error| ())?;
-         Ok::<_, ()>(auth.login(&username, &password))
-     })
-     .await else {
-             return HttpError::from_corelamo(
-                 &CorelamoError::Internal("auth service unavailable".to_owned()),
-                 &ctx,
-             )
-             .into_response();
-        };
-   
+        let auth = auth.read().map_err(|_read_error| ())?;
+        Ok::<_, ()>(auth.login(&username, &password))
+    })
+    .await
+    else {
+        return HttpError::from_corelamo(
+            &CorelamoError::Internal("auth service unavailable".to_owned()),
+            &ctx,
+        )
+        .into_response();
+    };
 
     match token {
         Ok(Some(token)) => {
@@ -95,7 +95,7 @@ pub(crate) async fn login_handler(
     }
 }
 
-pub(crate) async fn logout_handler(
+pub async fn logout_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
@@ -115,7 +115,7 @@ pub(crate) async fn logout_handler(
     HttpOk::new("logged out", &ctx).into_response()
 }
 
-pub(crate) async fn list_users_handler(
+pub async fn list_users_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
@@ -164,7 +164,7 @@ pub(crate) async fn list_users_handler(
     .into_response()
 }
 
-pub(crate) async fn create_user_handler(
+pub async fn create_user_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
@@ -204,14 +204,14 @@ pub(crate) async fn create_user_handler(
         Ok(Ok(())) => HttpOk::new(format!("user '{username}' created"), &ctx).into_response(),
         Ok(Err(e)) => HttpError::from_corelamo(&e, &ctx).into_response(),
         Err(_) => HttpError::from_corelamo(
-            &&CorelamoError::Internal("auth service unavailable".to_owned()),
+            &CorelamoError::Internal("auth service unavailable".to_owned()),
             &ctx,
         )
         .into_response(),
     }
 }
 
-pub(crate) async fn delete_user_handler(
+pub async fn delete_user_handler(
     State(state): State<AppState>,
     Path(username): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -222,7 +222,7 @@ pub(crate) async fn delete_user_handler(
     }
     let mut auth = match state.auth.write().map_err(auth_unavailable) {
         Ok(auth) => auth,
-        Err(e) => return HttpError::from_corelamo(&&e, &ctx).into_response(),
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
     };
     match auth.delete_user(&principal, &username) {
         Ok(()) => HttpOk::new(format!("user '{username}' deleted"), &ctx).into_response(),
@@ -230,7 +230,7 @@ pub(crate) async fn delete_user_handler(
     }
 }
 
-pub(crate) async fn update_user_password_handler(
+pub async fn update_user_password_handler(
     State(state): State<AppState>,
     Path(username): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -285,7 +285,7 @@ pub(crate) async fn update_user_password_handler(
     }
 }
 
-pub(crate) async fn update_user_roles_handler(
+pub async fn update_user_roles_handler(
     State(state): State<AppState>,
     Path(username): Path<String>,
     Extension(ctx): Extension<RequestContext>,

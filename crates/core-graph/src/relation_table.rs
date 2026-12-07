@@ -26,9 +26,11 @@ impl RelationTable {
         if let Some(existing_id) = self.id_by_name.get(name) {
             return Ok(*existing_id);
         }
-        let new_id = RelationId::try_from(self.name_by_id.len())
-            .ok()
-            .ok_or(GraphError::TooManyRelationTypes { maximum: Self::MAXIMUM_RELATIONS })?;
+        let new_id = RelationId::try_from(self.name_by_id.len()).ok().ok_or(
+            GraphError::TooManyRelationTypes {
+                maximum: Self::MAXIMUM_RELATIONS,
+            },
+        )?;
         self.name_by_id.push(name.into());
         self.id_by_name.insert(name.into(), new_id);
         Ok(new_id)
@@ -41,7 +43,9 @@ impl RelationTable {
 
     /// The name of a relation number.
     pub fn name_of(&self, relation_id: RelationId) -> Option<&str> {
-        self.name_by_id.get(usize::from(relation_id)).map(AsRef::as_ref)
+        self.name_by_id
+            .get(usize::from(relation_id))
+            .map(AsRef::as_ref)
     }
 
     pub const fn len(&self) -> usize {
@@ -104,7 +108,9 @@ mod tests {
         }
         assert_eq!(
             table.id_or_insert("ONE_TOO_MANY"),
-            Err(GraphError::TooManyRelationTypes { maximum: RelationTable::MAXIMUM_RELATIONS })
+            Err(GraphError::TooManyRelationTypes {
+                maximum: RelationTable::MAXIMUM_RELATIONS
+            })
         );
         // a known name still works when the table is full
         assert_eq!(table.id_or_insert("TYPE_0"), Ok(0));

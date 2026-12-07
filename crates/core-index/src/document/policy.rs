@@ -47,7 +47,6 @@ impl ExactMode {
             _ => None,
         }
     }
-   
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +86,6 @@ pub struct FieldPolicy {
     pub depth: u32,
     pub vector: bool,
     pub date_format: Option<String>,
- 
 }
 
 impl Serialize for FieldPolicy {
@@ -144,7 +142,6 @@ impl Serialize for FieldPolicy {
             if let Some(fmt) = &self.date_format {
                 m.serialize_entry("$format", fmt)?;
             }
-         
 
             for sub in &self.subfields {
                 m.serialize_entry(&sub.name, sub)?;
@@ -177,7 +174,6 @@ impl FieldPolicy {
             depth: 0,
             vector: false,
             date_format: defaults.date_format.map(str::to_owned),
-         
         }
     }
 
@@ -198,7 +194,6 @@ impl FieldPolicy {
             depth: 0,
             vector: false,
             date_format: None,
-            
         }
     }
 
@@ -249,7 +244,7 @@ impl FieldPolicy {
         obj: &serde_json::Map<String, Value>,
     ) -> Result<Self, String> {
         //for something like $is_big: true reject
-         reject_unknown_setting(
+        reject_unknown_setting(
             obj,
             &[
                 "$type",
@@ -259,7 +254,7 @@ impl FieldPolicy {
                 "$analyzer",
                 "$weight",
                 "$vector",
-                "$format"
+                "$format",
             ],
             name,
         )?;
@@ -338,7 +333,6 @@ impl FieldPolicy {
         } else if kind == FieldKind::DateTime {
             f.date_format = Some("YYYY-MM-DD".into());
         }
-        
 
         Ok(f)
     }
@@ -477,7 +471,7 @@ impl IndexPolicy {
     fn registry_path(root: &Path) -> PathBuf {
         root.join(Self::REGISTRY_FILE_NAME)
     }
-   
+
     #[must_use]
     pub const fn new(
         analyzers: IndexMap<String, AnalyzerConfig>,
@@ -589,7 +583,7 @@ impl IndexPolicy {
                 }
             }
         }
-        
+
         Ok(())
     }
 
@@ -714,7 +708,7 @@ impl IndexPolicy {
         for field in &mut self.fields {
             stamp_field(field, "", 0, &mut registry);
         }
-       
+
         if registry.len() != before {
             registry.save(&registry_path)?;
         }
@@ -832,13 +826,15 @@ impl FieldKind {
                 exact: Some(ExactMode::CaseSensitive),
                 date_format: None,
             },
-            Self::IdAuto | Self::Integer | Self::Float | Self::Bool | Self::Struct | Self::None => FieldDefaults {
-                searchable: false,
-                list: true,
-                weight: WeightInterval::DEFAULT,
-                exact: None,
-                date_format: None,
-            },
+            Self::IdAuto | Self::Integer | Self::Float | Self::Bool | Self::Struct | Self::None => {
+                FieldDefaults {
+                    searchable: false,
+                    list: true,
+                    weight: WeightInterval::DEFAULT,
+                    exact: None,
+                    date_format: None,
+                }
+            }
             Self::DateTime => FieldDefaults {
                 searchable: false,
                 list: true,
@@ -846,7 +842,7 @@ impl FieldKind {
                 exact: None,
                 date_format: Some("YYYY-MM-DD"),
             },
-            }
+        }
     }
 
     #[must_use]
@@ -1179,7 +1175,7 @@ impl Serialize for FullField<'_> {
         if let Some(mode) = f.exact {
             m.serialize_entry("$exact", mode.as_str())?;
         }
-       
+
         m.serialize_entry("$repeated", &f.repeated)?;
         m.serialize_entry("$full_path", &f.full_path)?;
         m.serialize_entry("$row_keyed", &f.row_keyed)?;

@@ -31,8 +31,8 @@ pub struct DatabaseOptions {
     //how many mb of docs do wee keep in the cache
     #[serde(default)]
     pub doc_cache_mb: u64,
-    #[serde(default )]
-    pub max_relationships_per_document:usize
+    #[serde(default)]
+    pub max_relationships_per_document: usize,
 }
 impl DatabaseOptions {
     pub const CONFIG_FILE_NAME: &'static str = "config.toml";
@@ -83,7 +83,7 @@ impl Default for DatabaseOptions {
             search: SearchOptions::default(),
             skip_unreplayable_wal_records: false,
             doc_cache_mb: 512,
-            max_relationships_per_document:10000
+            max_relationships_per_document: 10000,
         }
     }
 }
@@ -142,4 +142,3 @@ impl SearchOptions {
         ordered.into_iter().map(|(_, _, kind)| kind).collect()
     }
 }
-

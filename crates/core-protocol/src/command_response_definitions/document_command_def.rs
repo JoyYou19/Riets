@@ -7,11 +7,6 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use simd_json::{OwnedValue, json};
 
-
-
-
-
-
 #[derive(Deserialize)]
 pub struct AnalyzeRequest {
     #[serde(default)]
@@ -86,7 +81,6 @@ impl ResponseData for RetrieveResponse {
         }))
     }
 }
-
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

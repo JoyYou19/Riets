@@ -28,7 +28,10 @@ impl EdgeProjection {
         let mut targets_by_shard: Vec<Vec<(DocId, i64)>> = vec![Vec::new(); shard_count];
         let Some(relation_id) = graph.relation_id(relation) else {
             // no edge of this type exists yet
-            return Self { pairs_by_shard, targets_by_shard };
+            return Self {
+                pairs_by_shard,
+                targets_by_shard,
+            };
         };
 
         let mut number_of_target: HashMap<NodeKey, i64> = HashMap::new();
@@ -36,7 +39,9 @@ impl EdgeProjection {
             let Some(edge) = graph.edge(*edge_key) else {
                 continue;
             };
-            let (Some(source_node), Some(target_node)) = (graph.node(edge.from), graph.node(edge.to)) else {
+            let (Some(source_node), Some(target_node)) =
+                (graph.node(edge.from), graph.node(edge.to))
+            else {
                 continue;
             };
             let source_shard = shard_of(&source_node.external_id);
@@ -50,7 +55,8 @@ impl EdgeProjection {
                 Entry::Occupied(existing) => *existing.get(),
                 Entry::Vacant(slot) => {
                     let target_shard = shard_of(&target_node.external_id);
-                    if let Some(target_document) = document_of(target_shard, &target_node.external_id)
+                    if let Some(target_document) =
+                        document_of(target_shard, &target_node.external_id)
                         && let Some(shard_targets) = targets_by_shard.get_mut(target_shard)
                     {
                         shard_targets.push((target_document, next_number));
@@ -65,6 +71,9 @@ impl EdgeProjection {
         for shard_pairs in &mut pairs_by_shard {
             shard_pairs.sort_unstable();
         }
-        Self { pairs_by_shard, targets_by_shard }
+        Self {
+            pairs_by_shard,
+            targets_by_shard,
+        }
     }
 }

@@ -18,10 +18,10 @@ use crossbeam_channel::bounded;
 use parking_lot::{Mutex, RwLock};
 use tokio::task::JoinSet;
 
-use crate::{DatabaseOptions, ShardDb};
 use crate::graph_journal::GraphJournal;
 use crate::metrics::DbStats;
 use crate::shard_worker::{self, ShardCmd, ShardHandle};
+use crate::{DatabaseOptions, ShardDb};
 
 use super::ShardManager;
 
@@ -216,7 +216,7 @@ impl ShardManager {
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
         let label_caches = shards.iter().map(|_| Arc::default()).collect();
         let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
-          let manager = Self {
+        let manager = Self {
             shards,
             joins: Mutex::new(joins),
             shutdown_done: AtomicBool::new(false),
@@ -238,7 +238,6 @@ impl ShardManager {
             manager.rebuild_graph_now()?;
         }
         Ok(manager)
-    
     }
 
     // --- run ---

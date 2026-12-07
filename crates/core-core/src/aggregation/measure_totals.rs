@@ -15,8 +15,11 @@ impl MeasureTotals {
         self.value_counts.resize(measure_values.len(), 0);
         self.value_sums.resize(measure_values.len(), 0.0);
         self.documents += 1;
-        for ((value_count, value_sum), measure_value) in
-            self.value_counts.iter_mut().zip(&mut self.value_sums).zip(measure_values)
+        for ((value_count, value_sum), measure_value) in self
+            .value_counts
+            .iter_mut()
+            .zip(&mut self.value_sums)
+            .zip(measure_values)
         {
             if let Some(measure_value) = measure_value {
                 *value_count += 1;
@@ -47,14 +50,24 @@ impl MeasureTotals {
             .iter()
             .enumerate()
             .map(|(measure_position, (spec, field))| {
-                let value_count = self.value_counts.get(measure_position).copied().unwrap_or(0);
-                let value_sum = self.value_sums.get(measure_position).copied().unwrap_or(0.0);
+                let value_count = self
+                    .value_counts
+                    .get(measure_position)
+                    .copied()
+                    .unwrap_or(0);
+                let value_sum = self
+                    .value_sums
+                    .get(measure_position)
+                    .copied()
+                    .unwrap_or(0.0);
                 match (spec, field) {
                     (MeasureSpec::Count(_), None) => MeasureValue::Count(self.documents),
                     (MeasureSpec::Count(_), Some(_)) => MeasureValue::Count(value_count),
                     _ if value_count == 0 => MeasureValue::Empty,
                     (MeasureSpec::Sum(_), _) => MeasureValue::Number(value_sum),
-                    (MeasureSpec::Avg(_), _) => MeasureValue::Number(value_sum / value_count as f64),
+                    (MeasureSpec::Avg(_), _) => {
+                        MeasureValue::Number(value_sum / value_count as f64)
+                    }
                 }
             })
             .collect()

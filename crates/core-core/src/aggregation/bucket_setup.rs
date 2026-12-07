@@ -33,8 +33,15 @@ pub(crate) enum BucketRule {
     /// target number -> its label numbers
     Labels(HashMap<i64, Vec<u32>>),
     /// bucket number = floor(value / interval) - first + 1 (0 stays blank)
-    Histogram { first_bucket: i64, interval: f64 },
-    DateHistogram { first_bucket: i64, unit: CalendarUnit, timezone: Tz },
+    Histogram {
+        first_bucket: i64,
+        interval: f64,
+    },
+    DateHistogram {
+        first_bucket: i64,
+        unit: CalendarUnit,
+        timezone: Tz,
+    },
     Segments,
     Range,
 }
@@ -66,12 +73,20 @@ fn read_labels(
     let Ok(parsed) = simd_json::to_owned_value(&mut source) else {
         return Ok(Some(Vec::new()));
     };
-    let label_text = |value: &OwnedValue| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    let label_text = |value: &OwnedValue| {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    };
     let labels = match parsed.get(field) {
         None => Vec::new(),
         Some(value) if value.is_null() => Vec::new(),
         Some(value) => match value.as_array() {
-            Some(elements) => elements.iter().filter(|element| !element.is_null()).map(label_text).collect(),
+            Some(elements) => elements
+                .iter()
+                .filter(|element| !element.is_null())
+                .map(label_text)
+                .collect(),
             None => vec![label_text(value)],
         },
     };
@@ -115,7 +130,12 @@ impl Dimensions {
             allowed: plan
                 .relations
                 .iter()
-                .map(|planned_relation| planned_relation.target_filters.as_ref().map(|_| HashSet::default()))
+                .map(|planned_relation| {
+                    planned_relation
+                        .target_filters
+                        .as_ref()
+                        .map(|_| HashSet::default())
+                })
                 .collect(),
             ..Self::default()
         };
@@ -123,7 +143,8 @@ impl Dimensions {
         for part in parts {
             // a target lives on one shard, so the allowed sets are unions of disjoint parts
             for (merged_allowed, shard_allowed) in out.allowed.iter_mut().zip(part.allowed) {
-                if let (Some(merged_allowed), Some(shard_allowed)) = (merged_allowed, shard_allowed) {
+                if let (Some(merged_allowed), Some(shard_allowed)) = (merged_allowed, shard_allowed)
+                {
                     merged_allowed.extend(shard_allowed);
                 }
             }
@@ -133,10 +154,16 @@ impl Dimensions {
             }
             for (merged_level, shard_level) in merged_levels.iter_mut().zip(part.levels) {
                 match (merged_level, shard_level) {
-                    (ShardBucketInput::Labels(merged_labels), ShardBucketInput::Labels(shard_labels)) => {
+                    (
+                        ShardBucketInput::Labels(merged_labels),
+                        ShardBucketInput::Labels(shard_labels),
+                    ) => {
                         merged_labels.extend(shard_labels);
                     }
-                    (ShardBucketInput::Bounds(merged_bounds), ShardBucketInput::Bounds(shard_bounds)) => {
+                    (
+                        ShardBucketInput::Bounds(merged_bounds),
+                        ShardBucketInput::Bounds(shard_bounds),
+                    ) => {
                         *merged_bounds = widen_bounds(*merged_bounds, shard_bounds);
                     }
                     _ => {} // every shard runs the same plan, so the kinds always match
@@ -149,7 +176,8 @@ impl Dimensions {
                 (PlannedLevel::Edges { .. }, ShardBucketInput::Labels(labels_by_target)) => {
                     let mut label_texts: Vec<Option<String>> = vec![None];
                     let mut number_of_label: HashMap<String, u32> = HashMap::new();
-                    let mut label_numbers_by_target = HashMap::with_capacity(labels_by_target.len());
+                    let mut label_numbers_by_target =
+                        HashMap::with_capacity(labels_by_target.len());
                     for (target_number, labels) in labels_by_target {
                         let label_numbers: Vec<u32> = labels
                             .into_iter()
@@ -163,7 +191,8 @@ impl Dimensions {
                         label_numbers_by_target.insert(target_number, label_numbers);
                     }
                     out.names.push(label_texts);
-                    out.lookups.push(BucketRule::Labels(label_numbers_by_target));
+                    out.lookups
+                        .push(BucketRule::Labels(label_numbers_by_target));
                 }
                 (PlannedLevel::Histogram { interval, .. }, ShardBucketInput::Bounds(bounds)) => {
                     let mut label_texts: Vec<Option<String>> = vec![None];
@@ -181,9 +210,15 @@ impl Dimensions {
                         }
                     }
                     out.names.push(label_texts);
-                    out.lookups.push(BucketRule::Histogram { first_bucket, interval: *interval });
+                    out.lookups.push(BucketRule::Histogram {
+                        first_bucket,
+                        interval: *interval,
+                    });
                 }
-                (PlannedLevel::DateHistogram { unit, timezone, .. }, ShardBucketInput::Bounds(bounds)) => {
+                (
+                    PlannedLevel::DateHistogram { unit, timezone, .. },
+                    ShardBucketInput::Bounds(bounds),
+                ) => {
                     let mut label_texts: Vec<Option<String>> = vec![None];
                     let mut first_bucket: i64 = 0;
                     if let Some((min_value, max_value)) = bounds
@@ -211,7 +246,11 @@ impl Dimensions {
                 }
                 (PlannedLevel::Segments { segments }, ShardBucketInput::Predefined) => {
                     let mut label_texts: Vec<Option<String>> = vec![None];
-                    label_texts.extend(segments.iter().map(|(segment_name, _)| Some(segment_name.clone())));
+                    label_texts.extend(
+                        segments
+                            .iter()
+                            .map(|(segment_name, _)| Some(segment_name.clone())),
+                    );
                     out.names.push(label_texts);
                     out.lookups.push(BucketRule::Segments);
                 }
@@ -222,7 +261,9 @@ impl Dimensions {
                     out.lookups.push(BucketRule::Range);
                 }
                 _ => {
-                    return Err(CorelamoError::Internal("aggregation level kinds do not match".to_owned()));
+                    return Err(CorelamoError::Internal(
+                        "aggregation level kinds do not match".to_owned(),
+                    ));
                 }
             }
         }
@@ -306,14 +347,19 @@ pub fn dimension_part(
 
     // target numbers on this shard that pass each relation's edge filter
     for (relation, planned_relation) in plan.relations.iter().enumerate() {
-        dimensions.allowed.push(planned_relation.target_filters.as_ref().map(|target_filters| {
-            let passing_documents = docs_or_all(snapshot, analyzer, Some(target_filters));
-            shard_targets_of(relation)
-                .iter()
-                .filter(|(target_document, _)| passing_documents.contains(*target_document))
-                .map(|(_, target_number)| *target_number)
-                .collect()
-        }));
+        dimensions.allowed.push(
+            planned_relation
+                .target_filters
+                .as_ref()
+                .map(|target_filters| {
+                    let passing_documents = docs_or_all(snapshot, analyzer, Some(target_filters));
+                    shard_targets_of(relation)
+                        .iter()
+                        .filter(|(target_document, _)| passing_documents.contains(*target_document))
+                        .map(|(_, target_number)| *target_number)
+                        .collect()
+                }),
+        );
     }
 
     for planned_level in &plan.groups {
@@ -344,7 +390,9 @@ pub fn dimension_part(
                 }
                 // only targets that still exist stay cached
                 cache.lock().labels.insert(cache_key, still_present);
-                dimensions.levels.push(ShardBucketInput::Labels(labels_by_target));
+                dimensions
+                    .levels
+                    .push(ShardBucketInput::Labels(labels_by_target));
             }
             PlannedLevel::Histogram { field, .. } | PlannedLevel::DateHistogram { field, .. } => {
                 let mut bounds: Option<(f64, f64)> = None;
@@ -352,7 +400,9 @@ pub fn dimension_part(
                     let number = value.as_f64();
                     bounds = Some(match bounds {
                         None => (number, number),
-                        Some((min_value, max_value)) => (min_value.min(number), max_value.max(number)),
+                        Some((min_value, max_value)) => {
+                            (min_value.min(number), max_value.max(number))
+                        }
                     });
                 });
                 dimensions.levels.push(ShardBucketInput::Bounds(bounds));

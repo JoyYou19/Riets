@@ -13,19 +13,19 @@ use core_protocol::command_response_definitions::MatchMode;
 use core_timing::timed;
 use roaring::RoaringTreemap;
 
-use crate::{ScoredPosting, SearchHit};
 use crate::ast::{PhraseTerm, Query};
 use crate::planner::{RankPlan, Tier};
 use crate::ranking::{ANY_POOL_SIZE, MAX_CLAUSES, MIN_COVERAGE, POOL_SIZE, RankedGroup, finalize};
 use crate::resolver::FieldCtx;
 use crate::wand::WandHit;
+use crate::{ScoredPosting, SearchHit};
 
-use super::{EvalMode, EvalOutcome, QueryExecutor};
 use super::evaluate::query_has_exact;
 use super::fuzzy::plan_fuzzy_spec;
 use super::phrase::{OUT_OF_ORDER, min_cover_span, phrase_matches};
 use super::retrieval::{grouped_parts, top_k_from_hits, wand_hit_to_search_hit};
 use super::term_lists::{FormCursors, FormLists, LeafForms, postings_of_cursor};
+use super::{EvalMode, EvalOutcome, QueryExecutor};
 
 impl<'a, I> QueryExecutor<'a, I>
 where
@@ -711,7 +711,7 @@ where
     /// How much of a document's exact value the typed tokens cover: 1 when the title is the
     /// query's tokens and nothing else, less the more words it has beyond them. Best over the
     /// exact fields; 0 when no length is known.
-        fn exact_share(&self, raw: &str, doc: DocId, ctxs: &[FieldCtx]) -> f32 {
+    fn exact_share(&self, raw: &str, doc: DocId, ctxs: &[FieldCtx]) -> f32 {
         let tokens: HashSet<&str> = Self::exact_text(raw).split_whitespace().collect();
         if tokens.is_empty() {
             return 0.0;
@@ -842,7 +842,11 @@ where
 
     /// A phrase scored like the AND of its words, on the documents where the words form the
     /// phrase.
-    pub(super) fn score_phrase_as_words(&self, terms: &[PhraseTerm], ctxs: &[FieldCtx]) -> Vec<ScoredPosting> {
+    pub(super) fn score_phrase_as_words(
+        &self,
+        terms: &[PhraseTerm],
+        ctxs: &[FieldCtx],
+    ) -> Vec<ScoredPosting> {
         let mut matched: Vec<DocId> = self.phrase_docs(terms, ctxs).into_iter().collect();
         if matched.is_empty() {
             return Vec::new();
@@ -1116,7 +1120,11 @@ where
         found
     }
 
-    pub(super) fn offset_for(positions: &[u32], offsets: &[(u32, u32)], pos: u32) -> Option<(u32, u32)> {
+    pub(super) fn offset_for(
+        positions: &[u32],
+        offsets: &[(u32, u32)],
+        pos: u32,
+    ) -> Option<(u32, u32)> {
         let idx = positions
             .binary_search_by_key(&pos, |p| position_start(*p))
             .ok()?;

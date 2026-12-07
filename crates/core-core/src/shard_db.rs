@@ -184,7 +184,8 @@ impl ShardDb {
         let name = root
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("unknown").to_owned();
+            .unwrap_or("unknown")
+            .to_owned();
 
         if !root.exists() {
             return Err(CorelamoError::NotFound(format!(
@@ -272,7 +273,7 @@ impl ShardDb {
         // `position` counts every record in WAL order; pass 2 walks the same order.
         let mut last_clear: Option<usize> = None;
         let mut to_replay = 0usize;
-        let position = 0usize;
+        let _position = 0usize;
         for (mut position, item) in self.wal.records().map_err(replay_err)?.enumerate() {
             let (segment, n, payload) = item.map_err(replay_err)?;
             match bincode::decode_from_slice::<WalRecord, _>(&payload, bincode::config::standard())
@@ -486,10 +487,14 @@ impl ShardDb {
         let (reply, rx) = mpsc::channel();
         sender
             .send(IndexCommand::DiskSegments { reply })
-            .map_err(|_stop| CorelamoError::Internal("index worker stopped during recovery".into()))?;
+            .map_err(|_stop| {
+                CorelamoError::Internal("index worker stopped during recovery".into())
+            })?;
         let segments = rx
             .recv()
-            .map_err(|_drop| CorelamoError::Internal("index worker dropped the segment list".into()))?
+            .map_err(|_drop| {
+                CorelamoError::Internal("index worker dropped the segment list".into())
+            })?
             .map_err(|e| CorelamoError::Internal(format!("listing segments failed: {e}")))?;
         let snapshot = self.shared.snapshot.get();
         let mut stale: HashSet<DocId> = HashSet::new();
@@ -1029,7 +1034,7 @@ impl ShardDb {
     #[timed(reindex)]
     pub fn commit_reindex(&mut self, done: &CompletedShardReindex) -> Result<(), CorelamoError> {
         if done.generation != self.generation {
-            drop( fs::remove_dir_all(&done.staging_root));
+            drop(fs::remove_dir_all(&done.staging_root));
             return Err(CorelamoError::Conflict(
                 "reindex result is from a superseded run".into(),
             ));
@@ -1518,7 +1523,7 @@ impl ShardDb {
         user: String,
         segment_dir: &Path,
     ) -> Result<Option<BackupManifest>, CorelamoError> {
-        info!(self.log, "Incremental backup made"; "user"=> user, "backup_id"=> backup_id.clone());
+        info!(self.log, "Incremental backup made"; "user"=> user, "backup_id"=> backup_id);
         let progress = self.stats.backup_progress().clone();
         self.backup
             .create_incremental_backup(
@@ -1591,7 +1596,7 @@ impl ShardDb {
             .map_err(|e| CorelamoError::Internal(e.to_string()))
     }
 
-     #[timed(backup)]
+    #[timed(backup)]
     pub fn delete_backup(&mut self, backup_id: &str, user: String) -> Result<(), CorelamoError> {
         let deleted = self
             .backup
@@ -1783,7 +1788,7 @@ impl ShardDb {
         }
         self.stats.set_compaction_enabled(compacting);
 
-       self.background_worker = match BackgroundWorker::start(BackgroundConfig {
+        self.background_worker = match BackgroundWorker::start(BackgroundConfig {
             index: db.index_sender(),
             shard_tx,
             compaction,
@@ -1794,8 +1799,8 @@ impl ShardDb {
             models: Arc::clone(&self.models),
             stats: self.stats.clone(),
             log: self.log.new(slog::o!("component" => "background")),
-        }){
-        Ok(worker) => Some(worker),
+        }) {
+            Ok(worker) => Some(worker),
             Err(e) => {
                 // the shard still serves reads and writes; compaction and embedding wait for the
                 // next restart of the background worker

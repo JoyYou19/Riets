@@ -169,7 +169,6 @@ impl StoreSnapshot {
         locations: &DashMap<ExternalId, DocLocation>,
         highest_id: DocId,
     ) -> Self {
-
         let mut entries: Vec<(ExternalId, DocLocation)> = locations
             .iter()
             .map(|entry| (entry.key().clone(), *entry.value()))
@@ -227,7 +226,6 @@ impl DocumentStore for StoreSnapshot {
         Ok(docs)
     }
 
-   
     /// Reads exactly the recorded documents, segment by segment in file order.
     fn for_each_document(
         &self,
@@ -858,8 +856,8 @@ impl DocumentStore for BinaryDocumentStore {
             let len = record_len(writer.position() - doc_offset)?;
             self.highest_id
                 .fetch_max(doc.internal_id, Ordering::Relaxed);
-             let external_id: ExternalId = Arc::from(doc.external_id);
-              self.internal_to_external
+            let external_id: ExternalId = Arc::from(doc.external_id);
+            self.internal_to_external
                 .insert(doc.internal_id, Arc::clone(&external_id));
             self.docs.invalidate(&*external_id);
             if let Some(old) = self.locations.insert(
@@ -1207,7 +1205,10 @@ pub fn read_document_at_path(
 /// order, so a request for thousands of documents holds one file open at a time instead of
 /// one per document. Results are in the order of `locations` (segment id, offset).
 #[timed(disk_io)]
-pub fn read_documents_at_path(dir: &Path, locations: &[(u32, u64)]) -> io::Result<Vec<StoredDocument>> {
+pub fn read_documents_at_path(
+    dir: &Path,
+    locations: &[(u32, u64)],
+) -> io::Result<Vec<StoredDocument>> {
     let mut read_order: Vec<usize> = (0..locations.len()).collect();
     read_order.sort_unstable_by_key(|&position| locations.get(position).copied());
 
@@ -1217,7 +1218,10 @@ pub fn read_documents_at_path(dir: &Path, locations: &[(u32, u64)]) -> io::Resul
         let Some(&(segment_id, offset)) = locations.get(position) else {
             continue;
         };
-        if open_segment.as_ref().is_none_or(|(open_segment_id, _)| *open_segment_id != segment_id) {
+        if open_segment
+            .as_ref()
+            .is_none_or(|(open_segment_id, _)| *open_segment_id != segment_id)
+        {
             let segment_file = File::open(dir.join(format!("seg_{segment_id:05}.bin")))?;
             open_segment = Some((segment_id, BufReader::new(segment_file)));
         }
@@ -1226,7 +1230,10 @@ pub fn read_documents_at_path(dir: &Path, locations: &[(u32, u64)]) -> io::Resul
         };
         // forward within the buffer keeps it; anything else is a real seek
         let current_position = reader.stream_position()?;
-        match offset.checked_sub(current_position).and_then(|distance| i64::try_from(distance).ok()) {
+        match offset
+            .checked_sub(current_position)
+            .and_then(|distance| i64::try_from(distance).ok())
+        {
             Some(distance) => reader.seek_relative(distance)?,
             None => {
                 reader.seek(SeekFrom::Start(offset))?;
@@ -1238,7 +1245,9 @@ pub fn read_documents_at_path(dir: &Path, locations: &[(u32, u64)]) -> io::Resul
     }
     documents
         .into_iter()
-        .map(|document| document.ok_or_else(|| io::Error::other("a requested document was not read")))
+        .map(|document| {
+            document.ok_or_else(|| io::Error::other("a requested document was not read"))
+        })
         .collect()
 }
 
@@ -1271,7 +1280,7 @@ pub fn save_maps(
         segment_ends,
         entries: locations
             .iter()
-             .map(|e| (e.key().to_string(), *e.value()))
+            .map(|e| (e.key().to_string(), *e.value()))
             .collect(),
         highest_id,
     };

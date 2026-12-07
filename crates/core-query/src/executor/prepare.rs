@@ -12,11 +12,11 @@ use crate::corpus_stats::{FuzzyKey, LeafKey};
 use crate::prepared::PreparedQuery;
 use crate::resolver::{FieldCtx, FieldQuery};
 
-use super::{EvalMode, EvalOutcome, QueryExecutor};
 use super::fuzzy::fuzzy_options;
 use super::retrieval::grouped_parts;
+use super::{EvalMode, EvalOutcome, QueryExecutor};
 
-impl<'a, I> QueryExecutor<'a, I>
+impl<I> QueryExecutor<'_, I>
 where
     I: SearchIndex + SearchStats + SearchNumeric,
 {

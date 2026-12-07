@@ -35,7 +35,7 @@ impl SearchIndex for ImmutableSegment {
         self.lookup_or_empty(term, xpath)
     }
 
-      #[timed(search)]
+    #[timed(search)]
     fn doc_freq(&self, term: &str, xpath: XPathId) -> u32 {
         self.lookup(term, xpath).map_or(0, len_u32)
     }
@@ -46,7 +46,7 @@ impl SearchIndex for ImmutableSegment {
             .map(|(k, _)| k.term.clone())
             .collect()
     }
-   fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
+    fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
         let mut out = Vec::new();
         for (key, postings) in self.terms.range(TermKey::new(prefix, xpath)..) {
             if key.xpath != xpath || !key.term.starts_with(prefix) {
@@ -79,7 +79,11 @@ impl SearchIndex for ImmutableSegment {
 
     fn union_bool_ids(&self, xpath: XPathId, value: bool, out: &mut RoaringTreemap) {
         if let Some(field) = self.bool_fields.get(&xpath) {
-            *out |= if value { &field.true_ids } else { &field.false_ids };
+            *out |= if value {
+                &field.true_ids
+            } else {
+                &field.false_ids
+            };
         }
     }
 
@@ -116,7 +120,7 @@ impl SearchIndex for ImmutableSegment {
 }
 
 impl SearchNumeric for ImmutableSegment {
-     fn numeric_range(
+    fn numeric_range(
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
@@ -142,7 +146,7 @@ impl SearchNumeric for ImmutableSegment {
     fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
         self.numeric_fields.bounds(xpath)
     }
-      fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+    fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
         self.numeric_fields.for_each(xpath, f);
     }
 }
@@ -191,7 +195,7 @@ impl ImmutableSegment {
             array_row_index,
         }
     }
-    
+
     #[must_use]
     pub const fn doc_lengths(&self) -> &BTreeMap<(DocId, XPathId), u32> {
         &self.doc_lengths

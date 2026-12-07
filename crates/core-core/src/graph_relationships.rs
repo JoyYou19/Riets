@@ -145,22 +145,35 @@ pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
     let field_name = RELATIONSHIPS_FIELD.as_bytes();
     let mut skipped_documents = 0;
     for batch in located_documents.chunks(LOAD_BATCH_DOCUMENTS) {
-        let batch_locations: Vec<(u32, u64)> =
-            batch.iter().map(|(_, location)| (location.segment, location.offset)).collect();
-        let stored_documents: Vec<std::io::Result<_>> = match read_documents_at_path(&documents_directory, &batch_locations) {
-            Ok(stored_documents) => stored_documents.into_iter().map(Ok).collect(),
-            // one unreadable document: read this batch one by one so only it is skipped
-            Err(_batch_error) => batch
-                .iter()
-                .map(|(_, location)| read_document_at_path(&documents_directory, location.segment, location.offset))
-                .collect::<Vec<_>>(),
-        };
+        let batch_locations: Vec<(u32, u64)> = batch
+            .iter()
+            .map(|(_, location)| (location.segment, location.offset))
+            .collect();
+        let stored_documents: Vec<std::io::Result<_>> =
+            match read_documents_at_path(&documents_directory, &batch_locations) {
+                Ok(stored_documents) => stored_documents.into_iter().map(Ok).collect(),
+                // one unreadable document: read this batch one by one so only it is skipped
+                Err(_batch_error) => batch
+                    .iter()
+                    .map(|(_, location)| {
+                        read_document_at_path(
+                            &documents_directory,
+                            location.segment,
+                            location.offset,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            };
         for ((document_id, _), stored) in batch.iter().zip(stored_documents) {
             let Ok(stored) = stored else {
                 skipped_documents += 1;
                 continue;
             };
-            if !stored.source.windows(field_name.len()).any(|window| window == field_name) {
+            if !stored
+                .source
+                .windows(field_name.len())
+                .any(|window| window == field_name)
+            {
                 continue; // no relationships: nothing to add
             }
             if !apply_stored_relationships(graph, document_id, &stored.source) {

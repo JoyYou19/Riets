@@ -13,7 +13,7 @@ const DELETES_FILE: &str = "deletes.txt";
 #[timed(database_lifecycle)]
 pub fn read_deletes(root: impl AsRef<Path>) -> io::Result<DeleteSet> {
     let path = root.as_ref().join(DELETES_FILE);
-    let mut bytes = match std::fs::read(&path)  {
+    let mut bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DeleteSet::new()),
         Err(e) => return Err(e),

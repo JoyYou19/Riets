@@ -6,17 +6,33 @@ use simd_json::OwnedValue;
 use crate::{errors::CorelamoError, format::Format};
 
 //helper
-mod search_command_def;
-mod graph_command_def;
-mod database_command_def;
 mod aggregate_command_def;
+mod database_command_def;
 mod document_command_def;
+mod graph_command_def;
+mod search_command_def;
 
-pub use aggregate_command_def::{AggregateCommand,AggregateResponse,EdgeFilter,EdgeStep,GroupLevel,MeasureSpec,MeasureValue,RangeSpec};
-pub use search_command_def::{DidYouMeanRequest,Fuzziness, SearchCommand, SearchResponse,SortCommand,HighlightCommand,HighlightFieldOptions,TotalHits,MatchMode,SortMode,SortModifier,SortOrderRequest,SortSpec,InfoWordsRequest};
-pub use graph_command_def::{EdgeList,GraphEdgeOut,GraphEdgesCommand,GraphEdgesResponse,GraphShortestPathCommand,GraphShortestPathResponse,GraphTraverseCommand,GraphTraverseResponse,LinkCommand,LinkEdge,EdgeDirection,TraversedNode,UnlinkCommand,UnlinkEdge};
-pub use database_command_def::{GetLogsRequest,CreateDatabaseRequest,RenameDatabaseRequest,TimingsRequest,LoginResponse};
-pub use document_command_def::{DocumentIds,RetrieveResponse,LookupCommand,LookupResponse, AnalyzeOptions,AnalyzeRequest,PartialReplaceCommand,PartialReplaceItem};
+pub use aggregate_command_def::{
+    AggregateCommand, AggregateResponse, EdgeFilter, EdgeStep, GroupLevel, MeasureSpec,
+    MeasureValue, RangeSpec,
+};
+pub use database_command_def::{
+    CreateDatabaseRequest, GetLogsRequest, LoginResponse, RenameDatabaseRequest, TimingsRequest,
+};
+pub use document_command_def::{
+    AnalyzeOptions, AnalyzeRequest, DocumentIds, LookupCommand, LookupResponse,
+    PartialReplaceCommand, PartialReplaceItem, RetrieveResponse,
+};
+pub use graph_command_def::{
+    EdgeDirection, EdgeList, GraphEdgeOut, GraphEdgesCommand, GraphEdgesResponse,
+    GraphShortestPathCommand, GraphShortestPathResponse, GraphTraverseCommand,
+    GraphTraverseResponse, LinkCommand, LinkEdge, TraversedNode, UnlinkCommand, UnlinkEdge,
+};
+pub use search_command_def::{
+    DidYouMeanRequest, Fuzziness, HighlightCommand, HighlightFieldOptions, InfoWordsRequest,
+    MatchMode, SearchCommand, SearchResponse, SortCommand, SortMode, SortModifier,
+    SortOrderRequest, SortSpec, TotalHits,
+};
 
 pub fn parse_json_command<T: DeserializeOwned>(body: &str) -> Result<T, CorelamoError> {
     let mut bytes = body.as_bytes().to_vec();

@@ -6,11 +6,18 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions}, mem::MemIndex, numeric_values::{NumericBound, NumericValue}, posting::{
+    fuzzy::{FuzzyExpansion, FuzzyOptions},
+    mem::MemIndex,
+    numeric_values::{NumericBound, NumericValue},
+    posting::{
         DeleteSet, PostingCursor, PostingList,
         cursor::{TermCursor, UnionCursor},
         ops::union_many,
-    }, search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo}, types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}, vector::{SegmentVectors, VectorFilter, VectorHit, search_segments}, wildcard::WildcardPattern,
+    },
+    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo},
+    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId},
+    vector::{SegmentVectors, VectorFilter, VectorHit, search_segments},
+    wildcard::WildcardPattern,
 };
 
 /*
@@ -22,10 +29,13 @@ pub struct IndexSnapshot {
     mem: Arc<MemIndex>,
     segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
     deleted: Arc<DeleteSet>,
-      /// Per field, how many deleted documents have it and their total length. Worked out on the
+    /// Per field, how many deleted documents have it and their total length. Worked out on the
     /// first query that asks; a delete publishes a new snapshot, which starts empty.
-    deleted_totals:Arc<Mutex<HashMap<XPathId,(u64,u64)>>>,
-    #[allow(clippy::rc_buffer, reason = "shared with LsmIndex, which mutates it via Arc::make_mut")]
+    deleted_totals: Arc<Mutex<HashMap<XPathId, (u64, u64)>>>,
+    #[allow(
+        clippy::rc_buffer,
+        reason = "shared with LsmIndex, which mutates it via Arc::make_mut"
+    )]
     vectors: Arc<Vec<SegmentVectors>>,
 }
 
@@ -168,7 +178,6 @@ impl SearchIndex for IndexSnapshot {
         out.into_values().collect()
     }
     fn doc_ids_into(&self, term: &str, xpath: XPathId, out: &mut RoaringTreemap) {
-      
         let Some(info) = self.term_cursor(term, xpath) else {
             return;
         };
@@ -215,7 +224,7 @@ impl IndexSnapshot {
     }
 }
 impl SearchNumeric for IndexSnapshot {
-        fn numeric_range(
+    fn numeric_range(
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
@@ -359,7 +368,7 @@ impl SearchStats for IndexSnapshot {
 impl IndexSnapshot {
     pub fn new(
         mem: Arc<MemIndex>,
-      segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
+        segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
         deleted: Arc<DeleteSet>,
     ) -> Self {
         Self {
@@ -380,7 +389,7 @@ impl IndexSnapshot {
     //     self.deleted.remove_from(&mut bitset);
     //     bitset
     // }
-        /// How many deleted documents have the field, and their total length in it.
+    /// How many deleted documents have the field, and their total length in it.
     fn deleted_totals(&self, xpath: XPathId) -> (u64, u64) {
         if self.deleted.is_empty() {
             return (0, 0);
@@ -395,7 +404,10 @@ impl IndexSnapshot {
                 .iter()
                 .filter_map(|doc_id| self.doc_len(doc_id, xpath))
                 .fold((0, 0), |(count, len), doc_len| {
-                    (count.saturating_add(1), len.saturating_add(u64::from(doc_len)))
+                    (
+                        count.saturating_add(1),
+                        len.saturating_add(u64::from(doc_len)),
+                    )
                 })
         })
     }
@@ -443,9 +455,9 @@ impl IndexSnapshot {
         keep: impl Fn(&str) -> bool,
     ) -> Vec<String> {
         let mut freq: HashMap<String, u32> = HashMap::new();
-         let mem: &dyn SearchReader = &*self.mem;
-        let sources = std::iter::once(mem)
-            .chain(self.segments.iter().map(|s| -> &dyn SearchReader { &**s }));
+        let mem: &dyn SearchReader = &*self.mem;
+        let sources =
+            std::iter::once(mem).chain(self.segments.iter().map(|s| -> &dyn SearchReader { &**s }));
         for source in sources {
             for (term, df) in source.prefix_terms(prefix, xpath) {
                 if keep(&term) {
@@ -496,7 +508,7 @@ impl IndexSnapshot {
         &self.vectors
     }
     #[must_use]
-    pub fn deleted(&self) -> &DeleteSet{
+    pub fn deleted(&self) -> &DeleteSet {
         &self.deleted
     }
 

@@ -1,4 +1,3 @@
-
 use crate::command_response_definitions::search_command_def::TotalHits;
 use crate::command_response_definitions::{Command, ResponseData, parse_json_command};
 use crate::document_out::DocumentOut;
@@ -6,19 +5,19 @@ use crate::errors::CorelamoError;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use simd_json::{OwnedValue, json};
 use simd_json::owned::Object;
+use simd_json::{OwnedValue, json};
 
-#[derive(Debug,Clone,Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LinkEdge{
-    pub from:String,
-    pub to:String,
-    #[serde(rename="type")]
-    pub relation:String,
+pub struct LinkEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(rename = "type")]
+    pub relation: String,
     //Tells apart several edges of the same type between
     pub key: Option<String>,
-    pub props:Option<OwnedValue>
+    pub props: Option<OwnedValue>,
 }
 
 /// A request body that is a JSON array of edges, at least one: `graph/link` and `graph/unlink`.
@@ -32,7 +31,9 @@ impl<Edge: DeserializeOwned> Command for EdgeList<Edge> {
     fn from_json(body: &str) -> Result<Self, CorelamoError> {
         let command: Self = parse_json_command(body)?;
         if command.edges.is_empty() {
-            return Err(CorelamoError::InvalidData("the request needs at least one edge".into()));
+            return Err(CorelamoError::InvalidData(
+                "the request needs at least one edge".into(),
+            ));
         }
         Ok(command)
     }
@@ -111,7 +112,11 @@ impl Command for GraphEdgesCommand {
             return invalid("graph/edges requires at least one id".to_owned());
         }
         if command.ids.len() > Self::MAX_IDS {
-            return invalid(format!("graph/edges takes at most {} ids, got {}", Self::MAX_IDS, command.ids.len()));
+            return invalid(format!(
+                "graph/edges takes at most {} ids, got {}",
+                Self::MAX_IDS,
+                command.ids.len()
+            ));
         }
         if command.ids.iter().any(String::is_empty) {
             return invalid("graph/edges: an id is empty".to_owned());
@@ -130,7 +135,12 @@ impl Command for GraphEdgesCommand {
                 command.ids.len()
             ));
         }
-        check_graph_read_options("graph/edges", command.types.as_ref(), command.return_fields.as_ref(), command.with_documents)?;
+        check_graph_read_options(
+            "graph/edges",
+            command.types.as_ref(),
+            command.return_fields.as_ref(),
+            command.with_documents,
+        )?;
         Ok(command)
     }
 }
@@ -145,7 +155,6 @@ pub struct GraphEdgeOut {
     /// "embedded" or "explicit". Only explicit edges can be unlinked.
     pub source: &'static str,
 }
-
 
 pub struct GraphEdgesResponse {
     pub edges: Vec<GraphEdgeOut>,
@@ -164,8 +173,16 @@ impl GraphEdgeOut {
         edge_object.insert("from".into(), OwnedValue::from(self.from.clone()));
         edge_object.insert("to".into(), OwnedValue::from(self.to.clone()));
         edge_object.insert("type".into(), OwnedValue::from(self.relation.clone()));
-        edge_object.insert("key".into(), self.key.clone().map_or_else(|| OwnedValue::from(()), OwnedValue::from));
-        edge_object.insert("props".into(), self.props.clone().unwrap_or_else(|| OwnedValue::from(())));
+        edge_object.insert(
+            "key".into(),
+            self.key
+                .clone()
+                .map_or_else(|| OwnedValue::from(()), OwnedValue::from),
+        );
+        edge_object.insert(
+            "props".into(),
+            self.props.clone().unwrap_or_else(|| OwnedValue::from(())),
+        );
         edge_object.insert("source".into(), OwnedValue::from(self.source));
         OwnedValue::from(edge_object)
     }
@@ -191,7 +208,12 @@ impl ResponseData for GraphEdgesResponse {
         if self.with_documents {
             reply.insert("nodes".into(), documents_json(&self.nodes)?);
         }
-        let truncated: Vec<OwnedValue> = self.truncated.iter().cloned().map(OwnedValue::from).collect();
+        let truncated: Vec<OwnedValue> = self
+            .truncated
+            .iter()
+            .cloned()
+            .map(OwnedValue::from)
+            .collect();
         reply.insert("truncated".into(), OwnedValue::from(truncated));
         Ok(OwnedValue::from(reply))
     }
@@ -324,10 +346,15 @@ impl ResponseData for GraphTraverseResponse {
             .map(|node| {
                 let mut node_object = Object::new();
                 node_object.insert("id".into(), OwnedValue::from(node.id.clone()));
-                node_object.insert("depth".into(), OwnedValue::from(u64::try_from(node.depth).unwrap_or(u64::MAX)));
+                node_object.insert(
+                    "depth".into(),
+                    OwnedValue::from(u64::try_from(node.depth).unwrap_or(u64::MAX)),
+                );
                 node_object.insert(
                     "via".into(),
-                    node.via.as_ref().map_or_else(|| OwnedValue::from(()), GraphEdgeOut::to_json),
+                    node.via
+                        .as_ref()
+                        .map_or_else(|| OwnedValue::from(()), GraphEdgeOut::to_json),
                 );
                 OwnedValue::from(node_object)
             })
@@ -342,7 +369,10 @@ impl ResponseData for GraphTraverseResponse {
     }
 
     fn extra_fields(&self) -> Vec<(String, OwnedValue)> {
-        vec![("total_hits".to_owned(), json!({ "value": self.reached.len(), "more": self.truncated }))]
+        vec![(
+            "total_hits".to_owned(),
+            json!({ "value": self.reached.len(), "more": self.truncated }),
+        )]
     }
 }
 
@@ -416,7 +446,14 @@ impl ResponseData for GraphShortestPathResponse {
         let mut reply = Object::new();
         let path = self.path.as_ref().map_or_else(
             || OwnedValue::from(()),
-            |path| OwnedValue::from(path.iter().cloned().map(OwnedValue::from).collect::<Vec<_>>()),
+            |path| {
+                OwnedValue::from(
+                    path.iter()
+                        .cloned()
+                        .map(OwnedValue::from)
+                        .collect::<Vec<_>>(),
+                )
+            },
         );
         reply.insert("path".into(), path);
         reply.insert("edges".into(), edges_json(&self.edges));

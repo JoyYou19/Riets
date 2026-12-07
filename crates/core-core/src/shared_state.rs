@@ -68,7 +68,10 @@ impl SharedShardState {
     /// Cached ones come from the cache; every miss is read in one blocking task that opens each
     /// segment file once. Use this rather than many `get_document` calls: those open one file
     /// per document at the same time and can run out of file handles.
-    pub async fn get_documents(&self, external_ids: Vec<String>) -> io::Result<Vec<Option<StoredDocument>>> {
+    pub async fn get_documents(
+        &self,
+        external_ids: Vec<String>,
+    ) -> io::Result<Vec<Option<StoredDocument>>> {
         let mut documents: Vec<Option<StoredDocument>> = vec![None; external_ids.len()];
         let mut misses: Vec<(usize, (u32, u64))> = Vec::new();
         for (position, external_id) in external_ids.iter().enumerate() {
@@ -78,7 +81,11 @@ impl SharedShardState {
                 }
                 continue;
             }
-            if let Some(location) = self.locations.get(external_id.as_str()).map(|entry| *entry.value()) {
+            if let Some(location) = self
+                .locations
+                .get(external_id.as_str())
+                .map(|entry| *entry.value())
+            {
                 misses.push((position, (location.segment, location.offset)));
             }
         }
@@ -88,9 +95,10 @@ impl SharedShardState {
 
         let path = self.root.join("documents");
         let locations: Vec<(u32, u64)> = misses.iter().map(|(_, location)| *location).collect();
-        let read_documents = task::spawn_blocking(move || read_documents_at_path(&path, &locations))
-            .await
-            .map_err(|e| io::Error::other(format!("disk read task panicked: {e}")))??;
+        let read_documents =
+            task::spawn_blocking(move || read_documents_at_path(&path, &locations))
+                .await
+                .map_err(|e| io::Error::other(format!("disk read task panicked: {e}")))??;
 
         for ((position, _), document) in misses.into_iter().zip(read_documents) {
             if let Some(external_id) = external_ids.get(position) {
@@ -135,7 +143,7 @@ impl SharedShardState {
         else {
             return Ok(None);
         };
-         if let Some(doc) = self.docs.get(&*external_id) {
+        if let Some(doc) = self.docs.get(&*external_id) {
             return Ok(Some(doc));
         }
         let Some(loc) = self.locations.get(&external_id).map(|entry| *entry.value()) else {

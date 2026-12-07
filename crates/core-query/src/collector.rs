@@ -1,7 +1,15 @@
 //! The top-k collector: walks a set of scorers and keeps the k best documents.
-use std::{cell::{Cell, RefCell}, cmp::Ordering, collections::BinaryHeap};
+use std::{
+    cell::{Cell, RefCell},
+    cmp::Ordering,
+    collections::BinaryHeap,
+};
 
-use core_index::{num::u64_to_f64, search::SearchStats, types::{DocId, XPathId}};
+use core_index::{
+    num::u64_to_f64,
+    search::SearchStats,
+    types::{DocId, XPathId},
+};
 use roaring::RoaringTreemap;
 
 use crate::{
@@ -19,7 +27,7 @@ fn scale_score(score: u64, factor: f64) -> u64 {
 /// Puts the first `moved` entries back in document order after their cursors advanced, and drops
 /// the ones that ran out. The others never moved and are still in order, so each moved entry is
 /// placed by binary search, instead of sorting every cursor again on every step.
-/// 
+///
 /// smart logic AI gave to make a bit faster long queries
 pub(crate) fn reinsert_moved<T>(
     entries: &mut Vec<T>,
@@ -196,9 +204,8 @@ pub(crate) fn top_k_with_any<'a>(
     }
     scorers.retain(|scorer| scorer.doc().is_some());
     scorers.sort_unstable_by_key(|scorer| scorer.doc());
-    let mut moved= Vec::with_capacity(scorers.len());
+    let mut moved = Vec::with_capacity(scorers.len());
     loop {
-
         // The score a document must beat: the worse of the two lists' k-th best.
         let pool_threshold = if k == 0 {
             u64::MAX
@@ -254,7 +261,8 @@ pub(crate) fn top_k_with_any<'a>(
                 .take_while(|scorer| scorer.doc() == Some(pivot_doc))
                 .count();
             // a document both lists would still take is never skipped
-            let skip_threshold = any_threshold.map_or(pool_threshold, |any| any.min(pool_threshold));
+            let skip_threshold =
+                any_threshold.map_or(pool_threshold, |any| any.min(pool_threshold));
             if let Some(skip_to) = block_skip(scorers, on_pivot, pivot_doc, skip_threshold) {
                 for scorer in scorers.iter_mut().take(on_pivot) {
                     scorer.advance_to(skip_to);

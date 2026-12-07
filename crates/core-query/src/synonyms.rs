@@ -736,12 +736,7 @@ fn expand_children(
             Query::Term(word) if !is_multi_word(&word) => run.push(word),
             other => {
                 if !run.is_empty() {
-                    out.extend(expand_run(
-                        &run,
-                        dictionary,
-                        analyzer,
-                        wrap,
-                    ));
+                    out.extend(expand_run(&run, dictionary, analyzer, wrap));
                 }
                 out.push(expand_synonyms(other, dictionary, analyzer));
             }

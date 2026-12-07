@@ -14,12 +14,12 @@ use core_timing::timed;
 use serde::Serialize;
 use slog::{error, info};
 
-use crate::{AppState, doc_parser};
+use super::{check_permission, require_body};
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
+use crate::{AppState, doc_parser};
 
-pub(crate) async fn get_policy_handler(
+pub async fn get_policy_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -43,7 +43,7 @@ pub(crate) async fn get_policy_handler(
     }
 }
 
-pub(crate) async fn set_policy_handler(
+pub async fn set_policy_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -83,7 +83,7 @@ pub(crate) async fn set_policy_handler(
     }
 }
 
-pub(crate) async fn get_config_handler(
+pub async fn get_config_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -108,7 +108,7 @@ pub(crate) async fn get_config_handler(
     }
 }
 
-pub(crate) async fn set_config_handler(
+pub async fn set_config_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -149,7 +149,7 @@ pub(crate) async fn set_config_handler(
     }
 }
 
-pub(crate) async fn get_dictionary_handler(
+pub async fn get_dictionary_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -174,7 +174,7 @@ pub(crate) async fn get_dictionary_handler(
     )
 }
 
-pub(crate) async fn set_dictionary_handler(
+pub async fn set_dictionary_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -205,7 +205,7 @@ pub(crate) async fn set_dictionary_handler(
     }
 }
 
-pub(crate) async fn reset_dictionary_handler(
+pub async fn reset_dictionary_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -228,7 +228,7 @@ pub(crate) async fn reset_dictionary_handler(
 }
 
 #[timed(reindex)]
-pub(crate) async fn reindex_handler(
+pub async fn reindex_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -281,7 +281,7 @@ pub(crate) async fn reindex_handler(
 }
 
 #[timed(reindex)]
-pub(crate) async fn abort_reindex_handler(
+pub async fn abort_reindex_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -321,7 +321,7 @@ struct ListModelsResponse {
     models: Vec<EmbeddingModelInfo>,
 }
 
-pub(crate) async fn list_models_handler(
+pub async fn list_models_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,

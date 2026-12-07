@@ -362,7 +362,11 @@ fn is_confident_correction(best: &FuzzyExpansion, candidates: &[FuzzyExpansion])
         .all(|other| best.doc_freq >= other.doc_freq.saturating_mul(CORRECTION_DOMINANCE))
 }
 
-pub(super) fn typed_words(typed: &OwnedValue, groups: &[QueryGroup], corpus: &CorpusStats) -> TypedWords {
+pub(super) fn typed_words(
+    typed: &OwnedValue,
+    groups: &[QueryGroup],
+    corpus: &CorpusStats,
+) -> TypedWords {
     let OwnedValue::String(text) = typed else {
         return TypedWords::default();
     };

@@ -6,7 +6,9 @@ use axum::Extension;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
-use core_protocol::command_response_definitions::{Command, DidYouMeanRequest, InfoWordsRequest, SearchCommand, SearchResponse};
+use core_protocol::command_response_definitions::{
+    Command, DidYouMeanRequest, InfoWordsRequest, SearchCommand, SearchResponse,
+};
 use core_protocol::document_out::DocumentOut;
 use core_protocol::errors::CorelamoError;
 use core_storage::document_projections::id_path_to_strip;
@@ -14,14 +16,14 @@ use core_timing::timed;
 use indexmap::IndexMap;
 use simd_json::{OwnedValue, json};
 
+use super::{check_permission, require_body};
 use crate::AppState;
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
 
 // //TODO: total_hits: xxx kkadu
 #[timed(search)]
-pub(crate) async fn search_handler(
+pub async fn search_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -81,7 +83,7 @@ pub(crate) async fn search_handler(
     handle.record_search(false, start.elapsed());
     let hit_count = hits.0.len();
     let total_hits = hits.1;
-    
+
     let policy = handle.policy();
     let strip_id = id_path_to_strip(
         policy.id_field().map(|f| f.name.as_str()),
@@ -102,7 +104,7 @@ pub(crate) async fn search_handler(
 }
 
 #[timed(search)]
-pub(crate) async fn did_you_mean_handler(
+pub async fn did_you_mean_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -180,7 +182,7 @@ pub(crate) async fn did_you_mean_handler(
 }
 
 #[timed(search)]
-pub(crate) async fn info_words_handler(
+pub async fn info_words_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
