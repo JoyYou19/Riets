@@ -21,7 +21,7 @@ impl EdgeProjection {
     /// Follows `steps` from every document and keeps (source document, document at the end).
     /// `shard_of`: the shard an external id lives on.
     /// `document_of`: the current document of an external id on that shard, if it exists.
-    pub fn build(
+    pub(crate) fn build(
         graph: &GraphStore,
         steps: &[PlannedStep],
         shard_count: usize,

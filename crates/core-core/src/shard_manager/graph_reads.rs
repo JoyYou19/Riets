@@ -156,7 +156,7 @@ impl ShardManager {
         }
     }
     /// The documents of `ids` for a graph reply. A placeholder has none and is left out.
-    async fn graph_documents(
+    pub(super) async fn graph_documents(
         &self,
         ids: Vec<String>,
         return_fields: Option<&IndexMap<String, bool>>,
@@ -267,16 +267,16 @@ impl ShardManager {
     }
 }
 /// What `graph/traverse` follows, and how far.
-struct Walk {
-    direction: EdgeDirection,
-    relation_types: Option<Vec<String>>,
-    max_depth: usize,
-    max_nodes: usize,
+pub(crate) struct Walk {
+    pub(crate) direction: EdgeDirection,
+    pub(crate) relation_types: Option<Vec<String>>,
+    pub(crate) max_depth: usize,
+    pub(crate) max_nodes: usize,
 }
 
 /// Breadth first from `start_ids`. Returns the documents reached (start documents first, at
 /// depth 0) and whether `max_nodes` cut the walk short.
-fn walk_breadth_first(
+pub(super) fn walk_breadth_first(
     graph: &GraphStore,
     shards: &[ShardHandle],
     start_ids: &[String],
@@ -382,11 +382,12 @@ impl SearchSide {
 /// Searches from both ends, always growing the smaller frontier by one whole level. Returns
 /// the path (ids and edges) or None, and whether the search was complete: false when it gave
 /// up at `MAX_VISITED_NODES`, so None doesn't prove there is no path.
+type ShortestPath=(Option<(Vec<String>, Vec<FoundEdge>)>, bool);
 fn find_shortest_path(
     graph: &GraphStore,
     shards: &[ShardHandle],
     search: &PathSearch,
-) -> (Option<(Vec<String>, Vec<FoundEdge>)>, bool) {
+) -> ShortestPath {
     if search.from == search.to {
         return (Some((vec![search.from.clone()], Vec::new())), true);
     }
@@ -497,7 +498,7 @@ const fn reversed(direction: EdgeDirection) -> EdgeDirection {
 }
 /// `where` on the document at the far end of an edge. E ach shard's passing documents are read
 /// once, from one snapshot, the first time a document on that shard is checked.
-struct TargetFilter<'a> {
+pub(super) struct TargetFilter<'a> {
     filters: &'a StdHashMap<String, FieldQuery>,
     shards: &'a [ShardHandle],
     passing_by_shard: HashMap<usize, RoaringTreemap>,
@@ -534,7 +535,7 @@ impl<'a> TargetFilter<'a> {
     }
 }
 
-fn document_location(shards: &[ShardHandle], document_id: &str) -> Option<(usize, u64)> {
+pub(super) fn document_location(shards: &[ShardHandle], document_id: &str) -> Option<(usize, u64)> {
     let shard_count = u16::try_from(shards.len()).unwrap_or(u16::MAX);
     let shard_index = usize::from(shard_for(document_id, shard_count));
     let internal_id = shards
@@ -676,7 +677,7 @@ const fn origin_order(origin: EdgeOrigin) -> u8 {
     }
 }
 
-fn unique_in_request_order<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+pub(super) fn unique_in_request_order<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
     let mut seen = HashSet::new();
     ids.into_iter()
         .filter(|id| seen.insert(id.as_str()))

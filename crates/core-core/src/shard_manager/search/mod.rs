@@ -1,10 +1,11 @@
 //! Search: compiling a request, collecting statistics from every shard, ranking on every
 //! shard, and merging the hits into one page.
 
+mod boost;
+mod graph;
 mod results;
 mod spelling;
 mod vector;
-
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -14,16 +15,20 @@ use core_index::document::IndexPolicy;
 use core_index::numeric_values::NumericValue;
 use core_index::types::XPathId;
 use core_index::vector::VectorHit;
-use core_protocol::command_response_definitions::{MatchMode, SearchCommand, SortMode, TotalHits};
+use core_protocol::command_response_definitions::{BoostSpec, MatchMode, SearchCommand, SortMode, TotalHits};
 use core_protocol::errors::CorelamoError;
 use core_query::planner::{RankPlan, TierKind};
 use core_query::resolver::{FieldQuery, QueryGroup, compile_query};
 use core_query::{CorpusStats, Query, SearchHit, rank_order};
 use core_storage::search_database::{SearchDocumentHit, WordStats};
 use core_timing::timed;
+use moka::ops::compute::Op;
+use roaring::RoaringTreemap;
 use simd_json::OwnedValue;
 use tokio::task::JoinSet;
 
+use crate::shard_manager::search::boost::apply_boosts;
+use crate::shard_manager::search::graph::SearchGraphParts;
 use crate::shard_manager_helpers::{
     ResolvedSort, compile_filters, fold_sort_bounds, order_blended, order_strict, resolve_sorts,
 };
@@ -72,6 +77,10 @@ struct CompiledSearch {
     window: usize,
     /// hits each shard ranks: the page, or the fusion depth when vectors are fused
     word_fetch: usize,
+    //pers shard only documnets search return
+    graph_allowed: Option<Arc<Vec<RoaringTreemap>>>,
+    //walk stopped at max nodes
+    graph_truncated: bool,
 }
 
 /// Every shard prepared for ranking, with the statistics of all of them merged.
@@ -103,14 +112,34 @@ impl ShardManager {
             return Ok((Vec::new(), TotalHits::default()));
         };
 
+        // check everything first, so no request half-runs before it fails
+        if let Some(search_graph) = &command.graph {
+            search_graph.check()?;
+        }
+        if let Some(boosts) = &command.boost {
+            BoostSpec::check_all(boosts)?;
+        }
+
         if let Some(request) = vector_request(&command.query)? {
+            let restricted = command
+                .graph
+                .as_ref()
+                .is_some_and(|search_graph| search_graph.restrict.is_some());
+            if restricted || command.boost.is_some() {
+                return Err(CorelamoError::InvalidData(
+                    "graph.restrict and boost don't work with a vector-only query yet".to_owned(),
+                ));
+            }
             return self
                 .search_vectors_only(command, request, page.fetch, page.offset, page.limit)
                 .await;
         }
 
-        let search = self.compile_search(command, page)?;
+        let graph_parts = self.search_graph_parts(command.graph.as_ref()).await?;
+        let planned_boosts = self.plan_boosts(command.boost.as_deref()).await?;
+        let search = self.compile_search(command, page, graph_parts, !planned_boosts.is_empty())?;
         let stats = self.collect_statistics(&search, &command.query).await?;
+        let boosts = self.resolve_boosts(&planned_boosts, &stats.shards).await?;
 
         // started only now: a corrected re-run must not leave an embedding search running
         let vector_task = search.semantic.clone().map(|(text, xpaths)| {
@@ -140,19 +169,18 @@ impl ShardManager {
             page.fetch,
         );
 
-        // Fewer distinct candidates than the requested window means every shard
-        // returned all its matches: the total is exact even if a stat count was a
-        // lower bound. Not safe for semantic fusion, which can hold back vector hits.
+        // before truncate: a boosted hit below the page must be able to move into it
+        if !boosts.is_empty() {
+            items = apply_boosts(items, &boosts);
+        }
+
         let complete = search.semantic.is_none() && items.len() < page.fetch;
-
         let total_hits = total_hits.max(items.len());
-        let more = !complete && (shard_more || total_hits > MAX_TOTAL_HITS);
+        let more =
+            (!complete && (shard_more || total_hits > MAX_TOTAL_HITS)) || search.graph_truncated;
         let total_hits = total_hits.min(MAX_TOTAL_HITS);
-
         let groups = Arc::clone(&search.groups);
-
         items.truncate(page.fetch);
-
         let hits: Vec<SearchHit> = items.into_iter().map(|(hit, _)| hit).collect();
         let CompiledSearch {
             policy, highlight, ..
@@ -181,6 +209,8 @@ impl ShardManager {
         &self,
         command: &SearchCommand,
         page: PageRequest,
+        graph_parts: SearchGraphParts,
+        has_boosts: bool,
     ) -> Result<CompiledSearch, CorelamoError> {
         let policy = self.policy.read().clone();
         let cascade_order = self.options.read().search.cascade_order();
@@ -200,7 +230,9 @@ impl ShardManager {
         };
 
         let sorts = resolve_sorts(command, &policy)?;
-
+        if has_boosts && sorts.is_some() {
+            return Err(CorelamoError::InvalidData("boost: can't be used with sort".to_owned()));
+        }
         let sort_only = sorts.is_some()
             && groups
                 .iter()
@@ -212,7 +244,7 @@ impl ShardManager {
 
         let semantic = self.semantic_fields(&command.query, command, &policy, strict_sort);
 
-        let word_fetch = if semantic.is_some() {
+         let word_fetch = if semantic.is_some() || has_boosts {
             page.fetch.max(FUSION_DEPTH)
         } else {
             page.fetch
@@ -250,6 +282,8 @@ impl ShardManager {
             match_mode: command.match_mode,
             word_fetch,
             window,
+            graph_allowed: graph_parts.allowed,
+            graph_truncated: graph_parts.truncated,
         })
     }
 
@@ -302,6 +336,7 @@ impl ShardManager {
                 &search.plans_no_fuzzy,
                 search.filters.clone(),
                 None,
+                search.graph_allowed.clone()
             )
             .await?;
         let words = typed_words(typed, &search.groups, &corpus);
@@ -324,6 +359,7 @@ impl ShardManager {
                 &search.plans_full,
                 search.filters.clone(),
                 Some(shards),
+                search.graph_allowed.clone()
             )
             .await?;
         Ok(ShardStatistics {
@@ -341,6 +377,7 @@ impl ShardManager {
         plans: &Arc<Vec<RankPlan>>,
         filters: Option<Arc<std::collections::HashMap<String, FieldQuery>>>,
         previous: Option<Vec<PreparedShardSearch>>,
+        allowed: Option<Arc<Vec<RoaringTreemap>>>,
     ) -> Result<(CorpusStats, Vec<PreparedShardSearch>), CorelamoError> {
         let mut previous: Vec<Option<PreparedShardSearch>> = match previous {
             Some(shards) => shards.into_iter().map(Some).collect(),
@@ -353,10 +390,12 @@ impl ShardManager {
             let plans = Arc::clone(plans);
             let filters = filters.clone();
             let base = previous.get_mut(index).and_then(Option::take);
+            let allowed = allowed.clone();
             set.spawn_blocking(move || {
+                let shard_allowed = allowed.as_deref().and_then(|per_shard| per_shard.get(index));
                 (
                     index,
-                    handle.prepare_search(&groups, &plans, filters.as_deref(), base),
+                    handle.prepare_search(&groups, &plans, filters.as_deref(), shard_allowed, base),
                 )
             });
         }

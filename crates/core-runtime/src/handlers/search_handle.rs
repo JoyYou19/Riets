@@ -91,13 +91,22 @@ pub(crate) async fn search_handler(
     )
     .map(String::from);
 
-    let docs:Docs  = hits
+    let docs: Docs = hits
         .0
         .into_iter()
         .map(|hit| (hit.external_id, hit.score, hit.doc, hit.highlights))
         .collect();
+    let hit_ids: Vec<String> = docs.iter().map(|(id, _, _, _)| id.clone()).collect();
 
-    let resp = SearchResponse::new(docs, strip_id, total_hits);
+    let mut resp = SearchResponse::new(docs, strip_id, total_hits);
+    if let Some(expand_spec) = command.graph.as_ref().and_then(|search_graph| search_graph.expand.as_ref()) {
+        match handle.expand_hits(hit_ids, expand_spec).await {
+            Ok((expanded, graph_nodes)) => {
+                resp = resp.with_expanded(expanded, expand_spec.with_documents.then_some(graph_nodes));
+            }
+            Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+        }
+    }
 
     HttpOk::with_response(format!("{hit_count} result(s) for '{query:?}'"), resp, &ctx)
         .into_response()

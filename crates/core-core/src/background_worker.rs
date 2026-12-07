@@ -195,7 +195,7 @@ impl BackgroundLoop {
                 return;
             }
 
-            debug_assert!(after(STOP_POLL.min(left)).recv().is_ok());
+             thread::sleep(STOP_POLL.min(left));
         }
     }
 

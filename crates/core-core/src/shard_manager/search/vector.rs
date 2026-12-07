@@ -27,7 +27,7 @@ use crate::shard_manager::ShardManager;
 pub(super) const FUSION_DEPTH: usize = 100;
 
 /// The usual RRF constant: damps the difference between the very top ranks.
-const RRF_K: f32 = 10.0;
+pub(super) const RRF_K: f32 = 10.0;
 
 /// Fewer words than this are usually names or codes, which word search already handles best.
 const SEMANTIC_MIN_WORDS: usize = 3;
@@ -76,7 +76,7 @@ impl ShardManager {
         let empty_groups = Arc::new(Vec::<QueryGroup>::new());
         let empty_plans = Arc::new(Vec::<RankPlan>::new());
         let (_, prepared_shards) = self
-            .collect_statistics_once(&empty_groups, &empty_plans, filters, None)
+             .collect_statistics_once(&empty_groups, &empty_plans, filters, None, None)
             .await?;
         let prepared_shards: Vec<Arc<PreparedShardSearch>> =
             prepared_shards.into_iter().map(Arc::new).collect();
