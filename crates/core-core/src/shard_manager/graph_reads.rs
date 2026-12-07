@@ -6,13 +6,18 @@ use std::sync::Arc;
 
 use ahash::{HashMap, HashMapExt};
 use core_graph::{EdgeOrigin, EdgeView, GraphStore};
-use core_protocol::command_reponse_definitions::{
+use core_index::document::policy;
+use core_protocol::command_response_definitions::{
     EdgeDirection, GraphEdgeOut, GraphEdgesCommand, GraphEdgesResponse, LookupCommand, TotalHits,
 };
+use core_protocol::document_out::DocumentOut;
 use core_protocol::errors::CorelamoError;
 use core_query::resolver::{FieldQuery, resolve_filters};
+use indexmap::IndexMap;
+use moka::ops::compute::Op;
 use parking_lot::RwLock;
 use roaring::RoaringTreemap;
+use simd_json::OwnedValue;
 
 use crate::aggregation::docs_or_all;
 use crate::shard_for;
@@ -49,13 +54,7 @@ impl ShardManager {
         for shard in &self.shards {
             shard.ensure_readable()?;
         }
-        let target_filters = match &command.where_filters {
-            Some(where_filters) if !where_filters.is_empty() => {
-                let policy = self.policy.read().clone();
-                Some(resolve_filters(where_filters, &self.analyzer_set.read(), &policy, true)?)
-            }
-            _ => None,
-        };
+        let target_filters =self.graph_where_filters(command.where_filters.as_ref())?;
         let requested_ids = unique_in_request_order(&command.ids);
 
         let graph = Arc::clone(&self.graph);
@@ -108,8 +107,8 @@ impl ShardManager {
                     .iter()
                     .chain(edges.iter().flat_map(|edge| [&edge.from, &edge.to])),
             );
-            let lookup_command = LookupCommand { ids: node_ids, return_fields: command.return_fields.clone() };
-            self.lookup(&lookup_command).await?.docs
+            self.graph_documents(node_ids, command.return_fields.as_ref()).await?
+            
         } else {
             Vec::new()
         };
@@ -123,9 +122,31 @@ impl ShardManager {
             total_hits: TotalHits { value: matching_total, more },
         })
     }
+    /// `where` of a graph read
+    fn graph_where_filters(
+        &self,
+        where_filters:Option<&IndexMap<String, OwnedValue>>
+    )-> Result<Option<StdHashMap<String , FieldQuery>>, CorelamoError>{
+        match where_filters{
+            Some(where_filters) if !where_filters.is_empty() => {
+                let policy = self.policy.read().clone();
+                Ok(Some(resolve_filters(where_filters, &self.analyzer_set.read(), &policy, true)?))
+            }
+            _ => Ok(None)
+        }
+    }
+      /// The documents of `ids` for a graph reply. A placeholder has none and is left out.
+    async fn graph_documents(
+        &self,
+        ids: Vec<String>,
+        return_fields: Option<&IndexMap<String, bool>>,
+    ) -> Result<Vec<(String, DocumentOut)>, CorelamoError> {
+        let lookup_command = LookupCommand { ids, return_fields: return_fields.cloned() };
+        Ok(self.lookup(&lookup_command).await?.docs)
+    }
 }
 
-/// `where` on the document at the far end of an edge. Each shard's passing documents are read
+/// `where` on the document at the far end of an edge. E ach shard's passing documents are read
 /// once, from one snapshot, the first time a document on that shard is checked.
 struct TargetFilter<'a> {
     filters: &'a StdHashMap<String, FieldQuery>,
@@ -140,17 +161,10 @@ impl<'a> TargetFilter<'a> {
 
     /// False for a placeholder: there is no document to match.
     fn passes(&mut self, document_id: &str) -> bool {
-        let shard_count = u16::try_from(self.shards.len()).unwrap_or(u16::MAX);
-        let shard_index = usize::from(shard_for(document_id, shard_count));
-        let Some(shard) = self.shards.get(shard_index) else {
+        let Some((shard_index, internal_id)) = document_location(self.shards, document_id) else {
             return false;
         };
-        let Some(internal_id) = shard
-            .shared()
-            .locations
-            .get(document_id)
-            .map(|location| location.internal_id)
-        else {
+        let Some(shard) = self.shards.get(shard_index) else {
             return false;
         };
         let filters = self.filters;
@@ -161,7 +175,20 @@ impl<'a> TargetFilter<'a> {
     }
 }
 
-
+fn document_location(shards: &[ShardHandle], document_id: &str) -> Option<(usize, u64)>{
+    let shard_count =u16::try_from(shards.len()).unwrap_or(u16::MAX);
+    let shard_index = usize::from(shard_for(document_id, shard_count));
+    let internal_id = shards
+            .get(shard_index)?
+            .shared()
+            .locations
+            .get(document_id)
+            .map(|location| location.internal_id)?;
+        Some((shard_index, internal_id))
+}
+fn document_exists(shards: &[ShardHandle], document_id: &str) -> bool{
+    document_location(shards, document_id).is_some()
+}
 fn copy_edges(graph: &RwLock<GraphStore>, requested_ids: &[String], direction: EdgeDirection,
               relation_types: Option<&[String]>) -> Vec<Vec<FoundEdge>> {
     let graph = graph.read();
@@ -212,14 +239,7 @@ fn page_edges(
     if let Some(target_filter) = target_filter {
         found_edges.retain(|edge| target_filter.passes(&edge.other_id));
     }
-    found_edges.sort_by(|left, right| {
-        (left.relation.as_str(), left.other_id.as_str(), left.edge_key.as_deref(), origin_order(left.origin)).cmp(&(
-            right.relation.as_str(),
-            right.other_id.as_str(),
-            right.edge_key.as_deref(),
-            origin_order(right.origin),
-        ))
-    });
+    sort_edges(&mut found_edges);
     let matching_count = found_edges.len();
     let page = found_edges.into_iter().skip(offset).take(limit_per_document).collect();
     DocumentEdges {
@@ -228,7 +248,16 @@ fn page_edges(
         has_more: matching_count > offset.saturating_add(limit_per_document),
     }
 }
-
+fn sort_edges(edges:&mut [FoundEdge]){
+    edges.sort_by(|left,right|{
+        (left.relation.as_str(), left.other_id.as_str(), left.edge_key.as_deref(), origin_order(left.origin)).cmp(&(
+            right.relation.as_str(),
+            right.other_id.as_str(),
+            right.edge_key.as_deref(),
+            origin_order(right.origin),
+        ))
+    });
+}
 fn edge_out(found_edge: FoundEdge) -> GraphEdgeOut {
     // stored as the JSON text it was written with, so it parses back
     let props = found_edge.props.and_then(|props_bytes| {

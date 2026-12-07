@@ -1,7 +1,7 @@
 use chrono_tz::Tz;
 use core_index::{analyzer::AnalyzerSet, document::IndexPolicy, types::XPathId};
 use core_protocol::{
-    command_reponse_definitions::{AggregateCommand, EdgeStep, GroupLevel, MeasureSpec},
+    command_response_definitions::{AggregateCommand, EdgeStep, GroupLevel, MeasureSpec},
     errors::CorelamoError,
 };
 use core_query::resolver::{FieldQuery, resolve_filters};

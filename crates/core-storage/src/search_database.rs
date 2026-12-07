@@ -31,10 +31,8 @@ use rayon::prelude::*;
 use ahash::{ HashSet, HashSetExt };
 
 use core_protocol::{
-    command_reponse_definitions::LookupResponse,
-    document_out::DocumentOut,
-    errors::{ DocFailure, FailReason },
-    format::Format,
+
+    command_response_definitions::LookupResponse, document_out::DocumentOut, errors::{ DocFailure, FailReason }, format::Format,
 };
 use core_timing::timed;
 use indexmap::IndexMap;

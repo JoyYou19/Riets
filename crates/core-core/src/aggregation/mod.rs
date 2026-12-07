@@ -1,6 +1,6 @@
 use ahash::{HashMap, HashMapExt};
 use core_index::{analyzer::Analyzer, lsm::IndexSnapshot, search::{SearchIndex, SearchStats}};
-use core_protocol::command_reponse_definitions::AggregateResponse;
+use core_protocol::command_response_definitions::AggregateResponse;
 use core_query::QueryExecutor;
 use roaring::RoaringTreemap;
 

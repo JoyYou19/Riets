@@ -1,4 +1,5 @@
-use core_protocol::{command_reponse_definitions::Fuzziness, errors::CorelamoError};
+
+use core_protocol::{command_response_definitions::Fuzziness, errors::CorelamoError};
 use core_timing::timed;
 use simd_json::{
     OwnedValue,

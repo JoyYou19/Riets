@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use core_protocol::command_reponse_definitions::{AggregateCommand, AggregateResponse};
+use core_protocol::command_response_definitions::{AggregateCommand, AggregateResponse};
 use core_protocol::errors::CorelamoError;
 use tokio::task::JoinSet;
 

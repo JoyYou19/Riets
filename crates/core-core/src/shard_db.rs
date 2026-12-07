@@ -15,7 +15,7 @@ use core_index::{
     types::{ARRAY_ROW_FLAG, DocId, ShardId},
 };
 use core_protocol::{
-    command_reponse_definitions::{LookupCommand, LookupResponse},
+    command_response_definitions::{LookupCommand, LookupResponse},
     command_response_helpers::apply_merge_patch,
     errors::{CorelamoError, DocFailure, FailReason},
     format::Format,

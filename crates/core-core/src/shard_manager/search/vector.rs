@@ -8,7 +8,7 @@ use core_index::document::IndexPolicy;
 use core_index::numeric_values::NumericValue;
 use core_index::types::{DocId, XPathId};
 use core_index::vector::{VectorHit, merge_hits};
-use core_protocol::command_reponse_definitions::{SearchCommand, TotalHits};
+use core_protocol::command_response_definitions::{SearchCommand, TotalHits};
 use core_protocol::errors::CorelamoError;
 use core_query::SearchHit;
 use core_query::planner::RankPlan;

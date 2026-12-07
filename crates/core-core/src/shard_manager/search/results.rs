@@ -10,7 +10,7 @@ use core_index::analyzer::text_analyzer::AnalyzerSet;
 use core_index::document::IndexPolicy;
 use core_index::document::policy::FieldKind;
 use core_index::types::{DocId, XPathId, shard_of};
-use core_protocol::command_reponse_definitions::{HighlightFieldOptions, SearchCommand, TotalHits};
+use core_protocol::command_response_definitions::{HighlightFieldOptions, SearchCommand, TotalHits};
 use core_protocol::errors::CorelamoError;
 use core_query::{CorpusStats, MatchedTerm, SearchHit};
 use core_query::highlight::{

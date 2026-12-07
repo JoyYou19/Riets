@@ -2,7 +2,7 @@ use core_index::analyzer::text_analyzer::AnalyzerSet;
 use core_index::document::IndexPolicy;
 use core_index::numeric_values::NumericValue;
 use core_index::types::XPathId;
-use core_protocol::command_reponse_definitions::{
+use core_protocol::command_response_definitions::{
     SearchCommand, SortMode, SortModifier, SortOrderRequest,
 };
 use core_protocol::errors::{CorelamoError, DocFailure, FailReason};

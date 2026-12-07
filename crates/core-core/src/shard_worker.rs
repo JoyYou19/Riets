@@ -19,7 +19,7 @@ use core_index::fuzzy::{FuzzyExpansion, FuzzySpec};
 use core_index::lsm::IndexSnapshot;
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use core_index::vector::{VectorHit, merge_hits};
-use core_protocol::command_reponse_definitions::{
+use core_protocol::command_response_definitions::{
     Fuzziness, LookupResponse, MatchMode, SortModifier, SortOrderRequest,
 };
 use core_query::planner::RankPlan;

@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header}, response::{IntoResponse, Response},
 };
 use core_protocol::{
-    command_reponse_definitions::ResponseData,
+    command_response_definitions::ResponseData,
     errors::{CorelamoError, DocFailure},
     format::Format,
 };

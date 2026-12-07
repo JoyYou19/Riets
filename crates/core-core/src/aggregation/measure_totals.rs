@@ -1,4 +1,4 @@
-use core_protocol::command_reponse_definitions::{MeasureSpec, MeasureValue};
+use core_protocol::command_response_definitions::{MeasureSpec, MeasureValue};
 
 use super::plan::AggregatePlan;
 
