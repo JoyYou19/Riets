@@ -19,7 +19,7 @@ use crate::middleware::RequestContext;
 
 //GRAPH METHODS
 #[timed(modifying_documents)]
-pub async fn link_handler(
+pub(crate) async fn link_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -66,7 +66,7 @@ pub async fn link_handler(
 }
 
 #[timed(modifying_documents)]
-pub async fn unlink_handler(
+pub(crate) async fn unlink_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -113,7 +113,7 @@ pub async fn unlink_handler(
 }
 
 #[timed(retrieve_opps)]
-pub async fn graph_edges_handler(
+pub(crate) async fn graph_edges_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -151,7 +151,7 @@ pub async fn graph_edges_handler(
     }
 }
 #[timed(retrieve_opps)]
-pub async fn graph_traverse_handler(
+pub(crate) async fn graph_traverse_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -191,7 +191,7 @@ pub async fn graph_traverse_handler(
     }
 }
 #[timed(retrieve_opps)]
-pub async fn graph_shortest_path_handler(
+pub(crate) async fn graph_shortest_path_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,

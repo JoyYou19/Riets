@@ -19,7 +19,7 @@ use crate::database_manager::SlotState;
 use crate::http_response::{HttpError, HttpOk, millis};
 use crate::middleware::RequestContext;
 
-pub async fn stats_handler(
+pub(crate) async fn stats_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -112,7 +112,7 @@ pub async fn stats_handler(
 }
 
 /// `GET /api/metrics`: every live database's counters in the Prometheus text format.
-pub async fn prometheus_metrics_handler(
+pub(crate) async fn prometheus_metrics_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
@@ -230,7 +230,7 @@ const DEFAULT_LOG_LINES: usize = 10_000;
 
 const MAX_LOG_LINES: usize = 200_000;
 
-pub async fn get_logs_handler(
+pub(crate) async fn get_logs_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -282,7 +282,7 @@ pub async fn get_logs_handler(
     }
 }
 
-pub async fn clear_logs_handler(
+pub(crate) async fn clear_logs_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -311,7 +311,7 @@ pub async fn clear_logs_handler(
     }
 }
 
-pub async fn timings_handler(
+pub(crate) async fn timings_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
@@ -337,7 +337,7 @@ pub async fn timings_handler(
 }
 
 #[timed(disk_usage)]
-pub async fn disk_usage_handler(
+pub(crate) async fn disk_usage_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,

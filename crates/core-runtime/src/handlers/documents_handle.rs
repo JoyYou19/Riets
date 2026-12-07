@@ -21,7 +21,7 @@ use crate::middleware::RequestContext;
 use crate::{AppState, doc_parser};
 
 #[timed(inserting)]
-pub async fn insert_handler(
+pub(crate) async fn insert_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -107,7 +107,7 @@ pub async fn insert_handler(
 }
 
 #[timed(modifying_documents)]
-pub async fn upsert_document_handler(
+pub(crate) async fn upsert_document_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -195,7 +195,7 @@ pub async fn upsert_document_handler(
 }
 
 #[timed(modifying_documents)]
-pub async fn replace_document_handler(
+pub(crate) async fn replace_document_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -286,7 +286,7 @@ pub async fn replace_document_handler(
 }
 
 #[timed(modifying_documents)]
-pub async fn partial_replace_handler(
+pub(crate) async fn partial_replace_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -362,7 +362,7 @@ pub async fn partial_replace_handler(
 }
 
 #[timed(modifying_documents)]
-pub async fn delete_document_handler(
+pub(crate) async fn delete_document_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -431,7 +431,7 @@ pub async fn delete_document_handler(
 }
 
 #[timed(retrieve_opps)]
-pub async fn retrieve_handler(
+pub(crate) async fn retrieve_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -508,7 +508,7 @@ pub async fn retrieve_handler(
 }
 
 #[timed(retrieve_opps)]
-pub async fn lookup_handler(
+pub(crate) async fn lookup_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -555,7 +555,7 @@ pub async fn lookup_handler(
 }
 
 #[timed(retrieve_opps)]
-pub async fn analyze_handler(
+pub(crate) async fn analyze_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -630,7 +630,7 @@ pub async fn analyze_handler(
     HttpOk::with_data(format!("analyzed {rescount} document(s)"), data, &ctx).into_response()
 }
 
-pub async fn get_all_fields_handler(
+pub(crate) async fn get_all_fields_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,

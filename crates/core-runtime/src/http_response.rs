@@ -70,7 +70,7 @@ const fn error_to_status(err: &CorelamoError) -> StatusCode {
     }
 }
 
-pub struct HttpError {
+pub(crate) struct HttpError {
     pub error_type: String,
     pub title: String,
     pub status: StatusCode,
@@ -203,7 +203,7 @@ fn envelope_raw(
     body
 }
 
-pub struct HttpOk {
+pub(crate) struct HttpOk {
     pub status: StatusCode,
     pub title: String,
     pub data: Option<Box<dyn ResponseData>>,
@@ -391,7 +391,7 @@ impl IntoResponse for HttpOk {
     }
 }
 
-pub struct BatchOutcome {
+pub(crate) struct BatchOutcome {
     success_label: &'static str,
     all_failed_status: StatusCode,
     succeeded: u32,
@@ -491,6 +491,6 @@ impl BatchOutcome {
         HttpOk::with_data_and_status(status, title, body, ctx)
     }
 }
-pub fn millis(d: std::time::Duration) -> u64 {
+pub(crate) fn millis(d: std::time::Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

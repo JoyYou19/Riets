@@ -41,7 +41,7 @@ struct UpdateRolesRequest {
     roles: Vec<String>,
 }
 
-pub async fn login_handler(
+pub(crate) async fn login_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     body: String,
@@ -95,7 +95,7 @@ pub async fn login_handler(
     }
 }
 
-pub async fn logout_handler(
+pub(crate) async fn logout_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
@@ -115,7 +115,7 @@ pub async fn logout_handler(
     HttpOk::new("logged out", &ctx).into_response()
 }
 
-pub async fn list_users_handler(
+pub(crate) async fn list_users_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
@@ -164,7 +164,7 @@ pub async fn list_users_handler(
     .into_response()
 }
 
-pub async fn create_user_handler(
+pub(crate) async fn create_user_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
@@ -211,7 +211,7 @@ pub async fn create_user_handler(
     }
 }
 
-pub async fn delete_user_handler(
+pub(crate) async fn delete_user_handler(
     State(state): State<AppState>,
     Path(username): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -230,7 +230,7 @@ pub async fn delete_user_handler(
     }
 }
 
-pub async fn update_user_password_handler(
+pub(crate) async fn update_user_password_handler(
     State(state): State<AppState>,
     Path(username): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -285,7 +285,7 @@ pub async fn update_user_password_handler(
     }
 }
 
-pub async fn update_user_roles_handler(
+pub(crate) async fn update_user_roles_handler(
     State(state): State<AppState>,
     Path(username): Path<String>,
     Extension(ctx): Extension<RequestContext>,

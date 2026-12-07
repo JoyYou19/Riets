@@ -11,7 +11,7 @@ use crate::AppState;
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
 
-pub async fn aggregate_handler(
+pub(crate) async fn aggregate_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,

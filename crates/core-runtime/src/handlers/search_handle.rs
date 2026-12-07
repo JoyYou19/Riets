@@ -20,10 +20,10 @@ use super::{check_permission, require_body};
 use crate::AppState;
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-
+type Docs=Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)>;
 // //TODO: total_hits: xxx kkadu
 #[timed(search)]
-pub async fn search_handler(
+pub(crate) async fn search_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -91,7 +91,7 @@ pub async fn search_handler(
     )
     .map(String::from);
 
-    let docs: Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)> = hits
+    let docs:Docs  = hits
         .0
         .into_iter()
         .map(|hit| (hit.external_id, hit.score, hit.doc, hit.highlights))
@@ -104,7 +104,7 @@ pub async fn search_handler(
 }
 
 #[timed(search)]
-pub async fn did_you_mean_handler(
+pub(crate) async fn did_you_mean_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
@@ -182,7 +182,7 @@ pub async fn did_you_mean_handler(
 }
 
 #[timed(search)]
-pub async fn info_words_handler(
+pub(crate) async fn info_words_handler(
     State(state): State<AppState>,
     Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>,
