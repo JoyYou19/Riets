@@ -14,7 +14,7 @@ use core_index::document::IndexPolicy;
 use core_index::numeric_values::NumericValue;
 use core_index::types::XPathId;
 use core_index::vector::VectorHit;
-use core_protocol::command_reponse_definitions::{MatchMode, SearchCommand, SortMode, TotalHits};
+use core_protocol::command_response_definitions::{MatchMode, SearchCommand, SortMode, TotalHits};
 use core_protocol::errors::CorelamoError;
 use core_query::{CorpusStats, Query, SearchHit, rank_order};
 use core_query::planner::{RankPlan, TierKind};

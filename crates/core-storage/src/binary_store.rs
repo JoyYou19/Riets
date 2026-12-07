@@ -1203,6 +1203,45 @@ pub fn read_document_at_path(
     let mut reader = BufReader::new(file);
     read_document(&mut reader)
 }
+/// Reads many documents of one store. Each segment file is opened once and read in offset
+/// order, so a request for thousands of documents holds one file open at a time instead of
+/// one per document. Results are in the order of `locations` (segment id, offset).
+#[timed(disk_io)]
+pub fn read_documents_at_path(dir: &Path, locations: &[(u32, u64)]) -> io::Result<Vec<StoredDocument>> {
+    let mut read_order: Vec<usize> = (0..locations.len()).collect();
+    read_order.sort_unstable_by_key(|&position| locations.get(position).copied());
+
+    let mut documents: Vec<Option<StoredDocument>> = vec![None; locations.len()];
+    let mut open_segment: Option<(u32, BufReader<File>)> = None;
+    for position in read_order {
+        let Some(&(segment_id, offset)) = locations.get(position) else {
+            continue;
+        };
+        if open_segment.as_ref().is_none_or(|(open_segment_id, _)| *open_segment_id != segment_id) {
+            let segment_file = File::open(dir.join(format!("seg_{segment_id:05}.bin")))?;
+            open_segment = Some((segment_id, BufReader::new(segment_file)));
+        }
+        let Some((_, reader)) = open_segment.as_mut() else {
+            continue;
+        };
+        // forward within the buffer keeps it; anything else is a real seek
+        let current_position = reader.stream_position()?;
+        match offset.checked_sub(current_position).and_then(|distance| i64::try_from(distance).ok()) {
+            Some(distance) => reader.seek_relative(distance)?,
+            None => {
+                reader.seek(SeekFrom::Start(offset))?;
+            }
+        }
+        if let Some(slot) = documents.get_mut(position) {
+            *slot = Some(read_document(reader)?);
+        }
+    }
+    documents
+        .into_iter()
+        .map(|document| document.ok_or_else(|| io::Error::other("a requested document was not read")))
+        .collect()
+}
+
 #[derive(bincode::Encode, bincode::Decode)]
 struct MapsFile {
     /// Every segment's length when the maps were saved: anything past it was written later.

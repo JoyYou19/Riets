@@ -352,14 +352,6 @@ impl ShardManager {
                 failures.join("; ")
             )));
         }
-
-        // 4. the graph: the backup's explicit edges become its snapshot
-        if let Err(graph_error) = self.finish_graph_restore().await {
-            return Err(CorelamoError::Internal(format!(
-                "restore commit failed on the graph; restart to finish it: {graph_error}"
-            )));
-        }
-        self.remove_backup_folders_without_shard_parts();
         if !failures.is_empty() {
             // the copies are complete and fsynced; the startup check finishes the swap
             return Err(CorelamoError::Internal(format!(
@@ -369,6 +361,14 @@ impl ShardManager {
                 failures.join("; ")
             )));
         }
+        // 4. the graph: the backup's explicit edges become its snapshot
+        if let Err(graph_error) = self.finish_graph_restore().await {
+            return Err(CorelamoError::Internal(format!(
+                "restore commit failed on the graph; restart to finish it: {graph_error}"
+            )));
+        }
+        self.remove_backup_folders_without_shard_parts();
+        
 
         self.start().await?;
         if needs_reindex {
@@ -395,6 +395,7 @@ impl ShardManager {
             let mut graph = graph.write();
             journal.finish_restore()?;
             *graph = GraphStore::new();
+            drop(graph);
             Ok(())
         })
         .await

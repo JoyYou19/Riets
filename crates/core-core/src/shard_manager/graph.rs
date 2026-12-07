@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use core_graph::{GraphError, GraphRecord, GraphStore};
-use core_protocol::command_reponse_definitions::{LinkEdge, UnlinkEdge};
+use core_protocol::command_response_definitions::{LinkEdge, UnlinkEdge};
 use core_protocol::errors::{CorelamoError, DocFailure, FailReason};
 use core_timing::timed;
 use parking_lot::RwLock;
@@ -26,10 +26,12 @@ fn rebuild_graph_from(
 ) -> Result<(), CorelamoError> {
     let mut graph = graph.write();
     *graph = journal.load()?;
+    
     let _skipped_documents: usize = shared_states
         .iter()
         .map(|shared| graph_relationships::load_shard(&mut graph, shared))
         .sum();
+    drop(graph);
     Ok(())
 }
 impl ShardManager {

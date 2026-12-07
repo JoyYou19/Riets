@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use ahash::{HashMap, HashMapExt};
 use core_index::document::policy::FieldKind;
-use core_protocol::command_reponse_definitions::{LookupCommand, LookupResponse};
+use core_protocol::command_response_definitions::{LookupCommand, LookupResponse};
 use core_protocol::errors::CorelamoError;
 use core_storage::document_projections::id_path_to_strip;
 use core_storage::document_store::StoredDocument;
@@ -339,6 +339,7 @@ impl ShardManager {
             updated.save(&self.root)?;
             *guard = updated;
         }
+        drop(guard);
         Ok(())
     }
 

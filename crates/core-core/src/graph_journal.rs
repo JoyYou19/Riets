@@ -89,7 +89,7 @@ impl GraphJournal {
             })?;
             // an apply error here is the same one the live graph got: skip it the same way
             let _apply_result = record.apply(&mut graph);
-            replayed_records += 1;
+            replayed_records = replayed_records.saturating_add(record.change_count());
         }
         self.records_since_snapshot.store(replayed_records, Ordering::Relaxed);
         Ok(graph)
@@ -100,7 +100,7 @@ impl GraphJournal {
     /// successful append, the record stays in the WAL and is skipped the same way on load.
     pub fn append(&self, record: &GraphRecord) -> io::Result<()> {
         self.wal.append(&record.encode())?;
-        self.records_since_snapshot.fetch_add(1, Ordering::Relaxed);
+        self.records_since_snapshot.fetch_add(record.change_count(), Ordering::Relaxed);
         Ok(())
     }
 
