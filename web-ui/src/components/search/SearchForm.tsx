@@ -46,12 +46,18 @@ export default function SearchForm({ db_name, query, onQueryChange, docs, onDocs
   const [boxQuery, setBoxQuery] =useState<QueryNode>(query);
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-start gap-2">
+      <form
+        className="flex flex-wrap items-start gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onQueryChange(boxQuery);
+        }}
+      >
         <fieldset className="min-w-0 flex-1 basis-96">
           <legend className="mb-1 text-sm font-medium text-gray-700">Query</legend>
           <QueryBox db_name={db_name} query={boxQuery} onQueryChange={setBoxQuery} depth={0} />
         </fieldset>
-        <Button id="search-btn"  className="mt-6" onClick={()=>onQueryChange(boxQuery)}>⌕</Button>
+        <Button id="search-btn" type="submit" className="mt-6">⌕</Button>
         <div>
           <label htmlFor="search-docs" className="mb-1 block text-sm font-medium text-gray-700">
             Results
@@ -84,7 +90,7 @@ export default function SearchForm({ db_name, query, onQueryChange, docs, onDocs
             }}
           />
         </div>
-      </div>
+      </form>
       <div className="flex flex-col">
         {showOptions ? (
             <>
@@ -182,9 +188,9 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
               autoFocus={depth === 0}
               className={`${inputClass} min-w-40 flex-1 font-mono`}
             />
-            <div>{suggestions.data?.suggestions?.join(", ")}</div>
+            <div>{suggestions.data?.corrected}</div>
           </>
-        )//te kroc nostylot, un izdomat ka kombinet tos suggestions ta lai nav tikai viens, bet ari nav par daudz, mosh paprasit vinjiem ka bus
+        )
         }
 
         {kind === "fuzzy" && (
