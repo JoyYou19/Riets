@@ -1,15 +1,15 @@
 //! Runs queries on one index: turns the AST into posting lists and ranked hits. One file
 //! per part of the work; `QueryExecutor` and its public types live here.
 
-mod term_lists;
-mod retrieval;
 mod evaluate;
-mod prepare;
 mod exact;
-mod matched;
-mod rank;
 mod fuzzy;
+mod matched;
 mod phrase;
+mod prepare;
+mod rank;
+mod retrieval;
+mod term_lists;
 
 use core_index::analyzer::text_analyzer::Analyzer;
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};

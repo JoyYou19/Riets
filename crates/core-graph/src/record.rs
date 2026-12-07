@@ -56,7 +56,7 @@ pub enum GraphRecord {
     },
     /// Remove everything: written by `clear_all` before the graph files are reset.
     Clear,
-    Batch(Vec<Self>)
+    Batch(Vec<Self>),
 }
 
 impl GraphRecord {
@@ -64,12 +64,30 @@ impl GraphRecord {
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.encoded_length_estimate());
         match self {
-            Self::Link { from, to, relation, edge_key, props } => {
-                encode_link_into(&mut bytes, from, to, relation, edge_key.as_deref(), props.as_deref());
+            Self::Link {
+                from,
+                to,
+                relation,
+                edge_key,
+                props,
+            } => {
+                encode_link_into(
+                    &mut bytes,
+                    from,
+                    to,
+                    relation,
+                    edge_key.as_deref(),
+                    props.as_deref(),
+                );
             }
-            Self::Unlink { from, to, relation, edge_key } => {
+            Self::Unlink {
+                from,
+                to,
+                relation,
+                edge_key,
+            } => {
                 bytes.push(RECORD_FORMAT_VERSION);
-               bytes.push(RecordKind::Link as u8);
+                bytes.push(RecordKind::Link as u8);
                 write_text(&mut bytes, from);
                 write_text(&mut bytes, to);
                 write_text(&mut bytes, relation);
@@ -77,7 +95,7 @@ impl GraphRecord {
             }
             Self::Clear => {
                 bytes.push(RECORD_FORMAT_VERSION);
-               bytes.push(RecordKind::Link as u8);
+                bytes.push(RecordKind::Link as u8);
             }
             Self::Batch(records) => {
                 bytes.push(RECORD_FORMAT_VERSION);
@@ -101,7 +119,7 @@ impl GraphRecord {
         if version != RECORD_FORMAT_VERSION {
             return Err(damaged(format!("unknown record format version {version}")));
         }
-                let record = match RecordKind::try_from(reader.read_u8()?)? {
+        let record = match RecordKind::try_from(reader.read_u8()?)? {
             RecordKind::Link => Self::Link {
                 from: reader.read_text()?,
                 to: reader.read_text()?,
@@ -123,7 +141,9 @@ impl GraphRecord {
                 for entry_number in 0..record_count {
                     let entry = Self::decode(reader.read_bytes()?)?;
                     if !matches!(entry, Self::Link { .. } | Self::Unlink { .. }) {
-                        return Err(damaged(format!("batch entry {entry_number} is not a link or unlink")));
+                        return Err(damaged(format!(
+                            "batch entry {entry_number} is not a link or unlink"
+                        )));
                     }
                     records.push(entry);
                 }
@@ -132,7 +152,9 @@ impl GraphRecord {
         };
         let unread_bytes = bytes.len().saturating_sub(reader.position);
         if unread_bytes != 0 {
-            return Err(damaged(format!("{unread_bytes} bytes left after the record")));
+            return Err(damaged(format!(
+                "{unread_bytes} bytes left after the record"
+            )));
         }
         Ok(record)
     }
@@ -141,10 +163,21 @@ impl GraphRecord {
     /// its properties, and unlinking a missing edge does nothing.
     pub fn apply(&self, graph: &mut GraphStore) -> Result<(), GraphError> {
         match self {
-            Self::Link { from, to, relation, edge_key, props } => graph
+            Self::Link {
+                from,
+                to,
+                relation,
+                edge_key,
+                props,
+            } => graph
                 .link(from, to, relation, edge_key.as_deref(), props.clone())
                 .map(|_edge| ()),
-            Self::Unlink { from, to, relation, edge_key } => {
+            Self::Unlink {
+                from,
+                to,
+                relation,
+                edge_key,
+            } => {
                 // false = already gone, which is what a repeated unlink should find
                 let _removed = graph.unlink(from, to, relation, edge_key.as_deref());
                 Ok(())
@@ -154,9 +187,9 @@ impl GraphRecord {
                 Ok(())
             }
             Self::Batch(records) => {
-                let mut first_error=None;
-                for record in records{
-                    if let Err(error) = record.apply(graph){
+                let mut first_error = None;
+                for record in records {
+                    if let Err(error) = record.apply(graph) {
                         first_error.get_or_insert(error);
                     }
                 }
@@ -168,16 +201,29 @@ impl GraphRecord {
     pub fn encoded_length_estimate(&self) -> usize {
         let text_length = |text: &str| 4 + text.len();
         match self {
-            Self::Link { from, to, relation, edge_key, props } => {
+            Self::Link {
+                from,
+                to,
+                relation,
+                edge_key,
+                props,
+            } => {
                 2 + text_length(from)
                     + text_length(to)
                     + text_length(relation)
                     + 1
                     + edge_key.as_deref().map_or(0, text_length)
                     + 1
-                    + props.as_deref().map_or(0, |prop_bytes| 4 + prop_bytes.len())
+                    + props
+                        .as_deref()
+                        .map_or(0, |prop_bytes| 4 + prop_bytes.len())
             }
-            Self::Unlink { from, to, relation, edge_key } => {
+            Self::Unlink {
+                from,
+                to,
+                relation,
+                edge_key,
+            } => {
                 2 + text_length(from)
                     + text_length(to)
                     + text_length(relation)
@@ -186,9 +232,12 @@ impl GraphRecord {
             }
             Self::Clear => 2,
             Self::Batch(records) => {
-                2 + 4 + records.iter().map(|record| 4 + record.encoded_length_estimate()).sum::<usize>()
+                2 + 4
+                    + records
+                        .iter()
+                        .map(|record| 4 + record.encoded_length_estimate())
+                        .sum::<usize>()
             }
-            
         }
     }
     #[must_use]
@@ -202,7 +251,10 @@ impl GraphRecord {
 
 /// Appends a `Link` record built from borrowed values, exactly as `GraphRecord::encode` would
 /// write it. The snapshot uses this to write every explicit edge without copying it first.
-#[allow(clippy::redundant_pub_crate, reason = "`pub` here trips rustc's unreachable_pub instead")]
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "`pub` here trips rustc's unreachable_pub instead"
+)]
 pub(crate) fn encode_link_into(
     bytes: &mut Vec<u8>,
     from: &str,
@@ -312,7 +364,9 @@ impl<'bytes> RecordReader<'bytes> {
         match self.read_u8()? {
             0 => Ok(false),
             1 => Ok(true),
-            other => Err(damaged(format!("presence flag is {other}, expected 0 or 1"))),
+            other => Err(damaged(format!(
+                "presence flag is {other}, expected 0 or 1"
+            ))),
         }
     }
 
@@ -388,7 +442,10 @@ mod tests {
         let encoded = link_record(Some("role-1"), Some(b"lead")).encode();
         for length in 0..encoded.len() {
             let truncated = encoded.get(..length).unwrap_or_default();
-            assert!(GraphRecord::decode(truncated).is_err(), "decoded {length} bytes");
+            assert!(
+                GraphRecord::decode(truncated).is_err(),
+                "decoded {length} bytes"
+            );
         }
     }
 
@@ -441,14 +498,22 @@ mod tests {
             edge_key: None,
         };
         assert!(unlink.apply(&mut graph).is_ok());
-        assert!(unlink.apply(&mut graph).is_ok(), "unlinking a missing edge is fine on replay");
+        assert!(
+            unlink.apply(&mut graph).is_ok(),
+            "unlinking a missing edge is fine on replay"
+        );
         assert_eq!(graph.edge_count(), 0);
     }
 
     #[test]
     fn unlink_leaves_embedded_edges_alone() {
         let mut graph = GraphStore::new();
-        let embedded = crate::EmbeddedEdge { target: "p2", relation: "KNOWS", edge_key: None, props: None };
+        let embedded = crate::EmbeddedEdge {
+            target: "p2",
+            relation: "KNOWS",
+            edge_key: None,
+            props: None,
+        };
         assert!(graph.set_embedded("p1", vec![embedded]).is_ok());
         let unlink = GraphRecord::Unlink {
             from: "p1".to_owned(),

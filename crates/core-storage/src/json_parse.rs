@@ -186,7 +186,14 @@ fn walk_fields(
 pub fn validate_leaf(field: &FieldPolicy, value: &OwnedValue) -> Result<(), FailReason> {
     use simd_json::StaticNode::{Bool as JsonBool, F64, I64, U64};
 
-    let already_valid = matches!((field.kind, value), (FieldKind::Integer | FieldKind::Float, OwnedValue::Static(I64(_) | U64(_))) | (FieldKind::Float, OwnedValue::Static(F64(_))) | (FieldKind::Bool, OwnedValue::Static(JsonBool(_))));
+    let already_valid = matches!(
+        (field.kind, value),
+        (
+            FieldKind::Integer | FieldKind::Float,
+            OwnedValue::Static(I64(_) | U64(_))
+        ) | (FieldKind::Float, OwnedValue::Static(F64(_)))
+            | (FieldKind::Bool, OwnedValue::Static(JsonBool(_)))
+    );
 
     if already_valid {
         return Ok(());

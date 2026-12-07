@@ -20,11 +20,11 @@
 //!neighbour list: the nodes one node links to on one level.
 //!list slot: the fixed-size space that holds one neighbour list: a u32 length followed by room for the maximum number of links. Fixed size means a list’s position can be computed instead of searched for.
 
-use std::io::{ self, Write };
+use std::io::{self, Write};
 use std::path::Path;
 
 use crate::disk::format::array_at;
-use crate::vector::file::{ SECTION_ALIGNMENT, write_zero_padding };
+use crate::vector::file::{SECTION_ALIGNMENT, write_zero_padding};
 
 pub(super) const HNSW_MAGIC: [u8; 8] = *b"CLHNSW02";
 pub(super) const HNSW_VERSION: u32 = 2;
@@ -105,24 +105,27 @@ impl GraphHeader {
 
     /// Checks the header is internally consistent; the caller checks it against the
     /// vector file (file id, node count, dims).
-        pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         let upper = usize::from(self.max_links_upper);
         if !(2..=MAX_LINKS_LIMIT).contains(&upper) {
-            return Err(format!("max_links_upper {upper} outside 2..={MAX_LINKS_LIMIT}"));
+            return Err(format!(
+                "max_links_upper {upper} outside 2..={MAX_LINKS_LIMIT}"
+            ));
         }
         if usize::from(self.max_links_level0) != upper * 2 {
-            return Err(
-                format!(
-                    "max_links_level0 {} is not twice max_links_upper {upper}",
-                    self.max_links_level0
-                )
-            );
+            return Err(format!(
+                "max_links_level0 {} is not twice max_links_upper {upper}",
+                self.max_links_level0
+            ));
         }
         if self.node_count == 0 {
             return Err("graph has no nodes".to_owned());
         }
         if self.entry_node >= self.node_count {
-            return Err(format!("entry node {} outside {} nodes", self.entry_node, self.node_count));
+            return Err(format!(
+                "entry node {} outside {} nodes",
+                self.entry_node, self.node_count
+            ));
         }
         if self.top_level > MAX_LEVEL {
             return Err(format!("top level {} above {MAX_LEVEL}", self.top_level));
@@ -159,15 +162,12 @@ impl GraphLayout {
 
         let node_levels_offset = header_length();
         let upper_slot_starts_offset = next_section(node_levels_offset.checked_add(nodes)?)?;
-        let level0_lists_offset = next_section(
-            upper_slot_starts_offset.checked_add(nodes.checked_mul(4)?)?
-        )?;
-        let upper_lists_offset = next_section(
-            level0_lists_offset.checked_add(nodes.checked_mul(level0_slot_length)?)?
-        )?;
-        let total_length = upper_lists_offset.checked_add(
-            (header.upper_slot_count as usize).checked_mul(upper_slot_length)?
-        )?;
+        let level0_lists_offset =
+            next_section(upper_slot_starts_offset.checked_add(nodes.checked_mul(4)?)?)?;
+        let upper_lists_offset =
+            next_section(level0_lists_offset.checked_add(nodes.checked_mul(level0_slot_length)?)?)?;
+        let total_length = upper_lists_offset
+            .checked_add((header.upper_slot_count as usize).checked_mul(upper_slot_length)?)?;
 
         Some(Self {
             node_levels_offset,
@@ -200,10 +200,11 @@ const fn next_section(offset: usize) -> Option<usize> {
 }
 
 fn corrupt(path: &Path, msg: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("hnsw file {}: {msg}", path.display()))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("hnsw file {}: {msg}", path.display()),
+    )
 }
-
-
 
 // #[cfg(test)]
 // mod tests {

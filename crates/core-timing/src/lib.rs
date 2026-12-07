@@ -129,7 +129,11 @@ pub struct FnStats {
 impl FnStats {
     #[must_use]
     pub const fn avg_ns(&self) -> f64 {
-        if self.count == 0 { 0.0 } else { u64_to_f64(self.total_ns) / u64_to_f64(self.count) }
+        if self.count == 0 {
+            0.0
+        } else {
+            u64_to_f64(self.total_ns) / u64_to_f64(self.count)
+        }
     }
 
     /// Current throughput in bytes/sec, if this function has ever reported
@@ -173,20 +177,16 @@ pub type CategoryEntries = Vec<(&'static str, &'static str, FnStats)>;
 #[cfg(feature = "timing")]
 mod enabled {
     use super::{
-        BASELINE_MIN_CALLS,
-        BASELINE_MIN_ELAPSED_NS,
-        CategoryEntries,
-        FnStats,
-        NOTHING_RECORDED,
+        BASELINE_MIN_CALLS, BASELINE_MIN_ELAPSED_NS, CategoryEntries, FnStats, NOTHING_RECORDED,
         u64_to_f64,
     };
     use std::cmp::Reverse;
     use std::collections::HashMap;
     use std::collections::hash_map::DefaultHasher;
-    use std::hash::{ Hash, Hasher };
-    use std::sync::{ Mutex, MutexGuard, OnceLock, PoisonError };
-    use std::time::{ Duration, Instant };
     use std::fmt::Write as _;
+    use std::hash::{Hash, Hasher};
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+    use std::time::{Duration, Instant};
     // (category, function name, source filename, no directories)
     type Key = (&'static str, &'static str, &'static str);
     type Shard = Mutex<HashMap<Key, FnStats>>;
@@ -217,18 +217,18 @@ mod enabled {
     /// leave the map invalid (each update is a few plain field writes), so a
     /// poisoned lock is taken over instead of turning every later timed call
     /// into a panic.
-   fn lock_shard(key: &Key) -> MutexGuard<'static, HashMap<Key, FnStats>> {
-    let mut hasher = DefaultHasher::new();
-    key.hash(&mut hasher);
-    let index =
-        usize::try_from(hasher.finish() >> (u64::BITS - SHARD_BITS)).unwrap_or_default();
-    let all = shards();
-    let [first, ..] = all; // irrefutable: the array always has SHARDS entries
-    all.get(index)
-        .unwrap_or(first)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
+    fn lock_shard(key: &Key) -> MutexGuard<'static, HashMap<Key, FnStats>> {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let index =
+            usize::try_from(hasher.finish() >> (u64::BITS - SHARD_BITS)).unwrap_or_default();
+        let all = shards();
+        let [first, ..] = all; // irrefutable: the array always has SHARDS entries
+        all.get(index)
+            .unwrap_or(first)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// Drop guard created by `#[timed]`: records the time from
     /// [`Timer::start`] to drop. Not meant to be used directly.
@@ -273,40 +273,41 @@ mod enabled {
 
     /// Summed `total_ns` of a category, saturating instead of overflowing.
     fn category_total_ns(entries: &[(&'static str, &'static str, FnStats)]) -> u64 {
-        entries.iter().fold(0_u64, |acc, (_, _, s)| acc.saturating_add(s.total_ns))
+        entries
+            .iter()
+            .fold(0_u64, |acc, (_, _, s)| acc.saturating_add(s.total_ns))
     }
     fn update(key: Key, apply: impl FnOnce(&mut FnStats)) {
-    apply(lock_shard(&key).entry(key).or_insert_with(FnStats::empty));
-}
+        apply(lock_shard(&key).entry(key).or_insert_with(FnStats::empty));
+    }
     /// Records one call. Called by `#[timed]` / `timed_block!`; not usually
     /// called directly. `file` is the output of `file!()` at the call site.
     ///
     /// Bytes reported via `add_bytes!` before the call returns are folded
     /// into the baseline once both baseline conditions are met.
     pub fn record(
-    category: &'static str,
-    name: &'static str,
-    file: &'static str,
-    elapsed: Duration,
-) {
-    let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-    update((category, name, filename_only(file)), |entry| {
-        entry.count = entry.count.saturating_add(1);
-        entry.total_ns = entry.total_ns.saturating_add(ns);
-        entry.min_ns = entry.min_ns.min(ns);
-        entry.max_ns = entry.max_ns.max(ns);
-        if entry.baseline_avg_ns.is_none()
-            && entry.count >= BASELINE_MIN_CALLS
-            && entry.total_ns >= BASELINE_MIN_ELAPSED_NS
-        {
-            entry.baseline_avg_ns = Some(entry.avg_ns());
-            if entry.total_bytes > 0 {
-                entry.baseline_bytes_rate = entry.bytes_per_sec();
+        category: &'static str,
+        name: &'static str,
+        file: &'static str,
+        elapsed: Duration,
+    ) {
+        let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+        update((category, name, filename_only(file)), |entry| {
+            entry.count = entry.count.saturating_add(1);
+            entry.total_ns = entry.total_ns.saturating_add(ns);
+            entry.min_ns = entry.min_ns.min(ns);
+            entry.max_ns = entry.max_ns.max(ns);
+            if entry.baseline_avg_ns.is_none()
+                && entry.count >= BASELINE_MIN_CALLS
+                && entry.total_ns >= BASELINE_MIN_ELAPSED_NS
+            {
+                entry.baseline_avg_ns = Some(entry.avg_ns());
+                if entry.total_bytes > 0 {
+                    entry.baseline_bytes_rate = entry.bytes_per_sec();
+                }
             }
-        }
-    });
-}
-
+        });
+    }
 
     /// Reports how many bytes of work a timed function did. Prefer the
     /// `add_bytes!` macro, which also skips evaluating `bytes` when timing
@@ -317,10 +318,10 @@ mod enabled {
     /// partially, report the bytes actually processed, not the bytes
     /// requested, so the rate is not optimistic.
     pub fn add_bytes(category: &'static str, name: &'static str, file: &'static str, bytes: u64) {
-    update((category, name, filename_only(file)), |entry| {
-        entry.total_bytes = entry.total_bytes.saturating_add(bytes);
-    });
-}
+        update((category, name, filename_only(file)), |entry| {
+            entry.total_bytes = entry.total_bytes.saturating_add(bytes);
+        });
+    }
 
     /// Snapshot grouped by category, each category's entries sorted by total
     /// time descending, categories sorted by their summed total time
@@ -332,13 +333,15 @@ mod enabled {
         for shard in shards() {
             let map = shard.lock().unwrap_or_else(PoisonError::into_inner);
             for (&(category, name, file), &stats) in map.iter() {
-                by_category.entry(category).or_default().push((name, file, stats));
+                by_category
+                    .entry(category)
+                    .or_default()
+                    .push((name, file, stats));
             }
         }
 
-        let mut categories: Vec<(&'static str, CategoryEntries)> = by_category
-            .into_iter()
-            .collect();
+        let mut categories: Vec<(&'static str, CategoryEntries)> =
+            by_category.into_iter().collect();
         for (_, entries) in &mut categories {
             entries.sort_by_key(|e| Reverse(e.2.total_ns));
         }
@@ -354,7 +357,7 @@ mod enabled {
     #[must_use]
     pub fn snapshot_filtered<S: AsRef<str>>(
         categories: &[S],
-        file: Option<&str>
+        file: Option<&str>,
     ) -> Vec<(&'static str, CategoryEntries)> {
         let by_category = if categories.is_empty() {
             snapshot()
@@ -409,17 +412,11 @@ mod enabled {
             let mut parts = Vec::new();
             if !categories.is_empty() {
                 let names: Vec<&str> = categories.iter().map(AsRef::as_ref).collect();
-                parts.push(
-                    format!(
-                        "categor{} {}",
-                        if names.len() == 1 {
-                            "y"
-                        } else {
-                            "ies"
-                        },
-                        names.join(", ")
-                    )
-                );
+                parts.push(format!(
+                    "categor{} {}",
+                    if names.len() == 1 { "y" } else { "ies" },
+                    names.join(", ")
+                ));
             }
             if let Some(f) = file {
                 parts.push(format!("file {f}"));
@@ -465,18 +462,13 @@ mod enabled {
             writeln!(
                 out,
                 "{:<name_width$}  {:<file_width$} {:>8} {:>12} {:>12} {:>12} {:>12} {:>14} {:>24}",
-                "function",
-                "file",
-                "calls",
-                "total",
-                "avg",
-                "min",
-                "max",
-                "rate",
-                "vs baseline"
-            ).unwrap_or_default();
+                "function", "file", "calls", "total", "avg", "min", "max", "rate", "vs baseline"
+            )
+            .unwrap_or_default();
             for (name, file, s) in entries {
-                let rate = s.bytes_per_sec().map_or_else(|| "-".to_owned(), fmt_bytes_rate);
+                let rate = s
+                    .bytes_per_sec()
+                    .map_or_else(|| "-".to_owned(), fmt_bytes_rate);
                 let drift = match (s.drift_pct(), s.baseline_bytes_rate, s.baseline_avg_ns) {
                     (Some(pct), Some(base_rate), _) => {
                         format!("{pct:+.1}% (was {})", fmt_bytes_rate(base_rate))
@@ -542,7 +534,7 @@ pub use enabled::*;
 
 #[cfg(not(feature = "timing"))]
 mod disabled {
-    use super::{ CategoryEntries, NOTHING_RECORDED };
+    use super::{CategoryEntries, NOTHING_RECORDED};
     use std::time::Duration;
 
     /// Zero-sized stand-in for the real timer guard. It has no `Drop`
@@ -556,7 +548,7 @@ mod disabled {
         pub const fn start(
             _category: &'static str,
             _name: &'static str,
-            _file: &'static str
+            _file: &'static str,
         ) -> Self {
             Self
         }
@@ -567,16 +559,18 @@ mod disabled {
         _category: &'static str,
         _name: &'static str,
         _file: &'static str,
-        _elapsed: Duration
-    ) {}
+        _elapsed: Duration,
+    ) {
+    }
 
     #[inline]
     pub const fn add_bytes(
         _category: &'static str,
         _name: &'static str,
         _file: &'static str,
-        _bytes: u64
-    ) {}
+        _bytes: u64,
+    ) {
+    }
 
     #[inline]
     #[must_use]
@@ -588,7 +582,7 @@ mod disabled {
     #[must_use]
     pub const fn snapshot_filtered<S: AsRef<str>>(
         _categories: &[S],
-        _file: Option<&str>
+        _file: Option<&str>,
     ) -> Vec<(&'static str, CategoryEntries)> {
         Vec::new()
     }
@@ -632,12 +626,10 @@ macro_rules! timed_block {
     ($label:expr, $body:expr) => {
         $crate::timed_block!("uncategorized", $label, $body)
     };
-    ($category:expr, $label:expr, $body:expr) => {
-        {
+    ($category:expr, $label:expr, $body:expr) => {{
         let __core_timing_guard = $crate::Timer::start($category, $label, ::core::file!());
         $body
-        }
-    };
+    }};
 }
 
 /// Report how many bytes of work the surrounding timed function did.

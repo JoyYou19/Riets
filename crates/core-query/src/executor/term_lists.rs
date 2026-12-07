@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 
 use core_index::document::policy::ExactMode;
-use core_index::posting::{Posting, PostingCursor, PostingList};
 use core_index::posting::cursor::TermCursor;
+use core_index::posting::{Posting, PostingCursor, PostingList};
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use core_index::types::{ArrayRowId, DocId, XPathId, exact_len_marker};
 use core_timing::timed;
@@ -127,7 +127,11 @@ where
     }
 
     #[timed(search)]
-    pub(super) fn fetch_term_list(&self, term: &str, xpath: XPathId) -> (Cow<'a, PostingList>, u32) {
+    pub(super) fn fetch_term_list(
+        &self,
+        term: &str,
+        xpath: XPathId,
+    ) -> (Cow<'a, PostingList>, u32) {
         let key = LeafKey::Term(term.to_owned());
         let (postings, local_doc_freq) =
             if let Some(list) = self.prepared.and_then(|p| p.list(xpath, &key)) {

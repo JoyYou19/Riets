@@ -43,11 +43,19 @@ impl<'pairs, T> Cursor<'pairs, T> {
 
     /// The pairs of `document`. Documents must be asked for in ascending order.
     fn take(&mut self, document: DocId) -> &'pairs [(DocId, T)] {
-        while self.pairs.get(self.position).is_some_and(|pair| pair.0 < document) {
+        while self
+            .pairs
+            .get(self.position)
+            .is_some_and(|pair| pair.0 < document)
+        {
             self.position += 1;
         }
         let start = self.position;
-        while self.pairs.get(self.position).is_some_and(|pair| pair.0 == document) {
+        while self
+            .pairs
+            .get(self.position)
+            .is_some_and(|pair| pair.0 == document)
+        {
             self.position += 1;
         }
         self.pairs.get(start..self.position).unwrap_or_default()
@@ -119,7 +127,9 @@ pub fn fact_part(
             PlannedLevel::Segments { segments } => Some(
                 segments
                     .iter()
-                    .map(|(_, segment_filters)| docs_or_all(snapshot, analyzer, Some(segment_filters)))
+                    .map(|(_, segment_filters)| {
+                        docs_or_all(snapshot, analyzer, Some(segment_filters))
+                    })
                     .collect(),
             ),
             _ => None,
@@ -134,15 +144,22 @@ pub fn fact_part(
     let mut group_codes: Vec<u64> = Vec::new();
 
     'documents: for document in &documents {
-        for (cursor, target_numbers) in relation_cursors.iter_mut().zip(&mut target_numbers_per_relation) {
+        for (cursor, target_numbers) in relation_cursors
+            .iter_mut()
+            .zip(&mut target_numbers_per_relation)
+        {
             target_numbers.clear();
             target_numbers.extend(cursor.take(document).iter().map(|pair| pair.1));
         }
 
         // edge filter: at least one edge of that type must reach an allowed target
-        for (target_numbers, allowed_targets) in target_numbers_per_relation.iter().zip(&dimensions.allowed) {
+        for (target_numbers, allowed_targets) in
+            target_numbers_per_relation.iter().zip(&dimensions.allowed)
+        {
             if let Some(allowed_targets) = allowed_targets
-                && !target_numbers.iter().any(|target_number| allowed_targets.contains(target_number))
+                && !target_numbers
+                    .iter()
+                    .any(|target_number| allowed_targets.contains(target_number))
             {
                 continue 'documents;
             }
@@ -156,7 +173,10 @@ pub fn fact_part(
         fact_part.total.add_document(&measure_values);
 
         // this document's label numbers per level
-        for ((((planned_level, level_lookup), label_numbers), level_value_cursor), segment_documents) in plan
+        for (
+            (((planned_level, level_lookup), label_numbers), level_value_cursor),
+            segment_documents,
+        ) in plan
             .groups
             .iter()
             .zip(&dimensions.lookups)
@@ -166,18 +186,33 @@ pub fn fact_part(
         {
             label_numbers.clear();
             match (planned_level, level_lookup) {
-                (PlannedLevel::Edges { relation, .. }, BucketRule::Labels(label_numbers_by_target)) => {
+                (
+                    PlannedLevel::Edges { relation, .. },
+                    BucketRule::Labels(label_numbers_by_target),
+                ) => {
                     // an edge filter on the same type also limits which targets give labels
-                    let allowed_targets = dimensions.allowed.get(*relation).and_then(Option::as_ref);
-                    for target_number in target_numbers_per_relation.get(*relation).into_iter().flatten() {
+                    let allowed_targets =
+                        dimensions.allowed.get(*relation).and_then(Option::as_ref);
+                    for target_number in target_numbers_per_relation
+                        .get(*relation)
+                        .into_iter()
+                        .flatten()
+                    {
                         if allowed_targets.is_none_or(|allowed| allowed.contains(target_number))
-                            && let Some(target_label_numbers) = label_numbers_by_target.get(target_number)
+                            && let Some(target_label_numbers) =
+                                label_numbers_by_target.get(target_number)
                         {
                             label_numbers.extend_from_slice(target_label_numbers);
                         }
                     }
                 }
-                (PlannedLevel::Histogram { .. }, BucketRule::Histogram { first_bucket, interval }) => {
+                (
+                    PlannedLevel::Histogram { .. },
+                    BucketRule::Histogram {
+                        first_bucket,
+                        interval,
+                    },
+                ) => {
                     if let Some(cursor) = level_value_cursor {
                         for (_, value) in cursor.take(document) {
                             let bucket = (value / interval).floor() as i64;
@@ -190,11 +225,16 @@ pub fn fact_part(
                 }
                 (
                     PlannedLevel::DateHistogram { .. },
-                    BucketRule::DateHistogram { first_bucket, unit, timezone },
+                    BucketRule::DateHistogram {
+                        first_bucket,
+                        unit,
+                        timezone,
+                    },
                 ) => {
                     if let Some(cursor) = level_value_cursor {
                         for (_, value) in cursor.take(document) {
-                            if let Some(bucket) = calendar::bucket_index(*value as i64, *unit, *timezone)
+                            if let Some(bucket) =
+                                calendar::bucket_index(*value as i64, *unit, *timezone)
                                 && let Ok(bucket_number) = u32::try_from(bucket - first_bucket + 1)
                             {
                                 label_numbers.push(bucket_number);
@@ -252,7 +292,11 @@ pub fn fact_part(
                 .collect();
         }
         for group_code in &group_codes {
-            fact_part.groups.entry(*group_code).or_default().add_document(&measure_values);
+            fact_part
+                .groups
+                .entry(*group_code)
+                .or_default()
+                .add_document(&measure_values);
         }
     }
     fact_part

@@ -368,7 +368,6 @@ impl ShardManager {
             )));
         }
         self.remove_backup_folders_without_shard_parts();
-        
 
         self.start().await?;
         if needs_reindex {

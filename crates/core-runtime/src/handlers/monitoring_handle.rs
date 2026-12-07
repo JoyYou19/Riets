@@ -12,12 +12,12 @@ use core_protocol::errors::CorelamoError;
 use core_timing::timed;
 use simd_json::json;
 
+use super::check_permission;
 use crate::AppState;
 use crate::database_helpers::compute_disk_usage;
 use crate::database_manager::SlotState;
 use crate::http_response::{HttpError, HttpOk, millis};
 use crate::middleware::RequestContext;
-use super::check_permission;
 
 pub(crate) async fn stats_handler(
     State(state): State<AppState>,

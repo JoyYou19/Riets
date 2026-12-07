@@ -14,10 +14,10 @@ use core_timing::timed;
 use serde::Serialize;
 use slog::{error, info};
 
-use crate::{AppState, doc_parser};
+use super::{check_permission, require_body};
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
+use crate::{AppState, doc_parser};
 
 pub(crate) async fn get_policy_handler(
     State(state): State<AppState>,

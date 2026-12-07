@@ -1,15 +1,14 @@
-use chrono::{ Duration as ChronoDuration, Local, NaiveDate };
+use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use slog::{Drain, Duplicate, Logger, o};
 use std::{
     collections::VecDeque,
-    fs::{ self, File, OpenOptions },
-    io::{ self, BufRead, BufReader, Write },
-    path::{ Path, PathBuf },
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead, BufReader, Write},
+    path::{Path, PathBuf},
 };
 
-
-const MAX_LOG_FILE_BYTES:u64 =64*1024*1024;
-const KEEP_LOG_DAYS:i64=14;
+const MAX_LOG_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const KEEP_LOG_DAYS: i64 = 14;
 pub struct DailyLog {
     dir: PathBuf,
     name: String,
@@ -26,7 +25,15 @@ impl DailyLog {
         let date = Local::now().date_naive();
         let (part, written, file) = Self::open_current(&dir, name, date)?;
         prune_old_logs(&dir, name, date);
-        Ok(Self { dir, name: name.to_owned(), date, part, written, file, at_line_start: true })
+        Ok(Self {
+            dir,
+            name: name.to_owned(),
+            date,
+            part,
+            written,
+            file,
+            at_line_start: true,
+        })
     }
 
     fn path(dir: &Path, name: &str, date: NaiveDate, part: u32) -> PathBuf {
@@ -138,8 +145,7 @@ pub fn shard_logger(root: &Path, name: &str) -> Logger {
     reason = "the log file failed to open, stderr is the only place left to report it"
 )]
 pub fn program_logger(root: &Path) -> (Logger, slog_async::AsyncGuard) {
-    let term_drain = slog_term::CompactFormat
-        ::new(slog_term::TermDecorator::new().build())
+    let term_drain = slog_term::CompactFormat::new(slog_term::TermDecorator::new().build())
         .build()
         .ignore_res();
 
@@ -147,42 +153,55 @@ pub fn program_logger(root: &Path) -> (Logger, slog_async::AsyncGuard) {
     let drain: Box<dyn Drain<Ok = (), Err = slog::Never> + Send> =
         match DailyLog::new(root.join("logs"), "program") {
             Ok(file) => {
-                let file_drain = slog_term::CompactFormat
-                    ::new(slog_term::PlainDecorator::new(file))
-                    .use_custom_timestamp(timestamp)
-                    .build()
-                    .ignore_res();
+                let file_drain =
+                    slog_term::CompactFormat::new(slog_term::PlainDecorator::new(file))
+                        .use_custom_timestamp(timestamp)
+                        .build()
+                        .ignore_res();
                 Box::new(Duplicate::new(file_drain, term_drain).ignore_res())
             }
             Err(e) => {
-                eprintln!("cannot open program log in {}: {e}; logging to the terminal only",
-                    root.display());
+                eprintln!(
+                    "cannot open program log in {}: {e}; logging to the terminal only",
+                    root.display()
+                );
                 Box::new(term_drain)
             }
         };
 
     // a slow disk must not stall request threads: drop lines when the queue is full
-    let (drain, guard) = slog_async::Async
-        ::new(drain)
+    let (drain, guard) = slog_async::Async::new(drain)
         .chan_size(65_536)
         .overflow_strategy(slog_async::OverflowStrategy::DropAndReport)
         .build_with_guard();
-    (Logger::root(drain.ignore_res(), o!("component" => "main")), guard)
+    (
+        Logger::root(drain.ignore_res(), o!("component" => "main")),
+        guard,
+    )
 }
 fn prune_old_logs(dir: &Path, name: &str, today: NaiveDate) {
     let cutoff = today - ChronoDuration::days(KEEP_LOG_DAYS);
     let prefix = format!("{name}-");
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else { continue };
-        let Some(rest) = file_name.strip_prefix(&prefix) else { continue };
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(rest) = file_name.strip_prefix(&prefix) else {
+            continue;
+        };
         if !Path::new(file_name)
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("log")) {
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+        {
             continue;
         }
-        let day = rest.get(..10).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+        let day = rest
+            .get(..10)
+            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
         if day.is_some_and(|d| d < cutoff) {
             drop(fs::remove_file(entry.path()));
         }
@@ -199,7 +218,9 @@ pub fn read_log_tail(dir: &Path, date: Option<&str>, max_lines: usize) -> io::Re
         let path = entry?.path();
         let is_log = path.is_file() && path.extension().is_some_and(|e| e == "log");
         let wanted = date.is_none_or(|d| {
-            path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(d))
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(d))
         });
         if is_log && wanted {
             files.push(path);

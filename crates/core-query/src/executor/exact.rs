@@ -4,15 +4,15 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use core_index::document::policy::ExactMode;
-use core_index::posting::{Posting, PostingList};
 use core_index::posting::cursor::TermCursor;
+use core_index::posting::{Posting, PostingList};
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use core_index::types::{DocId, XPathId, position_start};
 use roaring::RoaringTreemap;
 
-use crate::{ScoredPosting, SearchHit, rank_order};
 use crate::ast::Query;
 use crate::resolver::FieldCtx;
+use crate::{ScoredPosting, SearchHit, rank_order};
 
 use super::QueryExecutor;
 use super::rank::search_hit_from_scored;
@@ -210,7 +210,7 @@ where
                 self.index.doc_ids_into(&term, xpath, &mut ids);
                 if ctx.row_keyed {
                     // row ids: fold each onto its document
-                    for row in ids.iter() {
+                    for row in &ids {
                         if let Some(doc) = self.fold_to_doc(ctx, row) {
                             docs.insert(doc);
                         }

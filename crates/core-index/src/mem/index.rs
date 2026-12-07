@@ -185,7 +185,7 @@ impl SearchNumeric for MemIndex {
     fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
         self.numeric_points.bounds(xpath)
     }
-     fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+    fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
         self.numeric_points.for_each(xpath, f);
     }
 }

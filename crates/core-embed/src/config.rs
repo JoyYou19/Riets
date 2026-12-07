@@ -5,7 +5,6 @@ use std::io;
 use crate::device::DevicePreference;
 use crate::model::{find_model, known_model_ids};
 
-
 /// Settings shared by every loaded model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelConfig {
@@ -19,12 +18,11 @@ pub struct ModelConfig {
     /// Characters kept before tokenizing, so the tokenizer never processes whole articles.
     pub max_chars: usize,
 
-    
     pub device: DevicePreference,
 }
 
 impl Default for ModelConfig {
-        fn default() -> Self {
+    fn default() -> Self {
         Self {
             model_id: "multilingual-e5-base".to_owned(),
             instances: 1,

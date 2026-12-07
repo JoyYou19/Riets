@@ -1,16 +1,14 @@
-
-
-use core_index::fuzzy::default_max_edits;
-use simd_json::{OwnedValue, json};
-use simd_json::base::ValueAsScalar;
 use crate::command_response_definitions::{Command, ResponseData};
+use core_index::fuzzy::default_max_edits;
+use simd_json::base::ValueAsScalar;
+use simd_json::{OwnedValue, json};
 //from abstract http text to our commands, useful for complex commands like search, retrieve....
 use crate::command_response_helpers::escape_json_text;
 use crate::document_out::DocumentOut;
 use crate::errors::CorelamoError;
 use indexmap::IndexMap;
 use serde::Deserialize;
- 
+
 const fn wildcard_default() -> bool {
     true
 }
@@ -199,28 +197,20 @@ pub struct TotalHits {
     pub more: bool,
 }
 
-
 type Docs = Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)>;
 pub struct SearchResponse {
     docs: Docs,
     strip_id: Option<String>,
     total_hits: TotalHits,
-    
 }
 
 impl SearchResponse {
     #[must_use]
-    pub const fn new(
-        docs: Docs,
-        strip_id: Option<String>,
-        total_hits: TotalHits,
-      
-    ) -> Self {
+    pub const fn new(docs: Docs, strip_id: Option<String>, total_hits: TotalHits) -> Self {
         Self {
             docs,
             strip_id,
             total_hits,
-           
         }
     }
 }
@@ -284,7 +274,7 @@ impl ResponseData for SearchResponse {
             "total_hits".to_owned(),
             json!({ "value": self.total_hits.value, "more": self.total_hits.more }),
         )];
-      
+
         fields
     }
 }

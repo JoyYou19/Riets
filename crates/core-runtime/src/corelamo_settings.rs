@@ -299,8 +299,7 @@ static MODEL_REGISTRY: OnceLock<Arc<ModelRegistry>> = OnceLock::new();
 /// first use, so a server whose databases have no vector fields never loads one.
 pub(crate) fn init_models(settings: &HashMap<String, String>) -> Result<(), String> {
     let root_path = PathBuf::from(get(settings, "root-path"));
-    
-   
+
     let device = core_embed::DevicePreference::parse(&get(settings, "embedding-device"))
         .map_err(|e| format!("invalid embedding settings: {e}"))?;
     let config = ModelConfig {
@@ -314,7 +313,7 @@ pub(crate) fn init_models(settings: &HashMap<String, String>) -> Result<(), Stri
     let registry = ModelRegistry::new(root_path.join("models"), config.clone())
         .map_err(|e| format!("invalid embedding settings: {e}"))?;
     let log = slog_scope::logger();
-       info!(log, "embedding models configured";
+    info!(log, "embedding models configured";
         "config" => ?config,
         "cache_dir" => %registry.cache_dir().display());
     MODEL_REGISTRY

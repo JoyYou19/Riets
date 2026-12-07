@@ -1,6 +1,9 @@
 use core_timing::timed;
 
-use crate::{ posting::{ Positions, Posting, item::Offsets }, types::{ DocId, Position } };
+use crate::{
+    posting::{Positions, Posting, item::Offsets},
+    types::{DocId, Position},
+};
 
 /*
  * A Posting List, this is needed so we can sord by doc_id and merge duplicate docs
@@ -28,7 +31,7 @@ impl PostingList {
         positions: &mut Positions,
         offsets: &mut Offsets,
         extra_positions: &[Position],
-        extra_offsets: &[(u32, u32)]
+        extra_offsets: &[(u32, u32)],
     ) {
         debug_assert!(extra_offsets.is_empty() || extra_offsets.len() == extra_positions.len());
         debug_assert!(offsets.is_empty() || offsets.len() == positions.len());
@@ -42,10 +45,9 @@ impl PostingList {
         }
 
         // Fast path: strictly appended, no overlap.
-        if
-            extra_positions
-                .first()
-                .is_none_or(|first| positions.last().is_some_and(|last| last < first))
+        if extra_positions
+            .first()
+            .is_none_or(|first| positions.last().is_some_and(|last| last < first))
         {
             positions.extend_from_slice(extra_positions);
             offsets.extend_from_slice(extra_offsets);
@@ -57,7 +59,12 @@ impl PostingList {
             .iter()
             .copied()
             .zip(offsets.iter().copied())
-            .chain(extra_positions.iter().copied().zip(extra_offsets.iter().copied()))
+            .chain(
+                extra_positions
+                    .iter()
+                    .copied()
+                    .zip(extra_offsets.iter().copied()),
+            )
             .collect();
         zipped.sort_unstable_by_key(|(p, _)| *p);
         zipped.dedup_by_key(|(p, _)| *p);
@@ -87,12 +94,14 @@ impl PostingList {
 
         let mut merged: Vec<Posting> = Vec::with_capacity(items.len());
         for item in items {
-            if let Some(last) = merged.last_mut() && last.doc_id == item.doc_id {
+            if let Some(last) = merged.last_mut()
+                && last.doc_id == item.doc_id
+            {
                 Self::merge_occurrences(
                     &mut last.positions,
                     &mut last.offsets,
                     &item.positions,
-                    &item.offsets
+                    &item.offsets,
                 );
                 last.weight = last.weight.max(item.weight);
                 continue;
@@ -140,7 +149,8 @@ impl PostingList {
             }
 
             if last.doc_id < doc_id {
-                self.items.push(Posting::with_weight(doc_id, vec![position], weight));
+                self.items
+                    .push(Posting::with_weight(doc_id, vec![position], weight));
                 return;
             }
         }
@@ -154,7 +164,8 @@ impl PostingList {
             }
 
             Err(index) => {
-                self.items.insert(index, Posting::with_weight(doc_id, vec![position], weight));
+                self.items
+                    .insert(index, Posting::with_weight(doc_id, vec![position], weight));
             }
         }
     }
@@ -168,7 +179,7 @@ impl PostingList {
         doc_id: DocId,
         positions: &[Position],
         offsets: &[(u32, u32)],
-        weight: u16
+        weight: u16,
     ) {
         if positions.is_empty() {
             return;
@@ -189,7 +200,8 @@ impl PostingList {
             }
 
             if last.doc_id < doc_id {
-                self.items.push(Posting::with_weight_and_offsets(doc_id, pos, off, weight));
+                self.items
+                    .push(Posting::with_weight_and_offsets(doc_id, pos, off, weight));
                 return;
             }
         }
@@ -201,7 +213,7 @@ impl PostingList {
                         &mut posting.positions,
                         &mut posting.offsets,
                         &pos,
-                        &off
+                        &off,
                     );
                     posting.weight = posting.weight.max(weight);
                 }
@@ -209,7 +221,7 @@ impl PostingList {
             Err(index) => {
                 self.items.insert(
                     index,
-                    Posting::with_weight_and_offsets(doc_id, pos, off, weight)
+                    Posting::with_weight_and_offsets(doc_id, pos, off, weight),
                 );
             }
         }

@@ -3,11 +3,6 @@ use crate::errors::CorelamoError;
 use serde::Deserialize;
 use simd_json::{OwnedValue, json};
 
-
-
-
-
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GetLogsRequest {

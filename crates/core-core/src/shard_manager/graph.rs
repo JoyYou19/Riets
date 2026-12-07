@@ -10,9 +10,9 @@ use core_protocol::errors::{CorelamoError, DocFailure, FailReason};
 use core_timing::timed;
 use parking_lot::RwLock;
 
+use crate::graph_edges::{GraphWriteReport, write_explicit_edges};
 use crate::graph_journal::GraphJournal;
 use crate::graph_relationships;
-use crate::graph_edges::{GraphWriteReport, write_explicit_edges};
 use crate::shard_manager_helpers::WriteReport;
 use crate::shared_state::SharedShardState;
 
@@ -26,7 +26,7 @@ fn rebuild_graph_from(
 ) -> Result<(), CorelamoError> {
     let mut graph = graph.write();
     *graph = journal.load()?;
-    
+
     let _skipped_documents: usize = shared_states
         .iter()
         .map(|shared| graph_relationships::load_shard(&mut graph, shared))
@@ -35,8 +35,6 @@ fn rebuild_graph_from(
     Ok(())
 }
 impl ShardManager {
-
-
     //graph methods
     /// Creates explicit edges, or replaces their properties. Missing documents become
     /// placeholders. Each entry succeeds or fails on its own.
@@ -49,7 +47,9 @@ impl ShardManager {
                     .props
                     .map(|props| simd_json::to_vec(&props))
                     .transpose()
-                    .map_err(|error| CorelamoError::InvalidData(format!("graph/link: props: {error}")))?
+                    .map_err(|error| {
+                        CorelamoError::InvalidData(format!("graph/link: props: {error}"))
+                    })?
                     .map(Vec::into_boxed_slice);
                 Ok(GraphRecord::Link {
                     from: edge.from,
@@ -79,16 +79,22 @@ impl ShardManager {
         self.write_graph_records(records).await
     }
 
-    async fn write_graph_records(&self, records: Vec<GraphRecord>) -> Result<GraphWriteReport, CorelamoError> {
-       let graph = Arc::clone(&self.graph);
-       let journal = Arc::clone(&self.graph_journal);
-       let report = tokio::task::spawn_blocking(move || write_explicit_edges(&graph, &journal, records))
-           .await
-           .map_err(|error| CorelamoError::Internal(format!("graph write panicked: {error}")))?;
-       if self.graph_journal.wants_snapshot() {
-           self.start_graph_snapshot();
-       }
-       Ok(report)
+    async fn write_graph_records(
+        &self,
+        records: Vec<GraphRecord>,
+    ) -> Result<GraphWriteReport, CorelamoError> {
+        let graph = Arc::clone(&self.graph);
+        let journal = Arc::clone(&self.graph_journal);
+        let report =
+            tokio::task::spawn_blocking(move || write_explicit_edges(&graph, &journal, records))
+                .await
+                .map_err(|error| {
+                    CorelamoError::Internal(format!("graph write panicked: {error}"))
+                })?;
+        if self.graph_journal.wants_snapshot() {
+            self.start_graph_snapshot();
+        }
+        Ok(report)
     }
 
     // --- journal ---
@@ -108,7 +114,9 @@ impl ShardManager {
     fn start_graph_snapshot(&self) {
         let graph = Arc::clone(&self.graph);
         let journal = Arc::clone(&self.graph_journal);
-        drop(tokio::task::spawn_blocking(move || journal.take_snapshot(&graph)));
+        drop(tokio::task::spawn_blocking(move || {
+            journal.take_snapshot(&graph)
+        }));
     }
 
     /// Rebuilds the graph and runs it off the async threads. Called by `start`.
@@ -128,7 +136,10 @@ impl ShardManager {
     }
 
     fn shared_states(&self) -> Vec<Arc<SharedShardState>> {
-        self.shards.iter().map(|shard| Arc::clone(shard.shared())).collect()
+        self.shards
+            .iter()
+            .map(|shard| Arc::clone(shard.shared()))
+            .collect()
     }
 
     // --- embedded edges ---

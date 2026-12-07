@@ -71,7 +71,7 @@ impl NumericFields {
     }
 
     //range for our NumericFields
-    
+
     pub fn range(
         &self,
         xpath: XPathId,
@@ -136,7 +136,7 @@ impl NumericPoints {
     }
 
     #[must_use]
-        pub fn top(&self, xpath: XPathId, k: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
+    pub fn top(&self, xpath: XPathId, k: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
         let Some(points) = self.points.get(&xpath) else {
             return Vec::new();
         };
@@ -186,7 +186,6 @@ impl NumericPoints {
             .map(|(_, value)| *value)
     }
 
-    
     pub fn range(
         &self,
         xpath: XPathId,
@@ -231,8 +230,6 @@ impl NumericPoints {
     }
 }
 
-
-
 #[derive(Debug, Clone, Copy)]
 pub enum NumericValue {
     Int(i64),
@@ -240,7 +237,10 @@ pub enum NumericValue {
 }
 
 impl NumericValue {
-        #[allow(clippy::cast_precision_loss, reason = "lossy i64 to f64 is the documented behaviour of as_f64")]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "lossy i64 to f64 is the documented behaviour of as_f64"
+    )]
     #[must_use]
     pub const fn as_f64(self) -> f64 {
         match self {
@@ -472,6 +472,4 @@ mod tests {
             Ordering::Greater
         );
     }
-
-   
 }

@@ -1,9 +1,9 @@
 use std::io;
 
 use crate::{
-    disk::{ block_cursor::BlockCursor, format::SkipEntry },
-    posting::{ DeleteSet, Posting, PostingList },
-    types::{ DocId, position_start },
+    disk::{block_cursor::BlockCursor, format::SkipEntry},
+    posting::{DeleteSet, Posting, PostingList},
+    types::{DocId, position_start},
 };
 #[allow(
     variant_size_differences,
@@ -40,15 +40,15 @@ impl TermCursor<'_> {
 
     pub fn term_freq(&mut self) -> u32 {
         match self {
-            Self::Slice(cursor) =>
-                cursor
-                    .current()
-                    .map_or(0, |posting| {
-                        u32::try_from(posting.positions.len()).unwrap_or(u32::MAX)
-                    }),
+            Self::Slice(cursor) => cursor.current().map_or(0, |posting| {
+                u32::try_from(posting.positions.len()).unwrap_or(u32::MAX)
+            }),
             Self::Block(cursor) => cursor.term_freq(),
-            Self::Union(cursor) =>
-                cursor.on_current_mut().map(TermCursor::term_freq).max().unwrap_or(0),
+            Self::Union(cursor) => cursor
+                .on_current_mut()
+                .map(TermCursor::term_freq)
+                .max()
+                .unwrap_or(0),
             Self::Empty => 0,
         }
     }
@@ -57,8 +57,11 @@ impl TermCursor<'_> {
         match self {
             Self::Slice(cursor) => cursor.current().map_or(0, |posting| posting.weight),
             Self::Block(cursor) => cursor.weight(),
-            Self::Union(cursor) =>
-                cursor.on_current_mut().map(TermCursor::weight).max().unwrap_or(0),
+            Self::Union(cursor) => cursor
+                .on_current_mut()
+                .map(TermCursor::weight)
+                .max()
+                .unwrap_or(0),
             Self::Empty => 0,
         }
     }
@@ -90,11 +93,13 @@ impl TermCursor<'_> {
                 Ok(())
             }
             Self::Block(cursor) => cursor.positions_into(out),
-            Self::Union(cursor) => if let Some(child) = cursor.on_current_mut().next() {
-                child.positions_into(out)
-            } else {
-                out.clear();
-                Ok(())
+            Self::Union(cursor) => {
+                if let Some(child) = cursor.on_current_mut().next() {
+                    child.positions_into(out)
+                } else {
+                    out.clear();
+                    Ok(())
+                }
             }
             Self::Empty => {
                 out.clear();
@@ -121,11 +126,13 @@ impl TermCursor<'_> {
                 Ok(())
             }
             Self::Block(cursor) => cursor.offsets_into(out),
-            Self::Union(cursor) => if let Some(child) = cursor.on_current_mut().next() {
-                child.offsets_into(out)
-            } else {
-                out.clear();
-                Ok(())
+            Self::Union(cursor) => {
+                if let Some(child) = cursor.on_current_mut().next() {
+                    child.offsets_into(out)
+                } else {
+                    out.clear();
+                    Ok(())
+                }
             }
             Self::Empty => {
                 out.clear();
@@ -171,7 +178,9 @@ impl<'a> UnionCursor<'a> {
 
     fn on_current_mut(&mut self) -> impl Iterator<Item = &mut TermCursor<'a>> {
         let current = self.current;
-        self.children.iter_mut().filter(move |child| current.is_some() && child.doc_id() == current)
+        self.children
+            .iter_mut()
+            .filter(move |child| current.is_some() && child.doc_id() == current)
     }
     /// Sets `current` to the smallest live doc id among the children.
     fn settle(&mut self) {
@@ -264,12 +273,17 @@ impl<'a> PostingCursor<'a> {
 
         // grow the search range exponentially until we pass target or reach the end
         let mut bound = 1usize;
-        while rest.get(bound).is_some_and(|posting| posting.doc_id < target) {
+        while rest
+            .get(bound)
+            .is_some_and(|posting| posting.doc_id < target)
+        {
             bound = bound.saturating_mul(2);
         }
 
         // the first posting >= target lies in rest[bound / 2 ..= bound]
-        let window = rest.get(bound / 2..rest.len().min(bound + 1)).unwrap_or_default();
+        let window = rest
+            .get(bound / 2..rest.len().min(bound + 1))
+            .unwrap_or_default();
         self.index += bound / 2 + window.partition_point(|posting| posting.doc_id < target);
         self.position_index = 0;
     }

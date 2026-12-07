@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use ahash::HashSet;
-use core_index::posting::{Posting, PostingList};
 use core_index::posting::cursor::TermCursor;
+use core_index::posting::{Posting, PostingList};
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use core_index::types::{ArrayRowId, DocId, XPathId};
 use core_timing::timed;
@@ -17,10 +17,10 @@ use crate::ast::{PhraseTerm, Query, SynonymAlternative};
 use crate::corpus_stats::LeafKey;
 use crate::resolver::{FieldCtx, SameElementBinding};
 
-use super::{EvalMode, EvalOutcome, QueryExecutor};
 use super::phrase::phrase_here;
 use super::retrieval::merge_scored;
 use super::term_lists::{Leaf, posting_ids};
+use super::{EvalMode, EvalOutcome, QueryExecutor};
 
 impl<'a, I> QueryExecutor<'a, I>
 where

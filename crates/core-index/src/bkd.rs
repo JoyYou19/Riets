@@ -28,8 +28,8 @@ impl Bkd {
     }
 
     //top-k doc ids + values, in the requested order (lowest-first when ascending)
-        #[must_use]
-        pub fn top(&self, k: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
+    #[must_use]
+    pub fn top(&self, k: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
         let unpacked = |&(packed, doc_id): &(u64, DocId)| (doc_id, unpack(packed, self.kind));
         if descending {
             self.points.iter().rev().take(k).map(unpacked).collect()
@@ -95,8 +95,8 @@ impl Bkd {
     }
 
     //Doc ids whose value lies inside the bounds, ascending and deduped.
-        
-        pub fn range(
+
+    pub fn range(
         &self,
         lo: Option<NumericBound>,
         hi: Option<NumericBound>,

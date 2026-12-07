@@ -3,14 +3,14 @@ use std::sync::OnceLock;
 
 use core_storage::document_store::StoredDocument;
 use core_storage::json_parse::ParsedNode;
-use simd_json::{ json, prelude::*, OwnedValue };
+use simd_json::{json, prelude::*, OwnedValue};
 
-use argon2::{ Argon2, PasswordHash, PasswordHasher, PasswordVerifier };
-use core_index::{ analyzer::text_analyzer::Analyzer, lsm::LsmIndex };
-use core_storage::{ document_store::DocumentStore, search_database::SearchDatabase };
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use core_index::{analyzer::text_analyzer::Analyzer, lsm::LsmIndex};
+use core_storage::{document_store::DocumentStore, search_database::SearchDatabase};
 // Adjust these three to wherever your movies code imports them from:
 use core_protocol::format::Format;
-use core_storage::search_database::{ DocumentInput, IndexMode };
+use core_storage::search_database::{DocumentInput, IndexMode};
 
 use crate::Principal;
 
@@ -32,8 +32,7 @@ impl<S: DocumentStore> UserDatabase<S> {
             "password": hash,
             "roles": roles,
         });
-        let source = simd_json
-            ::to_vec(&value)
+        let source = simd_json::to_vec(&value)
             .map_err(|e| io::Error::other(format!("failed to serialize user document: {e}")))?;
 
         let input = DocumentInput {
@@ -55,7 +54,7 @@ impl<S: DocumentStore> UserDatabase<S> {
         &mut self,
         username: &str,
         hashed: &String,
-        roles: &[String]
+        roles: &[String],
     ) -> io::Result<()> {
         self.put_user(username, hashed, roles)
     }
@@ -74,12 +73,11 @@ impl<S: DocumentStore> UserDatabase<S> {
         let obj = value.as_object()?;
         let password = obj.get("password")?.as_str()?.to_owned();
         let roles = match obj.get("roles") {
-            Some(OwnedValue::Array(items)) =>
-                items
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .map(String::from)
-                    .collect(),
+            Some(OwnedValue::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(String::from)
+                .collect(),
             _ => Vec::new(),
         };
         Some((password, roles))
@@ -108,7 +106,8 @@ impl<S: DocumentStore> UserDatabase<S> {
     }
 
     pub fn verify(&self, username: &str, password: &str) -> Option<Principal> {
-        let user = self.db
+        let user = self
+            .db
             .get_document(username)
             .ok()
             .flatten()
@@ -121,14 +120,18 @@ impl<S: DocumentStore> UserDatabase<S> {
                 // Dummy verification for constant-ish timing; the outcome is irrelevant.
                 // black_box stops the optimizer from dropping the work.
                 std::hint::black_box(
-                    Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
+                    Argon2::default()
+                        .verify_password(password.as_bytes(), &parsed)
+                        .is_ok(),
                 );
             }
             return None;
         };
 
         let parsed_hash = PasswordHash::new(&stored_hash).ok()?;
-        Argon2::default().verify_password(password.as_bytes(), &parsed_hash).ok()?;
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed_hash)
+            .ok()?;
 
         let mut principal = Principal::new(username);
         for role in roles {
@@ -152,19 +155,15 @@ impl<S: DocumentStore> UserDatabase<S> {
     }
     pub fn all_users_with_roles(&self) -> io::Result<Vec<ListUsers>> {
         let docs = self.db.store().all_documents()?;
-        Ok(
-            docs
-                .into_iter()
-                .map(|doc| {
-                    let roles = Self::parse_user(&doc)
-                        .map(|(_, roles)| roles)
-                        .ok_or_else(||
-                            "user record is not valid JSON or has no password".to_owned()
-                        );
-                    (doc.external_id, roles)
-                })
-                .collect()
-        )
+        Ok(docs
+            .into_iter()
+            .map(|doc| {
+                let roles = Self::parse_user(&doc)
+                    .map(|(_, roles)| roles)
+                    .ok_or_else(|| "user record is not valid JSON or has no password".to_owned());
+                (doc.external_id, roles)
+            })
+            .collect())
     }
 }
 /// Salt of the dummy hash. It is never compared with a real password, so a fixed salt is
@@ -175,10 +174,12 @@ const DUMMY_SALT: &[u8; 16] = b"corelamo-dummy-s";
 /// Checked when the user does not exist, so both cases cost one Argon2 verify.
 fn dummy_hash() -> Option<&'static str> {
     static DUMMY: OnceLock<Option<String>> = OnceLock::new();
-    DUMMY.get_or_init(|| {
-        Argon2::default()
-            .hash_password_with_salt(b"corelamo-no-such-user", DUMMY_SALT)
-            .ok()
-            .map(|hash| hash.to_string())
-    }).as_deref()
+    DUMMY
+        .get_or_init(|| {
+            Argon2::default()
+                .hash_password_with_salt(b"corelamo-no-such-user", DUMMY_SALT)
+                .ok()
+                .map(|hash| hash.to_string())
+        })
+        .as_deref()
 }

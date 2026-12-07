@@ -1,36 +1,34 @@
 use std::{
     collections::VecDeque,
     io,
-    path::{ Path, PathBuf },
+    path::{Path, PathBuf},
     sync::Arc,
-    time::{ Duration, Instant },
+    time::{Duration, Instant},
 };
 
 use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    disk::{ reader::DiskSegment, writer::write_segment },
-    fuzzy::{ FuzzyExpansion, FuzzyOptions },
+    disk::{reader::DiskSegment, writer::write_segment},
+    fuzzy::{FuzzyExpansion, FuzzyOptions},
     lsm::{
         IndexSnapshot,
-        compaction::{ CompactionConfig, CompactionJob, CompletedCompaction },
+        compaction::{CompactionConfig, CompactionJob, CompletedCompaction},
         manifest,
     },
     mem::MemIndex,
-    numeric_values::{ NumericBound, NumericValue },
-    posting::{ DeleteSet, PostingList, cursor::{ TermCursor, UnionCursor } },
-    search::{ SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo },
-    segment::{ ImmutableSegment, SegmentHandle },
-    types::{ ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId },
+    numeric_values::{NumericBound, NumericValue},
+    posting::{
+        DeleteSet, PostingList,
+        cursor::{TermCursor, UnionCursor},
+    },
+    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo},
+    segment::{ImmutableSegment, SegmentHandle},
+    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId},
     vector::{
-        HnswGraph,
-        SegmentVectors,
-        VectorFile,
-        find_vector_files,
-        hnsw_file_path,
+        HnswGraph, SegmentVectors, VectorFile, find_vector_files, hnsw_file_path, tail_file_path,
         vector_file_path,
-        tail_file_path,
     },
     wildcard::WildcardPattern,
 };
@@ -80,8 +78,8 @@ impl FlushJob {
 
     #[timed(writing_files)]
     pub fn write(self) -> io::Result<DiskSegment> {
-        let with_path = |e: io::Error|
-            io::Error::new(e.kind(), format!("{}: {e}", self.path.display()));
+        let with_path =
+            |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", self.path.display()));
         let segment = MemIndex::freeze_shared(&self.generations)?;
         write_segment(&self.path, &segment).map_err(with_path)?;
         DiskSegment::open(&self.path).map_err(with_path)
@@ -134,13 +132,14 @@ impl FlushQueue {
 
     /// Removes the oldest pending flush; `seq` must be it.
     fn complete(&mut self, seq: u64) -> io::Result<PendingFlush> {
-        if
-            self.pending.front().is_some_and(|front| front.seq == seq) &&
-            let Some(front) = self.pending.pop_front()
+        if self.pending.front().is_some_and(|front| front.seq == seq)
+            && let Some(front) = self.pending.pop_front()
         {
             return Ok(front);
         }
-        Err(io::Error::other(format!("segment write {seq} finished out of order")))
+        Err(io::Error::other(format!(
+            "segment write {seq} finished out of order"
+        )))
     }
 
     fn flushed_through(&self) -> u64 {
@@ -157,8 +156,9 @@ impl FlushQueue {
 
     fn health(&self) -> io::Result<()> {
         match &self.failure {
-            Some(message) =>
-                Err(io::Error::other(format!("segment write failed earlier: {message}"))),
+            Some(message) => Err(io::Error::other(format!(
+                "segment write failed earlier: {message}"
+            ))),
             None => Ok(()),
         }
     }
@@ -225,17 +225,20 @@ impl SearchIndex for LsmIndex {
         &self,
         term: &str,
         xpath: XPathId,
-        opts: FuzzyOptions
+        opts: FuzzyOptions,
     ) -> Vec<FuzzyExpansion> {
         self.snapshot().fuzzy_expansions(term, xpath, opts)
     }
     #[timed(search)]
     fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
-        let pending = self.flush_queue.pending.iter().flat_map(|flush| flush.generations.iter());
+        let pending = self
+            .flush_queue
+            .pending
+            .iter()
+            .flat_map(|flush| flush.generations.iter());
 
         // the same sources as `build_snapshot`, borrowed from `self` instead of cloned
-        let memory = std::iter
-            ::once(&self.mem)
+        let memory = std::iter::once(&self.mem)
             .chain(self.generations.iter().map(|generation| &**generation))
             .chain(pending.map(|generation| &**generation));
 
@@ -243,11 +246,11 @@ impl SearchIndex for LsmIndex {
         let mut doc_freq = 0u32;
         let mut max_weight = 0u16;
 
-        let infos = memory
-            .filter_map(|mem| mem.term_cursor(term, xpath))
-            .chain(
-                self.query_segments.iter().filter_map(|segment| segment.term_cursor(term, xpath))
-            );
+        let infos = memory.filter_map(|mem| mem.term_cursor(term, xpath)).chain(
+            self.query_segments
+                .iter()
+                .filter_map(|segment| segment.term_cursor(term, xpath)),
+        );
 
         for info in infos {
             doc_freq = doc_freq.saturating_add(info.doc_freq);
@@ -272,7 +275,7 @@ impl SearchIndex for LsmIndex {
 }
 
 impl SearchNumeric for LsmIndex {
-     #[timed(search)]
+    #[timed(search)]
     fn numeric_range(
         &self,
         xpath: XPathId,
@@ -293,7 +296,7 @@ impl SearchNumeric for LsmIndex {
         &self,
         xpath: XPathId,
         k: usize,
-        descending: bool
+        descending: bool,
     ) -> Vec<(DocId, NumericValue)> {
         self.snapshot().numeric_top(xpath, k, descending)
     }
@@ -367,15 +370,17 @@ impl LsmIndex {
             let disk = match DiskSegment::open(&path) {
                 Ok(disk) => disk,
                 // derived data: start without it, a reindex rebuilds it from the store
-                Err(e) if
-                    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData)
-                => {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                    ) =>
+                {
                     // keep its number reserved so a new segment never reuses the name
-                    if
-                        let Some(id) = path
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .and_then(manifest::segment_id_of)
+                    if let Some(id) = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .and_then(manifest::segment_id_of)
                     {
                         next_segment_id = next_segment_id.max(id + 1);
                     }
@@ -391,12 +396,13 @@ impl LsmIndex {
             }
 
             max_array_row = max_array_row.max(
-                disk.array_row_index().max_array_row().unwrap_or(ArrayRowId(0))
+                disk.array_row_index()
+                    .max_array_row()
+                    .unwrap_or(ArrayRowId(0)),
             );
 
-            if
-                let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) &&
-                let Some(id) = stem
+            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+                && let Some(id) = stem
                     .strip_prefix("segment-")
                     .and_then(|value| value.parse::<u64>().ok())
             {
@@ -465,7 +471,8 @@ impl LsmIndex {
     #[must_use]
     pub fn highest_known_doc_id(&self) -> DocId {
         let in_segments = self.next_doc_id.saturating_sub(1);
-        let deleted = self.deleted
+        let deleted = self
+            .deleted
             .iter()
             .filter(|&doc_id| (doc_id & ARRAY_ROW_FLAG) == 0)
             .max()
@@ -483,9 +490,8 @@ impl LsmIndex {
             if newest.estimated_size_bytes() > sealed.estimated_size_bytes() {
                 break;
             }
-            if
-                Arc::strong_count(newest) > 1 &&
-                newest.estimated_size_bytes() > SMALL_GENERATION_BYTES
+            if Arc::strong_count(newest) > 1
+                && newest.estimated_size_bytes() > SMALL_GENERATION_BYTES
             {
                 break;
             }
@@ -525,42 +531,36 @@ impl LsmIndex {
     }
 
     fn build_snapshot(&self, mem: Arc<MemIndex>) -> IndexSnapshot {
-        let pending: usize = self.flush_queue.pending
+        let pending: usize = self
+            .flush_queue
+            .pending
             .iter()
             .map(|pending| pending.generations.len())
             .sum();
-        let mut segments: Vec<Arc<dyn SearchReader + Send + Sync>> = Vec::with_capacity(
-            self.generations.len() + pending + self.query_segments.len()
-        );
-        segments.extend(
-            self.generations
-                .iter()
-                .map(
-                    |generation| -> Arc<dyn SearchReader + Send + Sync> {
-                        Arc::<MemIndex>::clone(generation)
-                    }
-                )
-        );
+        let mut segments: Vec<Arc<dyn SearchReader + Send + Sync>> =
+            Vec::with_capacity(self.generations.len() + pending + self.query_segments.len());
+        segments.extend(self.generations.iter().map(
+            |generation| -> Arc<dyn SearchReader + Send + Sync> {
+                Arc::<MemIndex>::clone(generation)
+            },
+        ));
         for flush in &self.flush_queue.pending {
-            segments.extend(
-                flush.generations.iter().map(|generation| {
-                    let reader: Arc<dyn SearchReader + Send + Sync> = Arc::<MemIndex>::clone(
-                        generation
-                    );
-                    reader
-                })
-            );
+            segments.extend(flush.generations.iter().map(|generation| {
+                let reader: Arc<dyn SearchReader + Send + Sync> =
+                    Arc::<MemIndex>::clone(generation);
+                reader
+            }));
         }
         segments.extend(self.query_segments.iter().cloned());
-        IndexSnapshot::new(mem, Arc::from(segments), Arc::clone(&self.deleted)).with_vectors(
-            Arc::clone(&self.vectors)
-        )
+        IndexSnapshot::new(mem, Arc::from(segments), Arc::clone(&self.deleted))
+            .with_vectors(Arc::clone(&self.vectors))
     }
 
     #[must_use]
     pub fn memtable_size(&self) -> usize {
-        self.mem.estimated_size_bytes() +
-            self.generations
+        self.mem.estimated_size_bytes()
+            + self
+                .generations
                 .iter()
                 .map(|generation| generation.estimated_size_bytes())
                 .sum::<usize>()
@@ -593,7 +593,7 @@ impl LsmIndex {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "flushed generations contain no document ids"
+                    "flushed generations contain no document ids",
                 )
             })?;
         self.next_doc_id = max_doc_id.saturating_add(1);
@@ -604,7 +604,8 @@ impl LsmIndex {
             self.flush_queue.push(path, generations);
         } else {
             let segment = Arc::new(MemIndex::freeze_shared(&generations)?);
-            self.segment_handles.push(SegmentHandle::Memory(Arc::clone(&segment)));
+            self.segment_handles
+                .push(SegmentHandle::Memory(Arc::clone(&segment)));
             Arc::make_mut(&mut self.query_segments).push(segment);
         }
         Ok(())
@@ -612,7 +613,9 @@ impl LsmIndex {
 
     pub fn flush(&mut self) -> io::Result<()> {
         if self.flush_queue.writes_in_flight() {
-            return Err(io::Error::other("flush() called while segment writes are in flight"));
+            return Err(io::Error::other(
+                "flush() called while segment writes are in flight",
+            ));
         }
         self.queue_flush()?;
         for job in self.flush_queue.take_jobs() {
@@ -647,16 +650,20 @@ impl LsmIndex {
     /// Where a pending flush goes among the segments: before the ones added after it was
     /// queued, after everything older.
     const fn flush_position(&self, pending: &PendingFlush) -> usize {
-        self.segment_handles.len().saturating_sub(pending.added_after)
+        self.segment_handles
+            .len()
+            .saturating_sub(pending.added_after)
     }
 
     fn install_flushed(&mut self, pending: &PendingFlush, disk: DiskSegment) -> io::Result<()> {
-        let root = self.root
+        let root = self
+            .root
             .clone()
             .ok_or_else(|| io::Error::other("flushed segment without a root"))?;
         manifest::append_segment(&root, &pending.path)?;
         let position = self.flush_position(pending);
-        self.segment_handles.insert(position, SegmentHandle::Disk(pending.path.clone()));
+        self.segment_handles
+            .insert(position, SegmentHandle::Disk(pending.path.clone()));
         Arc::make_mut(&mut self.query_segments).insert(position, Arc::new(disk));
         Ok(())
     }
@@ -666,7 +673,8 @@ impl LsmIndex {
     fn keep_in_memory(&mut self, pending: &PendingFlush) -> io::Result<()> {
         let segment = Arc::new(MemIndex::freeze_shared(&pending.generations)?);
         let position = self.flush_position(pending);
-        self.segment_handles.insert(position, SegmentHandle::Memory(Arc::clone(&segment)));
+        self.segment_handles
+            .insert(position, SegmentHandle::Memory(Arc::clone(&segment)));
         Arc::make_mut(&mut self.query_segments).insert(position, segment);
 
         Ok(())
@@ -708,7 +716,8 @@ impl LsmIndex {
                 self.segment_handles.push(SegmentHandle::Disk(path));
                 Arc::new(disk)
             } else {
-                self.segment_handles.push(SegmentHandle::Memory(Arc::clone(&segment)));
+                self.segment_handles
+                    .push(SegmentHandle::Memory(Arc::clone(&segment)));
                 segment
             };
             Arc::make_mut(&mut self.query_segments).push(reader);
@@ -743,17 +752,14 @@ impl LsmIndex {
     #[timed(compaction)]
     pub fn plan_compaction(
         &mut self,
-        config: CompactionConfig
+        config: CompactionConfig,
     ) -> io::Result<Option<CompactionJob>> {
         let Some(root) = &self.root else {
             return Ok(None);
         };
 
         let sizes = self.segment_sizes();
-        let disk_segments = sizes
-            .iter()
-            .filter(|size| size.is_some())
-            .count();
+        let disk_segments = sizes.iter().filter(|size| size.is_some()).count();
         if disk_segments < 2 {
             return Ok(None);
         }
@@ -778,11 +784,13 @@ impl LsmIndex {
                 Self::tiered_window(&sizes, config.size_ratio, 2, max_width)
             }
         } else if self.segment_count() >= config.compact_when_segments_at_least {
-            Self::tiered_window(&sizes, config.size_ratio, config.min_width, max_width).or_else(|| {
-                (self.segment_count() > config.max_segments)
-                    .then(|| Self::cheapest_window(&sizes, max_width))
-                    .flatten()
-            })
+            Self::tiered_window(&sizes, config.size_ratio, config.min_width, max_width).or_else(
+                || {
+                    (self.segment_count() > config.max_segments)
+                        .then(|| Self::cheapest_window(&sizes, max_width))
+                        .flatten()
+                },
+            )
         } else {
             None
         };
@@ -794,7 +802,8 @@ impl LsmIndex {
         let Some(selected) = self.segment_handles.get(start..end).map(<[_]>::to_vec) else {
             return Ok(None);
         };
-        let vectors: Vec<SegmentVectors> = self.vectors
+        let vectors: Vec<SegmentVectors> = self
+            .vectors
             .iter()
             .filter(|entry| {
                 selected
@@ -808,16 +817,14 @@ impl LsmIndex {
         let job_id = self.next_compaction_job_id;
         self.next_compaction_job_id += 1;
 
-        Ok(
-            Some(CompactionJob {
-                job_id,
-                selected,
-                deleted: Arc::clone(&self.deleted),
-                delete_generation: self.delete_generation,
-                output_path,
-                vectors,
-            })
-        )
+        Ok(Some(CompactionJob {
+            job_id,
+            selected,
+            deleted: Arc::clone(&self.deleted),
+            delete_generation: self.delete_generation,
+            output_path,
+            vectors,
+        }))
     }
 
     fn merge_all_due(sizes: &[Option<u64>], ratio: u64) -> bool {
@@ -832,16 +839,16 @@ impl LsmIndex {
 
     #[must_use]
     pub fn settling(&self, config: &CompactionConfig) -> bool {
-        let in_memory =
-            self.root.is_some() &&
-            (self.mem.doc_id_range().is_some() ||
-                !self.generations.is_empty() ||
-                self.segment_handles
+        let in_memory = self.root.is_some()
+            && (self.mem.doc_id_range().is_some()
+                || !self.generations.is_empty()
+                || self
+                    .segment_handles
                     .iter()
                     .any(|handle| matches!(handle, SegmentHandle::Memory(_))));
-        !self.quiet_for(config.idle_merge_after) ||
-            in_memory ||
-            Self::merge_all_due(&self.segment_sizes(), config.size_ratio)
+        !self.quiet_for(config.idle_merge_after)
+            || in_memory
+            || Self::merge_all_due(&self.segment_sizes(), config.size_ratio)
     }
 
     /// No document was added or deleted for `period` (or since the index opened).
@@ -853,11 +860,9 @@ impl LsmIndex {
     fn segment_sizes(&self) -> Vec<Option<u64>> {
         self.segment_handles
             .iter()
-            .map(|handle| {
-                match handle {
-                    SegmentHandle::Disk(_) => Some(Self::segment_size_bytes(handle).max(1)),
-                    SegmentHandle::Memory(_) => None,
-                }
+            .map(|handle| match handle {
+                SegmentHandle::Disk(_) => Some(Self::segment_size_bytes(handle).max(1)),
+                SegmentHandle::Memory(_) => None,
             })
             .collect()
     }
@@ -868,7 +873,7 @@ impl LsmIndex {
         sizes: &[Option<u64>],
         ratio: u64,
         min_width: usize,
-        max_width: usize
+        max_width: usize,
     ) -> Option<(usize, usize)> {
         let mut best: Option<(usize, usize, u64)> = None;
 
@@ -894,7 +899,8 @@ impl LsmIndex {
                 end += 1;
             }
 
-            if end - start >= min_width && best.is_none_or(|(_, _, best_total)| total < best_total) {
+            if end - start >= min_width && best.is_none_or(|(_, _, best_total)| total < best_total)
+            {
                 best = Some((start, end, total));
             }
         }
@@ -931,7 +937,8 @@ impl LsmIndex {
         };
 
         // Locate the selected segments wherever they are in the live list.
-        let mut positions: Vec<usize> = completed.selected
+        let mut positions: Vec<usize> = completed
+            .selected
             .iter()
             .filter_map(|handle| self.segment_handles.iter().position(|live| live == handle))
             .collect();
@@ -940,7 +947,10 @@ impl LsmIndex {
             // Stale job — some input was already merged away. Drop the output.
             drop(std::fs::remove_file(&completed.output_path));
             for xpath in &completed.vector_xpaths {
-                drop(std::fs::remove_file(vector_file_path(&completed.output_path, *xpath)));
+                drop(std::fs::remove_file(vector_file_path(
+                    &completed.output_path,
+                    *xpath,
+                )));
             }
             return Ok(false);
         }
@@ -961,7 +971,10 @@ impl LsmIndex {
             segs.remove(pos);
         }
 
-        self.segment_handles.insert(insert_pos, SegmentHandle::Disk(completed.output_path.clone()));
+        self.segment_handles.insert(
+            insert_pos,
+            SegmentHandle::Disk(completed.output_path.clone()),
+        );
         let disk: Arc<dyn SearchReader + Send + Sync> = Arc::new(disk);
         segs.insert(insert_pos, disk);
         manifest::compact_manifest(&root, &self.disk_segment_paths())?;
@@ -976,7 +989,10 @@ impl LsmIndex {
         for xpath in completed.vector_xpaths {
             if self.attach_vectors(&completed.output_path, xpath).is_err() {
                 // Unreadable output only loses vectors; the embedding worker rebuilds them.
-                drop(std::fs::remove_file(vector_file_path(&completed.output_path, xpath)));
+                drop(std::fs::remove_file(vector_file_path(
+                    &completed.output_path,
+                    xpath,
+                )));
             }
         }
 
@@ -1014,18 +1030,17 @@ impl LsmIndex {
     pub fn disk_segment_paths(&self) -> Vec<PathBuf> {
         self.segment_handles
             .iter()
-            .filter_map(|handle| {
-                match handle {
-                    SegmentHandle::Disk(path) => Some(path.clone()),
-                    SegmentHandle::Memory(_) => None,
-                }
+            .filter_map(|handle| match handle {
+                SegmentHandle::Disk(path) => Some(path.clone()),
+                SegmentHandle::Memory(_) => None,
             })
             .collect()
     }
     /// Attaches `<segment>.<xpath>.vec`, replacing any earlier version.
     /// Returns false (and removes the file) when the segment is no longer live.
     pub fn install_vectors(&mut self, segment: &Path, xpath: XPathId) -> io::Result<bool> {
-        let live = self.segment_handles
+        let live = self
+            .segment_handles
             .iter()
             .any(|handle| matches!(handle, SegmentHandle::Disk(p) if p == segment));
         if !live {
@@ -1040,7 +1055,8 @@ impl LsmIndex {
     /// the tail file, when the segment is no longer live or has no main file.
     pub fn install_tail(&mut self, segment: &Path, xpath: XPathId) -> io::Result<bool> {
         let path = tail_file_path(segment, xpath);
-        let live = self.segment_handles
+        let live = self
+            .segment_handles
             .iter()
             .any(|handle| matches!(handle, SegmentHandle::Disk(p) if p == segment));
         if !live {
@@ -1050,7 +1066,8 @@ impl LsmIndex {
         let vectors = Arc::make_mut(&mut self.vectors);
         let Some(entry) = vectors
             .iter_mut()
-            .find(|entry| entry.segment == segment && entry.xpath == xpath) else {
+            .find(|entry| entry.segment == segment && entry.xpath == xpath)
+        else {
             drop(std::fs::remove_file(&path));
             return Ok(false);
         };
@@ -1066,7 +1083,8 @@ impl LsmIndex {
         let vectors = Arc::make_mut(&mut self.vectors);
         let Some(entry) = vectors
             .iter_mut()
-            .find(|entry| entry.segment == segment && entry.xpath == xpath) else {
+            .find(|entry| entry.segment == segment && entry.xpath == xpath)
+        else {
             drop(std::fs::remove_file(&path));
             return Ok(false);
         };
@@ -1088,7 +1106,8 @@ impl LsmIndex {
     /// rows are now in the main file. Returns false, removing the new files, when the segment
     /// is no longer live.
     pub fn install_fold(&mut self, segment: &Path, xpath: XPathId) -> io::Result<bool> {
-        let live = self.segment_handles
+        let live = self
+            .segment_handles
             .iter()
             .any(|handle| matches!(handle, SegmentHandle::Disk(p) if p == segment));
         if !live {
@@ -1101,7 +1120,8 @@ impl LsmIndex {
         let vectors = Arc::make_mut(&mut self.vectors);
         let Some(entry) = vectors
             .iter_mut()
-            .find(|entry| entry.segment == segment && entry.xpath == xpath) else {
+            .find(|entry| entry.segment == segment && entry.xpath == xpath)
+        else {
             return Ok(false);
         };
         entry.file = file;
@@ -1115,7 +1135,10 @@ impl LsmIndex {
     fn attach_vectors(&mut self, segment: &Path, xpath: XPathId) -> io::Result<()> {
         let file = Arc::new(VectorFile::open(vector_file_path(segment, xpath))?);
         let vectors = Arc::make_mut(&mut self.vectors);
-        match vectors.iter_mut().find(|entry| entry.segment == segment && entry.xpath == xpath) {
+        match vectors
+            .iter_mut()
+            .find(|entry| entry.segment == segment && entry.xpath == xpath)
+        {
             Some(existing) => {
                 existing.file = file;
                 // the graph indexes the old file: drop it, the background worker builds a new
@@ -1130,14 +1153,13 @@ impl LsmIndex {
                     drop(std::fs::remove_file(tail.path()));
                 }
             }
-            None =>
-                vectors.push(SegmentVectors {
-                    segment: segment.to_path_buf(),
-                    xpath,
-                    file,
-                    graph: None,
-                    tail: None,
-                }),
+            None => vectors.push(SegmentVectors {
+                segment: segment.to_path_buf(),
+                xpath,
+                file,
+                graph: None,
+                tail: None,
+            }),
         }
         Ok(())
     }
@@ -1177,11 +1199,10 @@ fn open_tail(segment: &Path, xpath: XPathId, main: &VectorFile) -> Option<Arc<Ve
     match VectorFile::open(&path) {
         Ok(tail) if tail.matches(main.model_id(), main.dims()) => {
             // a fold that stopped before removing the tail left rows already in the main file
-            if
-                tail
-                    .doc_ids()
-                    .first()
-                    .is_some_and(|&doc_id| main.contains(doc_id))
+            if tail
+                .doc_ids()
+                .first()
+                .is_some_and(|&doc_id| main.contains(doc_id))
             {
                 drop(std::fs::remove_file(&path));
                 None

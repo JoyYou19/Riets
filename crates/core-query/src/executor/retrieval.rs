@@ -9,12 +9,15 @@ use core_index::types::XPathId;
 use core_timing::timed;
 use roaring::RoaringTreemap;
 
-use crate::{ScoredPosting, SearchHit, TopHit, rank_order};
 use crate::ast::{PhraseTerm, Query};
 use crate::resolver::FieldCtx;
 use crate::scorer::BoxScorer;
 use crate::scorers::{AndScorer, OrScorer};
-use crate::wand::{FieldClauses, FormRef, WandHit, conjunctive_top_k_grouped, conjunctive_top_k_multi_field, wand_top_k_grouped, wand_top_k_grouped_with_any, wand_top_k_multi_field};
+use crate::wand::{
+    FieldClauses, FormRef, WandHit, conjunctive_top_k_grouped, conjunctive_top_k_multi_field,
+    wand_top_k_grouped, wand_top_k_grouped_with_any, wand_top_k_multi_field,
+};
+use crate::{ScoredPosting, SearchHit, TopHit, rank_order};
 
 use super::QueryExecutor;
 use super::evaluate::ctx_supports;
@@ -253,7 +256,12 @@ where
     }
 
     //walks the query in the same order and records every leaf's forms.
-    pub(super) fn collect_leaves(&self, query: &Query, ctxs: &[FieldCtx], out: &mut Vec<LeafForms<'a>>) {
+    pub(super) fn collect_leaves(
+        &self,
+        query: &Query,
+        ctxs: &[FieldCtx],
+        out: &mut Vec<LeafForms<'a>>,
+    ) {
         match query {
             Query::And(parts) | Query::Or(parts) | Query::Wand(parts) => {
                 for part in parts {
@@ -466,7 +474,10 @@ where
 }
 
 #[timed(search)]
-pub(super) fn top_k_from_hits(hits: impl IntoIterator<Item = SearchHit>, k: usize) -> Vec<SearchHit> {
+pub(super) fn top_k_from_hits(
+    hits: impl IntoIterator<Item = SearchHit>,
+    k: usize,
+) -> Vec<SearchHit> {
     let mut heap: BinaryHeap<TopHit> = BinaryHeap::with_capacity(k + 1);
 
     for hit in hits {

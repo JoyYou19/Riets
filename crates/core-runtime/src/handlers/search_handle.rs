@@ -6,7 +6,9 @@ use axum::Extension;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
-use core_protocol::command_response_definitions::{Command, DidYouMeanRequest, InfoWordsRequest, SearchCommand, SearchResponse};
+use core_protocol::command_response_definitions::{
+    Command, DidYouMeanRequest, InfoWordsRequest, SearchCommand, SearchResponse,
+};
 use core_protocol::document_out::DocumentOut;
 use core_protocol::errors::CorelamoError;
 use core_storage::document_projections::id_path_to_strip;
@@ -14,11 +16,11 @@ use core_timing::timed;
 use indexmap::IndexMap;
 use simd_json::{OwnedValue, json};
 
+use super::{check_permission, require_body};
 use crate::AppState;
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
-
+type Docs=Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)>;
 // //TODO: total_hits: xxx kkadu
 #[timed(search)]
 pub(crate) async fn search_handler(
@@ -81,7 +83,7 @@ pub(crate) async fn search_handler(
     handle.record_search(false, start.elapsed());
     let hit_count = hits.0.len();
     let total_hits = hits.1;
-    
+
     let policy = handle.policy();
     let strip_id = id_path_to_strip(
         policy.id_field().map(|f| f.name.as_str()),
@@ -89,7 +91,7 @@ pub(crate) async fn search_handler(
     )
     .map(String::from);
 
-    let docs: Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)> = hits
+    let docs:Docs  = hits
         .0
         .into_iter()
         .map(|hit| (hit.external_id, hit.score, hit.doc, hit.highlights))

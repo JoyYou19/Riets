@@ -16,12 +16,12 @@ use core_timing::timed;
 use simd_json::json;
 use slog::{error, info, o, warn};
 
+use super::{check_permission, require_body};
 use crate::AppState;
 use crate::database_helpers::{normalize_db_name, trash_dir_for, validate_db_name};
 use crate::database_manager::{DbSlot, SlotState};
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
 
 pub(crate) async fn list_databases_handler(
     State(state): State<AppState>,
@@ -366,7 +366,7 @@ pub(crate) async fn rename_database_handler(
 
     if manager.any_running() {
         return HttpError::from_corelamo(
-            &&CorelamoError::Conflict(format!(
+            &CorelamoError::Conflict(format!(
                 "database '{db_name}' must be stopped before renaming; call stop-database first"
             )),
             &ctx,

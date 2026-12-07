@@ -252,7 +252,7 @@ impl RankPlan {
     #[must_use]
     pub fn named_tier_limit(&self) -> u8 {
         let named_first = self.tiers.iter().all(|tier| match tier {
-            Tier::Name { .. } => self.ranks.name < self.ranks.relevance, 
+            Tier::Name { .. } => self.ranks.name < self.ranks.relevance,
             _ => true,
         });
         if named_first { self.ranks.relevance } else { 0 }

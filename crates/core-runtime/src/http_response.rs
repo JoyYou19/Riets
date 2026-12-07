@@ -1,6 +1,7 @@
 //INFO: response.rs is responsible for sending messages in a constant format with the help of
 use axum::{
-    http::{HeaderValue, StatusCode, header}, response::{IntoResponse, Response},
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use core_protocol::{
     command_response_definitions::ResponseData,
@@ -53,14 +54,20 @@ fn escape_json_text(s: &str) -> String {
 const fn error_to_status(err: &CorelamoError) -> StatusCode {
     match err {
         CorelamoError::InvalidData(_) => StatusCode::BAD_REQUEST,
-        CorelamoError::Internal(_) | CorelamoError::FailedToEx(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        CorelamoError::Internal(_) | CorelamoError::FailedToEx(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
         CorelamoError::PermissionDenied(_) => StatusCode::FORBIDDEN,
         CorelamoError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
         CorelamoError::UnsupportedFormat(_) => StatusCode::NOT_ACCEPTABLE,
         CorelamoError::NotFound(_) | CorelamoError::UnknownRole(_) => StatusCode::NOT_FOUND,
-        CorelamoError::AlreadyExists(_) | CorelamoError::Conflict(_) | CorelamoError::DatabaseAlreadyRunning(_) | CorelamoError::PathNotIndexed(_) | CorelamoError::DatabaseNotRunning(_) => StatusCode::CONFLICT,
+        CorelamoError::AlreadyExists(_)
+        | CorelamoError::Conflict(_)
+        | CorelamoError::DatabaseAlreadyRunning(_)
+        | CorelamoError::PathNotIndexed(_)
+        | CorelamoError::DatabaseNotRunning(_) => StatusCode::CONFLICT,
         CorelamoError::Busy(_) => StatusCode::SERVICE_UNAVAILABLE,
-        }
+    }
 }
 
 pub(crate) struct HttpError {
@@ -146,7 +153,12 @@ impl IntoResponse for HttpError {
                     self.request_id,
                     self.time_taken_ms,
                 );
-                build_response(self.status, "application/problem+json", &self.request_id, body)
+                build_response(
+                    self.status,
+                    "application/problem+json",
+                    &self.request_id,
+                    body,
+                )
             } //Format::XML => todo!(),
         }
     }

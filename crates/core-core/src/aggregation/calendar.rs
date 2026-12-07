@@ -7,7 +7,13 @@ const UNIX_EPOCH_DAYS_FROM_CE: i32 = 719_163;
 const DAYS_FROM_MONDAY_TO_EPOCH: i64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CalendarUnit { Day, Week, Month, Quarter, Year }
+pub(crate) enum CalendarUnit {
+    Day,
+    Week,
+    Month,
+    Quarter,
+    Year,
+}
 
 impl CalendarUnit {
     pub(crate) fn parse(text: &str) -> Option<Self> {
@@ -24,7 +30,9 @@ impl CalendarUnit {
 
 /// Which bucket a date falls into: consecutive buckets have consecutive indexes.
 pub(crate) fn bucket_index(epoch_millis: i64, unit: CalendarUnit, time_zone: Tz) -> Option<i64> {
-    let local_date = DateTime::from_timestamp_millis(epoch_millis)?.with_timezone(&time_zone).date_naive();
+    let local_date = DateTime::from_timestamp_millis(epoch_millis)?
+        .with_timezone(&time_zone)
+        .date_naive();
     let year = i64::from(local_date.year());
     let month_index = i64::from(local_date.month0()); // 0..=11
     let days_since_epoch = i64::from(local_date.num_days_from_ce() - UNIX_EPOCH_DAYS_FROM_CE);
@@ -43,13 +51,24 @@ pub(crate) fn bucket_label(bucket_index: i64, unit: CalendarUnit) -> String {
         i32::try_from(days_since_epoch)
             .ok()
             .and_then(|days| NaiveDate::from_num_days_from_ce_opt(days + UNIX_EPOCH_DAYS_FROM_CE))
-            .map_or_else(|| bucket_index.to_string(), |date| date.format("%Y-%m-%d").to_string())
+            .map_or_else(
+                || bucket_index.to_string(),
+                |date| date.format("%Y-%m-%d").to_string(),
+            )
     };
     match unit {
         CalendarUnit::Day => date_of_day(bucket_index),
         CalendarUnit::Week => date_of_day(bucket_index * 7 - DAYS_FROM_MONDAY_TO_EPOCH),
-        CalendarUnit::Month => format!("{:04}-{:02}", bucket_index.div_euclid(12), bucket_index.rem_euclid(12) + 1),
-        CalendarUnit::Quarter => format!("{:04}-Q{}", bucket_index.div_euclid(4), bucket_index.rem_euclid(4) + 1),
+        CalendarUnit::Month => format!(
+            "{:04}-{:02}",
+            bucket_index.div_euclid(12),
+            bucket_index.rem_euclid(12) + 1
+        ),
+        CalendarUnit::Quarter => format!(
+            "{:04}-Q{}",
+            bucket_index.div_euclid(4),
+            bucket_index.rem_euclid(4) + 1
+        ),
         CalendarUnit::Year => format!("{bucket_index:04}"),
     }
 }

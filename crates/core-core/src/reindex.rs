@@ -1,6 +1,6 @@
-use std::{fs, io};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{fs, io};
 
 use ahash::{HashMap, HashMapExt};
 use core_index::disk::reader::DiskSegment;
@@ -37,12 +37,12 @@ pub struct CompletedShardReindex {
 }
 pub struct ReindexTask {
     pub params: ReindexParams,
-    pub store:StoreSnapshot,
+    pub store: StoreSnapshot,
     pub progress: Arc<ReindexProgress>,
     pub stats: Arc<DbStats>,
 }
-pub(crate) const REINDEX_COMPLETE:&str = "REINDEX_COMPLETE";
-fn mark_complete(dir:&Path)->io::Result<()>{
+pub(crate) const REINDEX_COMPLETE: &str = "REINDEX_COMPLETE";
+fn mark_complete(dir: &Path) -> io::Result<()> {
     fs::File::create(dir.join(REINDEX_COMPLETE))?.sync_all()?;
     fs::File::open(dir)?.sync_all()
 }
@@ -55,7 +55,7 @@ fn mark_complete(dir:&Path)->io::Result<()>{
 #[timed(reindex)]
 pub(crate) fn build_staging_index(
     params: &ReindexParams,
-    store:StoreSnapshot,
+    store: StoreSnapshot,
     progress: &ReindexProgress,
     _stats: &DbStats,
 ) -> Result<CompletedShardReindex, CorelamoError> {
@@ -65,7 +65,6 @@ pub(crate) fn build_staging_index(
     }
     fs::create_dir_all(&staging_root)?;
 
-    
     let index = LsmIndex::persistent(&staging_root, params.options.runtime.flush_threshold)?;
     let mut staging = SearchDatabase::with_shard_policy(
         store,

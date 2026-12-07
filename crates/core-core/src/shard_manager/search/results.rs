@@ -10,15 +10,17 @@ use core_index::analyzer::text_analyzer::AnalyzerSet;
 use core_index::document::IndexPolicy;
 use core_index::document::policy::FieldKind;
 use core_index::types::{DocId, XPathId, shard_of};
-use core_protocol::command_response_definitions::{HighlightFieldOptions, SearchCommand, TotalHits};
+use core_protocol::command_response_definitions::{
+    HighlightFieldOptions, SearchCommand, TotalHits,
+};
 use core_protocol::errors::CorelamoError;
-use core_query::{CorpusStats, MatchedTerm, SearchHit};
 use core_query::highlight::{
     field_texts, highlight_field, highlight_field_array, highlight_field_row_keyed,
     highlight_field_row_keyed_flattened,
 };
 use core_query::planner::RankPlan;
 use core_query::resolver::{QueryGroup, field_analyzer};
+use core_query::{CorpusStats, MatchedTerm, SearchHit};
 use core_storage::search_database::SearchDocumentHit;
 use indexmap::IndexMap;
 use tokio::task::JoinSet;

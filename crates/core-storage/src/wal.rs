@@ -1,12 +1,12 @@
 use crate::search_database::DocumentInput;
-use bincode::{ Decode, Encode };
+use bincode::{Decode, Encode};
 use core_protocol::format::Format;
 use core_timing::timed;
-use serde::{ Deserialize, Serialize };
-use std::fs::{ self, File, OpenOptions };
-use std::io::{ self, Read, Seek, SeekFrom, Write };
-use std::path::{ Path, PathBuf };
-use std::sync::{ Mutex, MutexGuard, PoisonError };
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Largest payload of a single record (1 GiB).
 const MAX_ENTRY_SIZE: u32 = 1024 * 1024 * 1024;
@@ -21,7 +21,10 @@ const _: () = assert!(HEADER_LEN == 8 && HEADER_SIZE == 8);
 /// `(payload length, crc)` from a record header.
 const fn parse_header(header: [u8; HEADER_LEN]) -> (u32, u32) {
     let [l0, l1, l2, l3, c0, c1, c2, c3] = header;
-    (u32::from_le_bytes([l0, l1, l2, l3]), u32::from_le_bytes([c0, c1, c2, c3]))
+    (
+        u32::from_le_bytes([l0, l1, l2, l3]),
+        u32::from_le_bytes([c0, c1, c2, c3]),
+    )
 }
 
 fn record_crc(offset: u64, len: u32, payload: &[u8]) -> u32 {
@@ -67,7 +70,11 @@ pub struct WalDocumentRef<'a> {
 
 impl<'a> From<&'a DocumentInput> for WalDocumentRef<'a> {
     fn from(input: &'a DocumentInput) -> Self {
-        Self { external_id: &input.external_id, source: &input.source, format: input.format }
+        Self {
+            external_id: &input.external_id,
+            source: &input.source,
+            format: input.format,
+        }
     }
 }
 
@@ -121,7 +128,11 @@ impl WalRecords {
                     return Ok(None);
                 };
                 let file = File::open(segment_path(&self.dir, id))?;
-                let end = if id == self.active { self.active_end } else { file.metadata()?.len() };
+                let end = if id == self.active {
+                    self.active_end
+                } else {
+                    file.metadata()?.len()
+                };
                 self.current = Some(SegmentRecords {
                     id,
                     reader: io::BufReader::with_capacity(1 << 20, file),
@@ -150,25 +161,30 @@ impl SegmentRecords {
     /// The record at `pos`. Every byte up to `end` must belong to a valid record.
     fn read_record(&mut self) -> io::Result<(usize, Vec<u8>)> {
         let truncated = || io::Error::new(io::ErrorKind::InvalidData, "truncated replay");
-        let header_end = self.pos
+        let header_end = self
+            .pos
             .checked_add(HEADER_SIZE)
             .filter(|&end| end <= self.end)
             .ok_or_else(truncated)?;
         let mut header = [0u8; HEADER_LEN];
         self.reader.read_exact(&mut header)?;
         let (len, crc) = parse_header(header);
-        let stop = header_end.checked_add(u64::from(len)).ok_or_else(truncated)?;
+        let stop = header_end
+            .checked_add(u64::from(len))
+            .ok_or_else(truncated)?;
         if len == 0 || len > MAX_ENTRY_SIZE || stop > self.end {
             return Err(truncated());
         }
-        let payload_len = usize
-            ::try_from(len)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let payload_len =
+            usize::try_from(len).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut payload = vec![0u8; payload_len];
         self.reader.read_exact(&mut payload)?;
         // the CRC covers the record's offset in its segment
         if record_crc(self.pos, len, &payload) != crc {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "crc mismatch in replay"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "crc mismatch in replay",
+            ));
         }
         let n = self.n;
         self.n = n.saturating_add(1);
@@ -211,12 +227,10 @@ impl Wal {
     pub fn open(dir: impl AsRef<Path>, mode: SyncMode) -> io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         if dir.is_file() {
-            return Err(
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("{} is a file, expected the WAL folder", dir.display())
-                )
-            );
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is a file, expected the WAL folder", dir.display()),
+            ));
         }
         fs::create_dir_all(&dir)?;
         let segment = if let Some(&newest) = list_segments(&dir)?.last() {
@@ -226,7 +240,10 @@ impl Wal {
             sync_dir(&dir)?;
             1
         };
-        let mut file = OpenOptions::new().read(true).write(true).open(segment_path(&dir, segment))?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(segment_path(&dir, segment))?;
         let valid_end = scan_and_truncate(&mut file)?;
         // Makes the truncation durable.
         file.sync_data()?;
@@ -248,8 +265,7 @@ impl Wal {
         if payload.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty entry"));
         }
-        let len = u32
-            ::try_from(payload.len())
+        let len = u32::try_from(payload.len())
             .ok()
             .filter(|&len| len <= MAX_ENTRY_SIZE)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "entry too large"))?;
@@ -402,7 +418,9 @@ fn scan_and_truncate(file: &mut File) -> io::Result<u64> {
 /// End of the last valid record. Errors when a damaged record sits in front of good data,
 /// which is corruption rather than a torn final write.
 fn has_room(pos: u64, file_len: u64) -> bool {
-    file_len.checked_sub(MIN_RECORD_SIZE).is_some_and(|last_start| pos <= last_start)
+    file_len
+        .checked_sub(MIN_RECORD_SIZE)
+        .is_some_and(|last_start| pos <= last_start)
 }
 
 fn valid_end(file: &mut File) -> io::Result<u64> {
@@ -418,16 +436,14 @@ fn valid_end(file: &mut File) -> io::Result<u64> {
         let mut probe = pos.saturating_add(1);
         while has_room(probe, file_len) {
             if read_record_at(file, probe, file_len)?.is_some() {
-                return Err(
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "wal corruption at offset {pos}: valid record found at {probe}, \
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "wal corruption at offset {pos}: valid record found at {probe}, \
                          refusing to truncate {} bytes",
-                            file_len.saturating_sub(pos)
-                        )
-                    )
-                );
+                        file_len.saturating_sub(pos)
+                    ),
+                ));
             }
             probe = probe.saturating_add(1);
         }
@@ -445,7 +461,8 @@ fn read_record_at(file: &mut File, pos: u64, file_len: u64) -> io::Result<Option
     let (len, stored_crc) = parse_header(header);
     let Some(end) = pos
         .checked_add(HEADER_SIZE)
-        .and_then(|header_end| header_end.checked_add(u64::from(len))) else {
+        .and_then(|header_end| header_end.checked_add(u64::from(len)))
+    else {
         return Ok(None);
     };
     if len == 0 || len > MAX_ENTRY_SIZE || end > file_len {
@@ -473,11 +490,10 @@ fn list_segments(dir: &Path) -> io::Result<Vec<u64>> {
         if path.extension().and_then(|e| e.to_str()) != Some(SEGMENT_EXTENSION) {
             continue;
         }
-        if
-            let Some(id) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.parse().ok())
+        if let Some(id) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse().ok())
         {
             segments.push(id);
         }

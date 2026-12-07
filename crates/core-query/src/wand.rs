@@ -9,7 +9,9 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    bm25::{bm25_score_scaled, bm25_upper_bound}, collector::{HeapHit, finish_heap, next_allowed, push_top_k, reinsert_moved}, scorer::Scorer,
+    bm25::{bm25_score_scaled, bm25_upper_bound},
+    collector::{HeapHit, finish_heap, next_allowed, push_top_k, reinsert_moved},
+    scorer::Scorer,
 };
 
 pub use crate::collector::WandHit;
@@ -94,11 +96,10 @@ fn block_skip_target(
 }
 
 /// The summed score and the number of terms of the document the cursors are onu.
-pub enum Cache{
+pub enum Cache {
     Data(Option<u32>),
     NotYetFetched,
-    None
-    
+    None,
 }
 fn score_pivot<S: SearchStats>(
     stats: &S,
@@ -179,8 +180,6 @@ pub fn wand_top_k_multi_field<'a, S: SearchStats>(
     terms.sort_unstable_by_key(|term| term.cursor.doc_id());
     let mut moved = Vec::with_capacity(terms.len());
     loop {
-       
-
         let threshold = if heap.len() < k {
             0
         } else {
@@ -217,7 +216,12 @@ pub fn wand_top_k_multi_field<'a, S: SearchStats>(
                 for term in terms.iter_mut().take(on_pivot) {
                     term.cursor.advance_to(skip_to);
                 }
-                reinsert_moved(&mut terms, on_pivot, |term| term.cursor.doc_id(), &mut moved);
+                reinsert_moved(
+                    &mut terms,
+                    on_pivot,
+                    |term| term.cursor.doc_id(),
+                    &mut moved,
+                );
                 continue;
             }
 
@@ -235,8 +239,13 @@ pub fn wand_top_k_multi_field<'a, S: SearchStats>(
             for term in terms.iter_mut().take(on_pivot) {
                 term.cursor.next();
             }
-            reinsert_moved(&mut terms, on_pivot, |term| term.cursor.doc_id(), &mut moved);
-          } else {
+            reinsert_moved(
+                &mut terms,
+                on_pivot,
+                |term| term.cursor.doc_id(),
+                &mut moved,
+            );
+        } else {
             let behind = terms
                 .iter()
                 .take_while(|term| term.cursor.doc_id().is_some_and(|doc| doc < pivot_doc))

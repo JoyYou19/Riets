@@ -1,26 +1,32 @@
 use crate::{
     array_rows::ArrayRowIndex,
     background::background_pool,
-    disk::{ reader::DiskSegment, writer::{ MergeSource, write_merged_segment } },
+    disk::{
+        reader::DiskSegment,
+        writer::{MergeSource, write_merged_segment},
+    },
     document::indexed::BoolField,
     lsm::index_worker::IndexCommand,
-    numeric_values::{ NumericFields, NumericPoints, unpack },
+    numeric_values::{NumericFields, NumericPoints, unpack},
     posting::DeleteSet,
-    segment::{ ImmutableSegment, SegmentHandle },
-    types::{ DocId, TermKey, XPathId },
-    vector::{ SegmentVectors, VectorFile, merge_vector_files, vector_file_path },
+    segment::{ImmutableSegment, SegmentHandle},
+    types::{DocId, TermKey, XPathId},
+    vector::{SegmentVectors, VectorFile, merge_vector_files, vector_file_path},
 };
 use core_timing::timed;
-use serde::{ Deserialize, Serialize };
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
-    collections::{ BTreeMap, BinaryHeap },
-    fs,
-    io,
-    path::{ Path, PathBuf },
-    sync::{ Arc, atomic::{ AtomicBool, Ordering }, mpsc::Sender },
+    collections::{BTreeMap, BinaryHeap},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
     thread,
-    time::{ Duration, Instant },
+    time::{Duration, Instant},
 };
 
 type TermIter<'a> = Box<dyn Iterator<Item = (TermKey, MergeSource<'a>)> + 'a>;
@@ -34,14 +40,7 @@ impl OpenSegment {
     fn doc_lengths(&self) -> Box<dyn Iterator<Item = ((DocId, XPathId), u32)> + '_> {
         match self {
             Self::Disk(d) => Box::new(d.doc_lengths().iter()),
-            Self::Memory(m) => {
-                Box::new(
-                    m
-                        .doc_lengths()
-                        .iter()
-                        .map(|(&key, &len)| (key, len))
-                )
-            }
+            Self::Memory(m) => Box::new(m.doc_lengths().iter().map(|(&key, &len)| (key, len))),
         }
     }
 
@@ -62,13 +61,11 @@ impl OpenSegment {
     fn iter_terms(&self) -> TermIter<'_> {
         match self {
             Self::Disk(d) => Box::new(d.iter_terms()),
-            Self::Memory(m) =>
-                Box::new(
-                    m
-                        .terms()
-                        .iter()
-                        .map(|(k, v)| (k.clone(), MergeSource::Memory(v)))
-                ),
+            Self::Memory(m) => Box::new(
+                m.terms()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), MergeSource::Memory(v))),
+            ),
         }
     }
 
@@ -185,7 +182,7 @@ pub fn compact_segments_streaming(
     handles: &[SegmentHandle],
     deleted: &DeleteSet,
     output_path: &Path,
-    stop: &AtomicBool
+    stop: &AtomicBool,
 ) -> io::Result<()> {
     let mut opened = Vec::with_capacity(handles.len());
     for handle in handles {
@@ -252,7 +249,7 @@ pub fn compact_segments_streaming(
         &merged_doc_lengths,
         &merged_points.build(),
         &merged_array_rows,
-        &merged_bool_fields
+        &merged_bool_fields,
     )?;
     if stop.load(Ordering::Relaxed) {
         return Err(interrupted());
@@ -267,12 +264,9 @@ pub fn compact_segments_streaming(
 pub fn compact_vectors(
     vectors: &[SegmentVectors],
     deleted: &DeleteSet,
-    output_path: &Path
+    output_path: &Path,
 ) -> Vec<XPathId> {
-    let mut xpaths: Vec<XPathId> = vectors
-        .iter()
-        .map(|entry| entry.xpath)
-        .collect();
+    let mut xpaths: Vec<XPathId> = vectors.iter().map(|entry| entry.xpath).collect();
     xpaths.sort_unstable();
     xpaths.dedup();
 
@@ -300,7 +294,7 @@ pub fn run_compaction_cycle(
     sender: &Sender<IndexCommand>,
     config: CompactionConfig,
     stop: &AtomicBool,
-    log: &slog::Logger
+    log: &slog::Logger,
 ) -> io::Result<bool> {
     let (reply, plan_rx) = std::sync::mpsc::channel();
     sender
@@ -309,7 +303,8 @@ pub fn run_compaction_cycle(
 
     let Some(job) = plan_rx
         .recv()
-        .map_err(|_err| broken_pipe("index worker dropped compaction plan reply"))?? else {
+        .map_err(|_err| broken_pipe("index worker dropped compaction plan reply"))??
+    else {
         return Ok(false);
     };
     if stop.load(Ordering::Relaxed) {
@@ -320,15 +315,17 @@ pub fn run_compaction_cycle(
     let completed = match background_pool().install(|| run_compaction_job(job, stop)) {
         Ok(completed) => completed,
         Err(err) => {
-            if
-                let Err(remove_err) = fs::remove_file(&output_path) &&
-                remove_err.kind() != io::ErrorKind::NotFound
+            if let Err(remove_err) = fs::remove_file(&output_path)
+                && remove_err.kind() != io::ErrorKind::NotFound
             {
                 slog::warn!(log, "failed to remove partial compaction output";
                         "path" => %output_path.display(),
                         "error" => %remove_err);
             }
-            return Err(io::Error::new(err.kind(), format!("{}: {}", output_path.display(), err)));
+            return Err(io::Error::new(
+                err.kind(),
+                format!("{}: {}", output_path.display(), err),
+            ));
         }
     };
 

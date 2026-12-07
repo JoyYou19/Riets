@@ -3,8 +3,8 @@ pub mod indexed;
 pub mod policy;
 
 pub use indexed::{ArrayRow, BoolField, BoolPoint, DocumentPart, IndexedDocument, NumericPoint};
-pub use policy::WeightInterval;
 pub use policy::IndexPolicy;
+pub use policy::WeightInterval;
 //test
 pub mod analyzed;
 pub use analyzed::AnalyzedDocument;

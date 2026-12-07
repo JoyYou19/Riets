@@ -61,11 +61,22 @@ pub fn encode_snapshot(graph: &GraphStore, covered_wal_segment: u64) -> Vec<u8> 
     for edge in graph.explicit_edges() {
         let length_position = bytes.len();
         bytes.extend_from_slice(&0_u32.to_le_bytes()); // record length, filled in below
-        encode_link_into(&mut bytes, edge.from, edge.to, edge.relation, edge.edge_key, edge.props);
+        encode_link_into(
+            &mut bytes,
+            edge.from,
+            edge.to,
+            edge.relation,
+            edge.edge_key,
+            edge.props,
+        );
         // one edge can't reach 4 GiB: the WAL refused any record over 1 GiB when it was linked
-        let record_length = bytes.len().saturating_sub(length_position + RECORD_LENGTH_SIZE);
+        let record_length = bytes
+            .len()
+            .saturating_sub(length_position + RECORD_LENGTH_SIZE);
         let record_length = u32::try_from(record_length).unwrap_or(u32::MAX);
-        if let Some(length_slot) = bytes.get_mut(length_position..length_position + RECORD_LENGTH_SIZE) {
+        if let Some(length_slot) =
+            bytes.get_mut(length_position..length_position + RECORD_LENGTH_SIZE)
+        {
             length_slot.copy_from_slice(&record_length.to_le_bytes());
         }
         edge_count += 1;
@@ -82,7 +93,10 @@ pub fn encode_snapshot(graph: &GraphStore, covered_wal_segment: u64) -> Vec<u8> 
 /// a damaged file is rejected as a whole instead of giving back part of the edges.
 pub fn decode_snapshot(bytes: &[u8]) -> Result<LoadedSnapshot, GraphError> {
     if bytes.len() < HEADER_LENGTH + CHECKSUM_LENGTH {
-        return Err(damaged(format!("{} bytes is shorter than the header", bytes.len())));
+        return Err(damaged(format!(
+            "{} bytes is shorter than the header",
+            bytes.len()
+        )));
     }
     let content_length = bytes.len() - CHECKSUM_LENGTH;
     let content = bytes.get(..content_length).unwrap_or_default();
@@ -95,7 +109,9 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<LoadedSnapshot, GraphError> {
     }
     let version = u32::from_le_bytes(fixed_bytes(content, VERSION_OFFSET)?);
     if version != SNAPSHOT_FORMAT_VERSION {
-        return Err(damaged(format!("unknown snapshot format version {version}")));
+        return Err(damaged(format!(
+            "unknown snapshot format version {version}"
+        )));
     }
     let covered_wal_segment = u64::from_le_bytes(fixed_bytes(content, COVERED_SEGMENT_OFFSET)?);
     let edge_count = u64::from_le_bytes(fixed_bytes(content, EDGE_COUNT_OFFSET)?);
@@ -129,7 +145,10 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<LoadedSnapshot, GraphError> {
             content_length.saturating_sub(position)
         )));
     }
-    Ok(LoadedSnapshot { graph, covered_wal_segment })
+    Ok(LoadedSnapshot {
+        graph,
+        covered_wal_segment,
+    })
 }
 
 /// Writes snapshot bytes to `path`: a temporary file next to it, fsync, rename over `path`,
@@ -157,9 +176,12 @@ pub fn read_snapshot_file(path: &Path) -> io::Result<Option<LoadedSnapshot>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    decode_snapshot(&bytes)
-        .map(Some)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", path.display())))
+    decode_snapshot(&bytes).map(Some).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {error}", path.display()),
+        )
+    })
 }
 
 const fn damaged(reason: String) -> GraphError {
@@ -172,7 +194,12 @@ fn fixed_bytes<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], G
         .checked_add(N)
         .and_then(|end| bytes.get(offset..end))
         .and_then(|slice| slice.try_into().ok())
-        .ok_or_else(|| damaged(format!("needs {N} bytes at {offset}, file has {}", bytes.len())))
+        .ok_or_else(|| {
+            damaged(format!(
+                "needs {N} bytes at {offset}, file has {}",
+                bytes.len()
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -203,18 +230,46 @@ mod tests {
 
     fn sample_graph() -> GraphStore {
         let mut graph = GraphStore::new();
-        assert!(graph.link("p1", "p2", "KNOWS", None, Some(Box::from(&br#"{"since":2019}"#[..]))).is_ok());
-        assert!(graph.link("m1", "a7", "ACTED_IN", Some("role-1"), None).is_ok());
-        assert!(graph.link("m1", "a7", "ACTED_IN", Some("role-2"), None).is_ok());
-        assert!(graph.link("o17", "not-inserted-yet", "SUPPLIED_BY", None, None).is_ok());
-        let embedded = EmbeddedEdge { target: "a9", relation: "ACTED_IN", edge_key: None, props: None };
+        assert!(
+            graph
+                .link(
+                    "p1",
+                    "p2",
+                    "KNOWS",
+                    None,
+                    Some(Box::from(&br#"{"since":2019}"#[..]))
+                )
+                .is_ok()
+        );
+        assert!(
+            graph
+                .link("m1", "a7", "ACTED_IN", Some("role-1"), None)
+                .is_ok()
+        );
+        assert!(
+            graph
+                .link("m1", "a7", "ACTED_IN", Some("role-2"), None)
+                .is_ok()
+        );
+        assert!(
+            graph
+                .link("o17", "not-inserted-yet", "SUPPLIED_BY", None, None)
+                .is_ok()
+        );
+        let embedded = EmbeddedEdge {
+            target: "a9",
+            relation: "ACTED_IN",
+            edge_key: None,
+            props: None,
+        };
         assert!(graph.set_embedded("m1", vec![embedded]).is_ok());
         graph
     }
 
     /// A fresh folder per test, so tests can run in parallel.
     fn test_folder(test_name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("core-graph-{}-{test_name}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("core-graph-{}-{test_name}", std::process::id()));
         drop(fs::remove_dir_all(&folder));
         assert!(fs::create_dir_all(&folder).is_ok());
         folder
@@ -238,7 +293,11 @@ mod tests {
         if let Ok(loaded) = loaded {
             assert_eq!(loaded.covered_wal_segment, 41);
             assert_eq!(explicit_edges_of(&loaded.graph), explicit_edges_of(&graph));
-            assert_eq!(loaded.graph.edge_count(), 4, "the embedded m1 -> a9 edge is not in the snapshot");
+            assert_eq!(
+                loaded.graph.edge_count(),
+                4,
+                "the embedded m1 -> a9 edge is not in the snapshot"
+            );
         }
     }
 
@@ -257,7 +316,10 @@ mod tests {
             if let Some(byte) = damaged_bytes.get_mut(position) {
                 *byte ^= 0b0000_0100;
             }
-            assert!(decode_snapshot(&damaged_bytes).is_err(), "flip at byte {position} was not detected");
+            assert!(
+                decode_snapshot(&damaged_bytes).is_err(),
+                "flip at byte {position} was not detected"
+            );
         }
     }
 
@@ -265,7 +327,10 @@ mod tests {
     fn any_truncation_is_detected() {
         let bytes = encode_snapshot(&sample_graph(), 7);
         for length in 0..bytes.len() {
-            assert!(decode_snapshot(bytes.get(..length).unwrap_or_default()).is_err(), "length {length}");
+            assert!(
+                decode_snapshot(bytes.get(..length).unwrap_or_default()).is_err(),
+                "length {length}"
+            );
         }
     }
 
@@ -290,14 +355,19 @@ mod tests {
             if let Some(count_slot) = counted.get_mut(EDGE_COUNT_OFFSET..HEADER_LENGTH) {
                 count_slot.copy_from_slice(&wrong_count.to_le_bytes());
             }
-            assert!(decode_snapshot(&with_fixed_checksum(counted)).is_err(), "count {wrong_count}");
+            assert!(
+                decode_snapshot(&with_fixed_checksum(counted)).is_err(),
+                "count {wrong_count}"
+            );
         }
     }
 
     #[test]
     fn missing_file_is_none() {
         let folder = test_folder("missing");
-        assert!(read_snapshot_file(&folder.join("snapshot.bin")).is_ok_and(|loaded| loaded.is_none()));
+        assert!(
+            read_snapshot_file(&folder.join("snapshot.bin")).is_ok_and(|loaded| loaded.is_none())
+        );
         drop(fs::remove_dir_all(&folder));
     }
 
@@ -313,7 +383,10 @@ mod tests {
         let loaded = read_snapshot_file(&path);
         assert!(matches!(&loaded, Ok(Some(snapshot)) if snapshot.covered_wal_segment == 2));
         if let Ok(Some(snapshot)) = loaded {
-            assert_eq!(explicit_edges_of(&snapshot.graph), explicit_edges_of(&graph));
+            assert_eq!(
+                explicit_edges_of(&snapshot.graph),
+                explicit_edges_of(&graph)
+            );
         }
         assert!(!path.with_extension("tmp").exists());
         drop(fs::remove_dir_all(&folder));
@@ -328,7 +401,10 @@ mod tests {
             *last_byte ^= 1;
         }
         assert!(fs::write(&path, &bytes).is_ok());
-        assert!(read_snapshot_file(&path).is_err_and(|error| error.kind() == io::ErrorKind::InvalidData));
+        assert!(
+            read_snapshot_file(&path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::InvalidData)
+        );
         drop(fs::remove_dir_all(&folder));
     }
 }

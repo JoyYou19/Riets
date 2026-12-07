@@ -7,16 +7,18 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
-use core_protocol::command_response_definitions::{AnalyzeRequest, Command, DocumentIds, LookupCommand, PartialReplaceCommand, RetrieveResponse};
+use core_protocol::command_response_definitions::{
+    AnalyzeRequest, Command, DocumentIds, LookupCommand, PartialReplaceCommand, RetrieveResponse,
+};
 use core_protocol::errors::CorelamoError;
 use core_timing::timed;
-use simd_json::{OwnedValue, json};
 use simd_json::owned::Object;
+use simd_json::{OwnedValue, json};
 
-use crate::{AppState, doc_parser};
+use super::{check_permission, require_body};
 use crate::http_response::{BatchOutcome, HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::{check_permission, require_body};
+use crate::{AppState, doc_parser};
 
 #[timed(inserting)]
 pub(crate) async fn insert_handler(

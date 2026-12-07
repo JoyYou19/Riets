@@ -1,11 +1,11 @@
 pub mod ast;
+pub mod bm25;
+pub mod collector;
 pub mod corpus_stats;
 pub mod dictionary;
 pub mod executor;
 pub mod highlight;
 pub mod matched_terms;
-pub mod bm25;
-pub mod collector;
 pub mod planner;
 pub mod prepared;
 pub mod query_string_parser;
@@ -20,9 +20,9 @@ pub mod wand;
 
 pub use ast::{PhraseTerm, Query, SynonymAlternative};
 pub use corpus_stats::CorpusStats;
+pub use executor::{QueryExecutor, fuzzable_words, fuzzy_options};
+pub use matched_terms::MatchedTerm;
 pub use prepared::PreparedQuery;
 pub use scored_posting::ScoredPosting;
 pub use search_hit::TopHit;
 pub use search_hit::{SearchHit, rank_order};
-pub use executor::{QueryExecutor, fuzzable_words, fuzzy_options};
-pub use matched_terms::MatchedTerm;

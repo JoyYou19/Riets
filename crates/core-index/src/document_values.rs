@@ -13,14 +13,13 @@ pub struct DocValues {
     //this is split into blocks so that we can already binary search a 256 item list not a million
     block_first_doc: Vec<DocId>,
 }
-   fn first_doc_of_each_block(entries: &[(DocId, u64)]) -> Vec<DocId> {
+fn first_doc_of_each_block(entries: &[(DocId, u64)]) -> Vec<DocId> {
     entries
         .chunks(BLOCK_SIZE)
         .filter_map(|chunk| chunk.first().map(|entry| entry.0))
         .collect()
 }
 impl DocValues {
- 
     #[must_use]
     pub fn from_points(points: Vec<(DocId, NumericValue)>) -> Self {
         let kind = points
@@ -42,7 +41,7 @@ impl DocValues {
 
         entries.sort_unstable_by_key(|entry| entry.0);
 
-    let block_first_doc = first_doc_of_each_block(&entries);
+        let block_first_doc = first_doc_of_each_block(&entries);
 
         Self {
             kind,
@@ -98,8 +97,8 @@ impl DocValues {
         })
     }
 
-        #[must_use]
-        pub fn get(&self, doc_id: DocId) -> Option<NumericValue> {
+    #[must_use]
+    pub fn get(&self, doc_id: DocId) -> Option<NumericValue> {
         //fast exit
         if doc_id < self.first_doc()? || doc_id > self.last_doc()? {
             return None;
@@ -115,7 +114,9 @@ impl DocValues {
         let end = (start + BLOCK_SIZE).min(self.entries.len());
 
         let in_block = self.entries.get(start..end)?;
-        let offset = in_block.binary_search_by_key(&doc_id, |entry| entry.0).ok()?;
+        let offset = in_block
+            .binary_search_by_key(&doc_id, |entry| entry.0)
+            .ok()?;
         in_block.get(offset).map(|entry| unpack(entry.1, self.kind))
     }
     pub fn for_each(&self, f: &mut dyn FnMut(DocId, NumericValue)) {

@@ -1,11 +1,9 @@
 use crate::shard_db::DatabaseStats;
-use core_backup::progress::{ BackupPhase, BackupProgress };
-use core_index::lsm::index_worker::{ IndexingStats, Phase, ReindexProgress };
-use std::sync::atomic::{ AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed };
-use std::sync::{ Arc, Mutex, MutexGuard, PoisonError };
-use std::time::{ Duration, Instant };
-
-
+use core_backup::progress::{BackupPhase, BackupProgress};
+use core_index::lsm::index_worker::{IndexingStats, Phase, ReindexProgress};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Bucket `i` counts durations in [2^i, 2^(i+1)) microseconds; 32 buckets reach ~71 minutes.
 pub const LATENCY_BUCKETS: usize = 32;
@@ -18,24 +16,28 @@ pub struct LatencyHistogram {
 
 impl Default for LatencyHistogram {
     fn default() -> Self {
-        Self { buckets: std::array::from_fn(|_| AtomicU64::new(0)) }
+        Self {
+            buckets: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
     }
 }
 
 impl LatencyHistogram {
     pub fn record(&self, elapsed: Duration) {
-        let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX).max(1);
+        let micros = u64::try_from(elapsed.as_micros())
+            .unwrap_or(u64::MAX)
+            .max(1);
         let bucket = micros.ilog2() as usize;
-        if let Some(slot) = self.buckets.get(bucket.min(LATENCY_BUCKETS.saturating_sub(1))) {
+        if let Some(slot) = self
+            .buckets
+            .get(bucket.min(LATENCY_BUCKETS.saturating_sub(1)))
+        {
             slot.fetch_add(1, Relaxed);
         }
     }
 
     pub fn counts(&self) -> Vec<u64> {
-        self.buckets
-            .iter()
-            .map(|b| b.load(Relaxed))
-            .collect()
+        self.buckets.iter().map(|b| b.load(Relaxed)).collect()
     }
 }
 
@@ -144,7 +146,7 @@ pub struct EmbeddingStats {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq,Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundStats {
     pub shards_compacting: usize,
     pub shards_embedding: usize,
@@ -234,8 +236,8 @@ pub struct ShardStatsHandle {
 }
 
 impl DatabaseMetrics {
-     #[must_use]
-     pub fn average_search_time(&self) -> Option<Duration> {
+    #[must_use]
+    pub fn average_search_time(&self) -> Option<Duration> {
         average(self.search_total_time, self.search_requests)
     }
 
@@ -244,7 +246,7 @@ impl DatabaseMetrics {
         average(self.indexing_total_time, self.indexing_requests)
     }
     #[must_use]
-    pub fn search_percentile(&self, q:u16) -> Option<Duration> {
+    pub fn search_percentile(&self, q: u16) -> Option<Duration> {
         latency_quantile(&self.search_latency, q)
     }
 
@@ -258,7 +260,9 @@ fn average(total: Duration, count: u64) -> Option<Duration> {
         return None;
     }
     let nanos = total.as_nanos() / u128::from(count);
-    Some(Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX)))
+    Some(Duration::from_nanos(
+        u64::try_from(nanos).unwrap_or(u64::MAX),
+    ))
 }
 impl DbStats {
     #[must_use]
@@ -289,11 +293,19 @@ impl DbStats {
     }
 
     pub fn finish_restore(&self, ok: bool) {
-        self.restore.set_phase(if ok { BackupPhase::Complete } else { BackupPhase::Failed });
+        self.restore.set_phase(if ok {
+            BackupPhase::Complete
+        } else {
+            BackupPhase::Failed
+        });
     }
 
     pub fn finish_backup(&self, ok: bool) {
-        self.backup.set_phase(if ok { BackupPhase::Complete } else { BackupPhase::Failed });
+        self.backup.set_phase(if ok {
+            BackupPhase::Complete
+        } else {
+            BackupPhase::Failed
+        });
     }
 
     pub const fn backup_progress(&self) -> &Arc<BackupProgress> {
@@ -314,7 +326,7 @@ impl DbStats {
     pub fn record_search(&self, failed: bool, elapsed: Duration) {
         let c = &self.counters;
         c.search_requests.fetch_add(1, Relaxed);
-       c.search_nanos.fetch_add(nanos_u64(elapsed), Relaxed);
+        c.search_nanos.fetch_add(nanos_u64(elapsed), Relaxed);
         c.search_latency.record(elapsed);
         if failed {
             c.search_errors.fetch_add(1, Relaxed);
@@ -367,13 +379,12 @@ impl DbStats {
             if self.reindex.is_cancelled() {
                 self.reindex.reset();
             } else {
-                self.reindex.set_phase(
-                    if self.reindex_failed.load(Relaxed) {
+                self.reindex
+                    .set_phase(if self.reindex_failed.load(Relaxed) {
                         Phase::Failed
                     } else {
                         Phase::Complete
-                    }
-                );
+                    });
             }
         }
     }
@@ -394,13 +405,11 @@ impl DbStats {
             self.backup_failed.store(true, Relaxed);
         }
         if self.backup_outstanding.fetch_sub(1, Relaxed) == 1 {
-            self.backup.set_phase(
-                if self.backup_failed.load(Relaxed) {
-                    BackupPhase::Failed
-                } else {
-                    BackupPhase::Complete
-                }
-            );
+            self.backup.set_phase(if self.backup_failed.load(Relaxed) {
+                BackupPhase::Failed
+            } else {
+                BackupPhase::Complete
+            });
         }
     }
 
@@ -446,11 +455,10 @@ impl DbStats {
         let mut error: Option<String> = None;
         let mut all_measured = true;
         for g in &self.shards {
-            
             let doc_indexed = g.documents_indexed.load(Relaxed);
             if g.embedding_enabled.load(Relaxed) && !g.vectors_measured.load(Relaxed) {
                 all_measured = false;
-            } 
+            }
             documents += g.documents.load(Relaxed);
             segments += g.segments.load(Relaxed);
             terms += g.memtable_terms.load(Relaxed);
@@ -576,7 +584,7 @@ impl DbStats {
             }
             _ => None,
         };
-        
+
         EmbeddingStats {
             status,
             progress,
@@ -593,13 +601,11 @@ impl DbStats {
     }
 
     fn vectors_complete(&self) -> bool {
-        self.shards
-            .iter()
-            .all(|g| {
-                !g.embedding_enabled.load(Relaxed) ||
-                    (g.vectors_measured.load(Relaxed) &&
-                        g.vectors_done.load(Relaxed) >= g.vectors_total.load(Relaxed))
-            })
+        self.shards.iter().all(|g| {
+            !g.embedding_enabled.load(Relaxed)
+                || (g.vectors_measured.load(Relaxed)
+                    && g.vectors_done.load(Relaxed) >= g.vectors_total.load(Relaxed))
+        })
     }
 }
 
@@ -650,10 +656,13 @@ impl ShardStatsHandle {
         g.documents.store(document_count, Relaxed);
         g.segments.store(stats.segment_count, Relaxed);
         g.memtable_terms.store(stats.memtable_term_count, Relaxed);
-        g.documents_indexed.store(stats.total_documents_indexed, Relaxed);
-        g.documents_deleted.store(stats.total_documents_deleted, Relaxed);
+        g.documents_indexed
+            .store(stats.total_documents_indexed, Relaxed);
+        g.documents_deleted
+            .store(stats.total_documents_deleted, Relaxed);
         g.segments_written.store(stats.segments_written, Relaxed);
-        g.compactions_completed.store(stats.compactions_completed, Relaxed);
+        g.compactions_completed
+            .store(stats.compactions_completed, Relaxed);
     }
 
     pub fn set_compaction_enabled(&self, on: bool) {
@@ -751,7 +760,10 @@ mod tests {
         let stats = DbStats::new(2);
         let (a, b) = (stats.handle(0), stats.handle(1));
 
-        assert_eq!(stats.snapshot().background.embedding.status, EmbeddingStatus::Disabled);
+        assert_eq!(
+            stats.snapshot().background.embedding.status,
+            EmbeddingStatus::Disabled
+        );
 
         a.set_embedding_enabled(true);
         b.set_embedding_enabled(true);
@@ -760,7 +772,11 @@ mod tests {
         let embedding = stats.snapshot().background.embedding;
         assert_eq!(embedding.status, EmbeddingStatus::Embedding);
         assert_eq!(
-            (embedding.vectors_total, embedding.vectors_done, embedding.progress),
+            (
+                embedding.vectors_total,
+                embedding.vectors_done,
+                embedding.progress
+            ),
             (400, 200, 50)
         );
 
@@ -793,13 +809,20 @@ mod tests {
         assert_eq!(embedding.status, EmbeddingStatus::Embedding);
         // 500 vectors in 10 s, 1,500 to go
         assert_eq!(embedding.docs_per_second, Some(50));
-        assert!(matches!(embedding.eta_seconds, Some(30..=31)), "{:?}", embedding.eta_seconds);
+        assert!(
+            matches!(embedding.eta_seconds, Some(30..=31)),
+            "{:?}",
+            embedding.eta_seconds
+        );
 
         a.set_vector_progress(1_000, 1_000);
         b.set_vector_progress(1_000, 1_000);
         let embedding = stats.snapshot().background.embedding;
         assert_eq!(embedding.status, EmbeddingStatus::Complete);
-        assert_eq!((embedding.docs_per_second, embedding.eta_seconds), (None, None));
+        assert_eq!(
+            (embedding.docs_per_second, embedding.eta_seconds),
+            (None, None)
+        );
 
         // new documents start a second run, measured from its own first round
         a.set_vector_progress(1_200, 1_000);
@@ -819,7 +842,10 @@ mod tests {
         b.set_vector_progress(100, 0);
 
         a.set_embedding_waiting(true);
-        assert_eq!(stats.snapshot().background.embedding.status, EmbeddingStatus::Waiting);
+        assert_eq!(
+            stats.snapshot().background.embedding.status,
+            EmbeddingStatus::Waiting
+        );
 
         b.set_embedding_error(Some("out of memory".to_owned()));
         let embedding = stats.snapshot().background.embedding;
@@ -846,11 +872,18 @@ mod tests {
         let stats = DbStats::new(3);
         stats.handle(0).set_activity(BackgroundActivity::Compacting);
         stats.handle(1).set_activity(BackgroundActivity::Embedding);
-        stats.handle(2).record_compaction(false, Duration::from_millis(5));
-        stats.handle(2).record_compaction(true, Duration::from_millis(1200));
+        stats
+            .handle(2)
+            .record_compaction(false, Duration::from_millis(5));
+        stats
+            .handle(2)
+            .record_compaction(true, Duration::from_millis(1200));
 
         let background = stats.snapshot().background;
-        assert_eq!((background.shards_compacting, background.shards_embedding), (1, 1));
+        assert_eq!(
+            (background.shards_compacting, background.shards_embedding),
+            (1, 1)
+        );
         assert_eq!(background.compaction_failures, 1);
         assert_eq!(background.last_compaction_ms, Some(1200));
     }

@@ -39,7 +39,7 @@ impl ShardManager {
                     .map(|planned_relation| {
                         EdgeProjection::build(
                             &graph,
-                            &planned_relation.relation,
+                            &planned_relation.steps,
                             self.shards.len(),
                             |external_id| self.shard_index_for(external_id),
                             |shard_index, external_id| {
@@ -52,7 +52,7 @@ impl ShardManager {
                             },
                         )
                     })
-                    .collect(),
+                    .collect::<Result<Vec<_>, _>>()?,
             )
         };
 

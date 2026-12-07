@@ -10,10 +10,10 @@ use core_timing::timed;
 use simd_json::json;
 use slog::{error, o};
 
+use super::check_permission;
 use crate::AppState;
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-use super::check_permission;
 
 #[timed(backup)]
 pub(crate) async fn backup_handler(

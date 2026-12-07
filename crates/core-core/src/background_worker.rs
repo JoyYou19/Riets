@@ -30,7 +30,10 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, after, bou
 use slog::{Logger, error, info, warn};
 
 use crate::{
-    embed::{EmbeddingJob, install_fold, install_graph, write_fold}, metrics::{BackgroundActivity, ShardStatsHandle}, reindex::{ReindexTask, build_staging_index}, shard_worker::ShardCmd,
+    embed::{EmbeddingJob, install_fold, install_graph, write_fold},
+    metrics::{BackgroundActivity, ShardStatsHandle},
+    reindex::{ReindexTask, build_staging_index},
+    shard_worker::ShardCmd,
 };
 
 const MEASURE_EVERY: Duration = Duration::from_secs(60);
@@ -98,7 +101,7 @@ impl BackgroundWorker {
         }
     }
     /// Stops after the current step and waits for the thread.
-     pub fn stop(mut self) -> io::Result<()> {
+    pub fn stop(mut self) -> io::Result<()> {
         self.signal_stop();
         if let Some(handle) = self.handle.take() {
             handle
@@ -107,9 +110,6 @@ impl BackgroundWorker {
         }
         Ok(())
     }
-
-   
-   
 }
 
 impl Drop for BackgroundWorker {
@@ -129,11 +129,13 @@ struct BackgroundLoop {
     store_wait: Duration,
 }
 impl BackgroundLoop {
-        fn run(mut self, stop: &AtomicBool) {
+    fn run(mut self, stop: &AtomicBool) {
         self.run_loop(stop);
 
         while let Ok(task) = self.reindex_rx.try_recv() {
-            drop(std::fs::remove_dir_all(task.params.shard_root.join("index.new")));
+            drop(std::fs::remove_dir_all(
+                task.params.shard_root.join("index.new"),
+            ));
             task.stats.finish_shard_reindex(false, Duration::ZERO);
         }
     }
@@ -192,7 +194,7 @@ impl BackgroundLoop {
             if left.is_zero() || !self.reindex_rx.is_empty() {
                 return;
             }
-           
+
             debug_assert!(after(STOP_POLL.min(left)).recv().is_ok());
         }
     }
@@ -205,12 +207,16 @@ impl BackgroundLoop {
             .stats
             .set_activity(BackgroundActivity::Compacting);
         let started = Instant::now();
-        let result = run_compaction_cycle(&self.config.index, config,stop, &self.config.log);
+        let result = run_compaction_cycle(&self.config.index, config, stop, &self.config.log);
         self.config.stats.set_activity(BackgroundActivity::Idle);
         match &result {
             Ok(true) => self.config.stats.record_compaction(true, started.elapsed()),
             Ok(false) => {}
-            Err(e) if matches!(e.kind(), io::ErrorKind::BrokenPipe| io::ErrorKind::Interrupted) =>{}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::Interrupted
+                ) => {}
             Err(e) => {
                 self.config
                     .stats
@@ -221,7 +227,7 @@ impl BackgroundLoop {
         result
     }
 
-     fn ask_shard<T>(&self, stop: &AtomicBool, cmd: ShardCmd, rx: &Receiver<T>) -> Option<T> {
+    fn ask_shard<T>(&self, stop: &AtomicBool, cmd: ShardCmd, rx: &Receiver<T>) -> Option<T> {
         if !self.send_to_shard(stop, cmd) {
             return None;
         }
@@ -233,7 +239,7 @@ impl BackgroundLoop {
             }
         }
     }
-  
+
     fn send_to_shard(&self, stop: &AtomicBool, mut pending: ShardCmd) -> bool {
         loop {
             match self.config.shard_tx.send_timeout(pending, STOP_POLL) {
@@ -264,8 +270,7 @@ impl BackgroundLoop {
             .stats
             .set_activity(BackgroundActivity::Reindexing);
 
-       
-        let built = build_staging_index(&params, store,&progress, &stats);
+        let built = build_staging_index(&params, store, &progress, &stats);
 
         self.config.stats.set_activity(BackgroundActivity::Idle);
         if let Ok(mut current) = self.current.lock() {
@@ -274,7 +279,6 @@ impl BackgroundLoop {
 
         match built {
             Ok(done) => {
-              
                 let cmd = ShardCmd::CommitReindex {
                     done,
                     stats: Arc::clone(&stats),
@@ -343,8 +347,8 @@ impl BackgroundLoop {
         self.store_wait = self.config.interval;
         self.next_store_check = Instant::now() + self.store_wait;
     }
-    
-        fn embed_once(&mut self, stop: &AtomicBool) -> io::Result<bool> {
+
+    fn embed_once(&mut self, stop: &AtomicBool) -> io::Result<bool> {
         if self.config.embedding.is_none() {
             return Ok(false);
         }
@@ -407,7 +411,7 @@ impl BackgroundLoop {
     /// Builds the graph of one complete vector file (see `EmbeddingJob::next_graph`).
     /// Runs only when embedding had nothing to do this pass, so a file is not graphed and then
     /// rewritten by the next round. Returns true when it built or tried a graph.
-        fn graph_once(&mut self, stop: &AtomicBool) -> io::Result<bool> {
+    fn graph_once(&mut self, stop: &AtomicBool) -> io::Result<bool> {
         if self.config.embedding.is_none() || stop.load(Ordering::Relaxed) {
             return Ok(false);
         }
@@ -463,7 +467,7 @@ impl BackgroundLoop {
             }
         }
     }
-        /// Folds one tail that reached its threshold into its main file (`EmbeddingJob::next_fold`).
+    /// Folds one tail that reached its threshold into its main file (`EmbeddingJob::next_fold`).
     /// Runs before embedding, so tails stay small while documents keep arriving. Returns true
     /// when it folded or tried to.
     fn fold_once(&mut self, stop: &AtomicBool) -> io::Result<bool> {
@@ -486,7 +490,9 @@ impl BackgroundLoop {
         };
 
         let started = Instant::now();
-        self.config.stats.set_activity(BackgroundActivity::Embedding);
+        self.config
+            .stats
+            .set_activity(BackgroundActivity::Embedding);
         let log = self.config.log.clone();
         let written = background_pool().install(|| write_fold(&task, &log));
         self.config.stats.set_activity(BackgroundActivity::Idle);
@@ -517,8 +523,7 @@ impl BackgroundLoop {
         }
     }
 
-  
-        fn waiting_for_load(&self) -> io::Result<bool> {
+    fn waiting_for_load(&self) -> io::Result<bool> {
         let (Some(compaction), Some(job)) =
             (self.config.compaction, self.config.embedding.as_ref())
         else {
@@ -540,7 +545,9 @@ impl BackgroundLoop {
                 config: compaction,
                 reply,
             })
-            .map_err(|_stopped| io::Error::new(io::ErrorKind::BrokenPipe, "index worker stopped"))?;
+            .map_err(|_stopped| {
+                io::Error::new(io::ErrorKind::BrokenPipe, "index worker stopped")
+            })?;
         rx.recv().map_err(|_dropped| {
             io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -563,14 +570,11 @@ impl BackgroundLoop {
         self.last_measure = Some(Instant::now());
     }
 
-   
-
     fn embedder(&mut self) -> Option<Arc<Embedder>> {
         if let Some(embedder) = &self.embedder {
             return Some(Arc::clone(embedder));
         }
-       
-       
+
         match self.config.models.try_get_default() {
             Ok(Some(embedder)) => {
                 match embedder.cpu_fallback() {
@@ -590,7 +594,7 @@ impl BackgroundLoop {
                 self.embedder = Some(Arc::clone(&embedder));
                 Some(embedder)
             }
-            Ok(None)=>None,
+            Ok(None) => None,
             Err(e) => {
                 let message = e.to_string();
                 if self.last_model_error.as_deref() != Some(message.as_str()) {
