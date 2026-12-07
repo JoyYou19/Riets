@@ -369,7 +369,7 @@ pub fn dimension_part(
                 let relation_name = plan
                     .relations
                     .get(*relation)
-                    .map(|planned_relation| planned_relation.relation.clone())
+                    .map(|planned_relation| planned_relation.name())
                     .unwrap_or_default();
                 let cache_key = (relation_name, field.clone());
                 // take this key's entries out, so the lock is not held while reading documents

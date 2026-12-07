@@ -1,4 +1,4 @@
-use crate::command_response_definitions::{Command, ResponseData};
+use crate::command_response_definitions::{Command, EdgeDirection, ResponseData};
 use crate::errors::CorelamoError;
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -48,7 +48,7 @@ pub struct EdgeStep {
     #[serde(rename = "type")]
     pub relation: String,
     /// "out" (default): follow edges from the document. "in": not supported yet.
-    pub direction: Option<String>,
+    pub direction: EdgeDirection,
 }
 /// Keeps a document only if a document it reaches through `path` passes `where`.
 #[derive(Debug, Clone, Deserialize)]
