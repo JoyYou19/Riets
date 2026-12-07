@@ -7,7 +7,48 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use simd_json::owned::Object;
 use simd_json::{OwnedValue, json};
+fn edges_json(edges: &[GraphEdgeOut]) -> OwnedValue {
+    OwnedValue::from(edges.iter().map(GraphEdgeOut::to_json).collect::<Vec<_>>())
+}
 
+/// `{ id: document }` for the `nodes` part of a graph reply.
+pub fn documents_json(documents: &[(String, DocumentOut)]) -> Result<OwnedValue, CorelamoError> {
+    let mut nodes = Object::new();
+    for (document_id, document) in documents {
+        nodes.insert(document_id.clone(), document.value()?.into_owned());
+    }
+    Ok(OwnedValue::from(nodes))
+}
+pub(crate) fn check_graph_read_options(
+    command_name: &str,
+    types: Option<&Vec<String>>,
+    return_fields: Option<&IndexMap<String, bool>>,
+    with_documents: bool,
+) -> Result<(), CorelamoError> {
+    if types.is_some_and(|types| types.is_empty() || types.iter().any(String::is_empty)) {
+        return Err(CorelamoError::InvalidData(format!(
+            "{command_name}: types must list at least one non-empty type"
+        )));
+    }
+    if return_fields.is_some() && !with_documents {
+        return Err(CorelamoError::InvalidData(format!(
+            "{command_name}: return_fields needs \"with_documents\": true"
+        )));
+    }
+    Ok(())
+}
+pub(crate)  fn traversed_nodes_json(nodes:&[TraversedNode]) -> OwnedValue{
+    let nodes_json:Vec<OwnedValue> = nodes.iter()
+    .map(|node|{
+        let mut node_object = Object::new();
+        node_object.insert("id".into(), OwnedValue::from(node.id.clone()));
+        node_object.insert("depth".into(),OwnedValue::from(u64::try_from(node.depth).unwrap_or(u64::MAX)));
+        node_object.insert("via".into(), node.via.as_ref().map_or_else(|| OwnedValue::from(()), GraphEdgeOut::to_json),
+    );
+    OwnedValue::from(node_object)
+}).collect();
+OwnedValue::from(nodes_json)
+    }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkEdge {
@@ -188,18 +229,7 @@ impl GraphEdgeOut {
     }
 }
 
-fn edges_json(edges: &[GraphEdgeOut]) -> OwnedValue {
-    OwnedValue::from(edges.iter().map(GraphEdgeOut::to_json).collect::<Vec<_>>())
-}
 
-/// `{ id: document }` for the `nodes` part of a graph reply.
-fn documents_json(documents: &[(String, DocumentOut)]) -> Result<OwnedValue, CorelamoError> {
-    let mut nodes = Object::new();
-    for (document_id, document) in documents {
-        nodes.insert(document_id.clone(), document.value()?.into_owned());
-    }
-    Ok(OwnedValue::from(nodes))
-}
 
 impl ResponseData for GraphEdgesResponse {
     fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
@@ -225,24 +255,7 @@ impl ResponseData for GraphEdgesResponse {
         )]
     }
 }
-fn check_graph_read_options(
-    command_name: &str,
-    types: Option<&Vec<String>>,
-    return_fields: Option<&IndexMap<String, bool>>,
-    with_documents: bool,
-) -> Result<(), CorelamoError> {
-    if types.is_some_and(|types| types.is_empty() || types.iter().any(String::is_empty)) {
-        return Err(CorelamoError::InvalidData(format!(
-            "{command_name}: types must list at least one non-empty type"
-        )));
-    }
-    if return_fields.is_some() && !with_documents {
-        return Err(CorelamoError::InvalidData(format!(
-            "{command_name}: return_fields needs \"with_documents\": true"
-        )));
-    }
-    Ok(())
-}
+
 /// `graph/traverse`: a breadth-first walk from a set of documents, up to `max_depth` steps.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -360,7 +373,7 @@ impl ResponseData for GraphTraverseResponse {
             })
             .collect();
         let mut reply = Object::new();
-        reply.insert("reached".into(), OwnedValue::from(reached));
+        reply.insert("reached".into(), traversed_nodes_json(&self.reached));
         if self.with_documents {
             reply.insert("nodes".into(), documents_json(&self.nodes)?);
         }
@@ -462,5 +475,177 @@ impl ResponseData for GraphShortestPathResponse {
         }
         reply.insert("complete".into(), OwnedValue::from(self.complete));
         Ok(OwnedValue::from(reply))
+    }
+}
+
+#[derive(Debug, Clone,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchGraph{
+    //search only documents walk reaches
+    pub restrict: Option<GraphWalkSpec>,
+    //Rank documents closer to these documents higher
+    // pub boost: Option<GraphWalk>,
+    pub expand: Option<GraphExpandSpec>
+}
+
+impl SearchGraph {
+    pub fn check(&self) -> Result<(), CorelamoError> {
+        if self.restrict.is_none() && self.expand.is_none() {
+            return Err(CorelamoError::InvalidData("graph: give restrict or expand".to_owned()));
+        }
+        if let Some(restrict) = &self.restrict {
+            restrict.check("graph.restrict")?;
+        }
+        if let Some(expand) = &self.expand {
+            expand.check()?;
+        }
+        Ok(())
+    }
+}
+/// A walk for `restrict` or `boost`: from these documents, these types, this far.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphWalkSpec {
+    pub from: Vec<String>,
+    #[serde(default)]
+    pub direction: EdgeDirection,
+    pub types: Option<Vec<String>>,
+    pub max_depth: Option<usize>,
+    pub max_nodes: Option<usize>,
+}
+
+impl GraphWalkSpec {
+    pub const MAX_START_IDS: usize = 1_000;
+    pub const DEFAULT_MAX_DEPTH: usize = 1;
+    pub const MAX_DEPTH: usize = 5;
+    pub const DEFAULT_MAX_NODES: usize = 10_000;
+    /// More than traverse allows: these documents are not returned, only searched in.
+    pub const MAX_NODES: usize = 100_000;
+
+    #[must_use]
+    pub fn max_depth(&self) -> usize {
+        self.max_depth.unwrap_or(Self::DEFAULT_MAX_DEPTH)
+    }
+
+    #[must_use]
+    pub fn max_nodes(&self) -> usize {
+        self.max_nodes.unwrap_or(Self::DEFAULT_MAX_NODES)
+    }
+
+    fn check(&self, name: &str) -> Result<(), CorelamoError> {
+        let invalid = |message: String| Err(CorelamoError::InvalidData(message));
+        if self.from.is_empty() || self.from.iter().any(String::is_empty) {
+            return invalid(format!("{name}: from must list at least one non-empty id"));
+        }
+        if self.from.len() > Self::MAX_START_IDS {
+            return invalid(format!("{name}: from takes at most {} ids", Self::MAX_START_IDS));
+        }
+        if self.max_depth() == 0 || self.max_depth() > Self::MAX_DEPTH {
+            return invalid(format!("{name}: max_depth must be 1 to {}", Self::MAX_DEPTH));
+        }
+        if self.max_nodes() == 0 || self.max_nodes() > Self::MAX_NODES {
+            return invalid(format!("{name}: max_nodes must be 1 to {}", Self::MAX_NODES));
+        }
+        check_graph_read_options(name, self.types.as_ref(), None, false)
+    }
+}
+
+/// `expand`: for each hit on the page, the documents connected to it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphExpandSpec {
+    #[serde(default)]
+    pub direction: EdgeDirection,
+    pub types: Option<Vec<String>>,
+    pub max_depth: Option<usize>,
+    /// Most connected documents per hit.
+    pub max_per_hit: Option<usize>,
+    #[serde(default)]
+    pub with_documents: bool,
+    pub return_fields: Option<IndexMap<String, bool>>,
+}
+
+impl GraphExpandSpec {
+    pub const DEFAULT_MAX_DEPTH: usize = 1;
+    pub const MAX_DEPTH: usize = 3;
+    pub const DEFAULT_MAX_PER_HIT: usize = 20;
+    pub const MAX_PER_HIT: usize = 1_000;
+
+    #[must_use]
+    pub fn max_depth(&self) -> usize {
+        self.max_depth.unwrap_or(Self::DEFAULT_MAX_DEPTH)
+    }
+
+    #[must_use]
+    pub fn max_per_hit(&self) -> usize {
+        self.max_per_hit.unwrap_or(Self::DEFAULT_MAX_PER_HIT)
+    }
+
+    fn check(&self) -> Result<(), CorelamoError> {
+        if self.max_depth() == 0 || self.max_depth() > Self::MAX_DEPTH {
+            return Err(CorelamoError::InvalidData(format!(
+                "graph.expand: max_depth must be 1 to {}",
+                Self::MAX_DEPTH
+            )));
+        }
+        if self.max_per_hit() == 0 || self.max_per_hit() > Self::MAX_PER_HIT {
+            return Err(CorelamoError::InvalidData(format!(
+                "graph.expand: max_per_hit must be 1 to {}",
+                Self::MAX_PER_HIT
+            )));
+        }
+        check_graph_read_options(
+            "graph.expand",
+            self.types.as_ref(),
+            self.return_fields.as_ref(),
+            self.with_documents,
+        )
+    }
+}
+/// One entry of `boost` in a search: documents matching it rank higher.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoostSpec {
+    /// Documents matching this filter (same syntax as `filters`) all rank as first.
+    #[serde(rename = "where")]
+    pub where_filters: Option<IndexMap<String, OwnedValue>>,
+    /// Documents nearer the walk's start rank higher.
+    pub graph: Option<GraphWalkSpec>,
+    pub weight: Option<f32>,
+}
+
+impl BoostSpec {
+    pub const MAX_BOOSTS: usize = 10;
+    pub const DEFAULT_WEIGHT: f32 = 1.0;
+    pub const MAX_WEIGHT: f32 = 10.0;
+
+    #[must_use]
+    pub fn weight(&self) -> f32 {
+        self.weight.unwrap_or(Self::DEFAULT_WEIGHT)
+    }
+
+    pub fn check_all(boosts: &[Self]) -> Result<(), CorelamoError> {
+        if boosts.len() > Self::MAX_BOOSTS {
+            return Err(CorelamoError::InvalidData(format!("boost: at most {} entries", Self::MAX_BOOSTS)));
+        }
+        for (position, boost) in boosts.iter().enumerate() {
+            let name = format!("boost[{position}]");
+            match (&boost.where_filters, &boost.graph) {
+                (Some(where_filters), None) if !where_filters.is_empty() => {}
+                (None, Some(graph_walk)) => graph_walk.check(&name)?,
+                _ => {
+                    return Err(CorelamoError::InvalidData(format!(
+                        "{name}: give exactly one of a non-empty \"where\" or \"graph\""
+                    )));
+                }
+            }
+            if !(boost.weight() > 0.0 && boost.weight() <= Self::MAX_WEIGHT) {
+                return Err(CorelamoError::InvalidData(format!(
+                    "{name}: weight must be above 0 and at most {}",
+                    Self::MAX_WEIGHT
+                )));
+            }
+        }
+        Ok(())
     }
 }

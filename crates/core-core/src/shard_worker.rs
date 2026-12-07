@@ -367,6 +367,7 @@ impl ShardHandle {
         groups: &[QueryGroup],
         plans: &[RankPlan],
         filters: Option<&HashMap<String, FieldQuery>>,
+        allowed: Option<&RoaringTreemap>,
         previous: Option<PreparedShardSearch>,
     ) -> PreparedShardSearch {
         // a second round extends the first: same snapshot, same filter, its lists kept
@@ -400,6 +401,12 @@ impl ShardHandle {
         } else {
             let mut restrict = filters
                 .and_then(|f| QueryExecutor::new(&*snapshot, &self.analyzer).filter_doc_ids(f));
+            if let Some(allowed) = allowed {
+                restrict = Some(match restrict {
+                    Some(current) => current & allowed,
+                    None => allowed.clone(),
+                });
+            }
             for group in groups {
                 for negative in &group.negatives {
                     let executor = QueryExecutor::new(&*snapshot, &group.analyzer);

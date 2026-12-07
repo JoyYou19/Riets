@@ -24,9 +24,10 @@ pub use document_command_def::{
     PartialReplaceCommand, PartialReplaceItem, RetrieveResponse,
 };
 pub use graph_command_def::{
-    EdgeDirection, EdgeList, GraphEdgeOut, GraphEdgesCommand, GraphEdgesResponse,
-    GraphShortestPathCommand, GraphShortestPathResponse, GraphTraverseCommand,
-    GraphTraverseResponse, LinkCommand, LinkEdge, TraversedNode, UnlinkCommand, UnlinkEdge,
+    BoostSpec, EdgeDirection, EdgeList, GraphEdgeOut, GraphEdgesCommand, GraphEdgesResponse,
+    GraphExpandSpec, GraphShortestPathCommand, GraphShortestPathResponse, GraphTraverseCommand,
+    GraphTraverseResponse, GraphWalkSpec, LinkCommand, LinkEdge, SearchGraph, TraversedNode,
+    UnlinkCommand, UnlinkEdge,
 };
 pub use search_command_def::{
     DidYouMeanRequest, Fuzziness, HighlightCommand, HighlightFieldOptions, InfoWordsRequest,

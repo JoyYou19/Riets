@@ -8,7 +8,7 @@ use crate::document_out::DocumentOut;
 use crate::errors::CorelamoError;
 use indexmap::IndexMap;
 use serde::Deserialize;
-
+use super::graph_command_def::{BoostSpec, SearchGraph, TraversedNode, documents_json, traversed_nodes_json};
 const fn wildcard_default() -> bool {
     true
 }
@@ -29,18 +29,16 @@ pub struct SearchCommand {
     pub return_fields: Option<IndexMap<String, bool>>,
     pub sort: Option<SortCommand>,
     pub highlight: Option<HighlightCommand>,
-
     #[serde(default = "wildcard_default")]
     pub wildcard_enabled: bool,
-
     #[serde(default)]
     pub match_mode: MatchMode,
-
-    /// Semantic (vector) search fused with word search. None: automatic (plain text of 3+
-    /// words, the database has vector fields and they are fully embedded). true: always.
-    /// false: never.
     #[serde(default)]
     pub semantic: Option<bool>,
+   /// Use the relationships graph: restrict what is searched, or expand the hits.
+    pub graph: Option<SearchGraph>,
+    /// Rank documents matching these higher: filters or graph walks, each with a weight.
+    pub boost: Option<Vec<BoostSpec>>,
 }
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -202,16 +200,27 @@ pub struct SearchResponse {
     docs: Docs,
     strip_id: Option<String>,
     total_hits: TotalHits,
+    //graph expantion per hit in hit order 
+    expanded:Option<Vec<Vec<TraversedNode>>>,
+    //graph with connected documents
+    graph_nodes:Option<Vec<(String,DocumentOut)>>
 }
 
 impl SearchResponse {
     #[must_use]
     pub const fn new(docs: Docs, strip_id: Option<String>, total_hits: TotalHits) -> Self {
-        Self {
-            docs,
-            strip_id,
-            total_hits,
-        }
+        Self { docs, strip_id, total_hits, expanded: None, graph_nodes: None }
+    }
+
+    #[must_use]
+    pub fn with_expanded(
+        mut self,
+        expanded: Vec<Vec<TraversedNode>>,
+        graph_nodes: Option<Vec<(String, DocumentOut)>>,
+    ) -> Self {
+        self.expanded = Some(expanded);
+        self.graph_nodes = graph_nodes;
+        self
     }
 }
 
@@ -220,9 +229,16 @@ impl ResponseData for SearchResponse {
         let items: Vec<OwnedValue> = self
             .docs
             .iter()
-            .map(|(id, score, doc, highlights)| {
+            .enumerate()
+            .map(|(position, (id, score, doc, highlights))| {
                 let data = doc.value()?;
-                Ok(json!({ "id": id, "score": score, "data": data, "highlights": highlights }))
+                let expanded = self.expanded.as_ref().map(|all_expanded| {
+                    traversed_nodes_json(all_expanded.get(position).map_or(&[][..], Vec::as_slice))
+                });
+                Ok(match expanded {
+                    Some(expanded) => json!({ "id": id, "score": score, "data": data, "highlights": highlights, "expanded": expanded }),
+                    None => json!({ "id": id, "score": score, "data": data, "highlights": highlights }),
+                })
             })
             .collect::<Result<_, CorelamoError>>()?;
         Ok(OwnedValue::Array(Box::new(items)))
@@ -231,6 +247,9 @@ impl ResponseData for SearchResponse {
     fn to_raw_json(&self) -> Option<Vec<u8>> {
         if self.strip_id.is_some() {
             return None;
+        }
+         if self.expanded.is_some() {
+            return None; // the raw fast path has no place for "expanded"
         }
         let mut out = Vec::with_capacity(self.docs.len().saturating_mul(64) + 32);
         out.push(b'[');
@@ -269,12 +288,16 @@ impl ResponseData for SearchResponse {
         Some(out)
     }
 
-    fn extra_fields(&self) -> Vec<(String, OwnedValue)> {
-        let fields = vec![(
+     fn extra_fields(&self) -> Vec<(String, OwnedValue)> {
+        let mut fields = vec![(
             "total_hits".to_owned(),
             json!({ "value": self.total_hits.value, "more": self.total_hits.more }),
         )];
-
+        if let Some(graph_nodes) = &self.graph_nodes
+            && let Ok(nodes) = documents_json(graph_nodes)
+        {
+            fields.push(("graph_nodes".to_owned(), nodes));
+        }
         fields
     }
 }

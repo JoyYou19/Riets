@@ -47,7 +47,8 @@ pub struct RangeSpec {
 pub struct EdgeStep {
     #[serde(rename = "type")]
     pub relation: String,
-    /// "out" (default): follow edges from the document. "in": not supported yet.
+ 
+    #[serde(default)]
     pub direction: EdgeDirection,
 }
 /// Keeps a document only if a document it reaches through `path` passes `where`.
