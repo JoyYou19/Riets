@@ -1,5 +1,5 @@
 use core_index::{fuzzy::FuzzySpec, numeric_values::NumericRange};
-use core_protocol::command_response_definitions::{self, Fuzziness};
+use core_protocol::command_response_definitions::Fuzziness;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Query {

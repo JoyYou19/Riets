@@ -25,7 +25,7 @@ pub(crate) async fn stats_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Status) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Status) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -117,7 +117,7 @@ pub(crate) async fn prometheus_metrics_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Status) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Status) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let slots = state.databases.list();
@@ -237,7 +237,7 @@ pub(crate) async fn get_logs_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::GetLogs) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::GetLogs) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -288,7 +288,7 @@ pub(crate) async fn clear_logs_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::ClearLogs) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::ClearLogs) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -317,7 +317,7 @@ pub(crate) async fn timings_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Status) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Status) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -343,7 +343,7 @@ pub(crate) async fn disk_usage_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Status) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Status) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 

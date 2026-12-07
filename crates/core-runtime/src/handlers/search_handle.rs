@@ -28,7 +28,7 @@ pub(crate) async fn search_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Search) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Search) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let (handle, _gate) = match state.db_read(&db_name).await {
@@ -109,7 +109,7 @@ pub(crate) async fn did_you_mean_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::DidYouMean) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::DidYouMean) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -187,7 +187,7 @@ pub(crate) async fn info_words_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Search) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Search) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let (handle, _gate) = match state.db_read(&db_name).await {

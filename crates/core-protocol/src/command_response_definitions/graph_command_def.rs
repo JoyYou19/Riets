@@ -9,10 +9,6 @@ use serde::de::DeserializeOwned;
 use simd_json::{OwnedValue, json};
 use simd_json::owned::Object;
 
-
-
-
-
 #[derive(Debug,Clone,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkEdge{
@@ -134,12 +130,7 @@ impl Command for GraphEdgesCommand {
                 command.ids.len()
             ));
         }
-        if command.types.as_ref().is_some_and(|types| types.is_empty() || types.iter().any(String::is_empty)) {
-            return invalid("graph/edges: types must list at least one non-empty type".to_owned());
-        }
-        if command.return_fields.is_some() && !command.with_documents {
-            return invalid("graph/edges: return_fields needs \"with_documents\": true".to_owned());
-        }
+        check_graph_read_options("graph/edges", command.types.as_ref(), command.return_fields.as_ref(), command.with_documents)?;
         Ok(command)
     }
 }
@@ -155,6 +146,7 @@ pub struct GraphEdgeOut {
     pub source: &'static str,
 }
 
+
 pub struct GraphEdgesResponse {
     pub edges: Vec<GraphEdgeOut>,
     /// Documents at both ends of the listed edges. A placeholder has none, so it is missing.
@@ -166,30 +158,38 @@ pub struct GraphEdgesResponse {
     pub total_hits: TotalHits,
 }
 
+impl GraphEdgeOut {
+    fn to_json(&self) -> OwnedValue {
+        let mut edge_object = Object::new();
+        edge_object.insert("from".into(), OwnedValue::from(self.from.clone()));
+        edge_object.insert("to".into(), OwnedValue::from(self.to.clone()));
+        edge_object.insert("type".into(), OwnedValue::from(self.relation.clone()));
+        edge_object.insert("key".into(), self.key.clone().map_or_else(|| OwnedValue::from(()), OwnedValue::from));
+        edge_object.insert("props".into(), self.props.clone().unwrap_or_else(|| OwnedValue::from(())));
+        edge_object.insert("source".into(), OwnedValue::from(self.source));
+        OwnedValue::from(edge_object)
+    }
+}
+
+fn edges_json(edges: &[GraphEdgeOut]) -> OwnedValue {
+    OwnedValue::from(edges.iter().map(GraphEdgeOut::to_json).collect::<Vec<_>>())
+}
+
+/// `{ id: document }` for the `nodes` part of a graph reply.
+fn documents_json(documents: &[(String, DocumentOut)]) -> Result<OwnedValue, CorelamoError> {
+    let mut nodes = Object::new();
+    for (document_id, document) in documents {
+        nodes.insert(document_id.clone(), document.value()?.into_owned());
+    }
+    Ok(OwnedValue::from(nodes))
+}
+
 impl ResponseData for GraphEdgesResponse {
     fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
-        let edges: Vec<OwnedValue> = self
-            .edges
-            .iter()
-            .map(|edge| {
-                let mut edge_object = Object::new();
-                edge_object.insert("from".into(), OwnedValue::from(edge.from.clone()));
-                edge_object.insert("to".into(), OwnedValue::from(edge.to.clone()));
-                edge_object.insert("type".into(), OwnedValue::from(edge.relation.clone()));
-                edge_object.insert("key".into(), edge.key.clone().map_or_else(|| OwnedValue::from(()), OwnedValue::from));
-                edge_object.insert("props".into(), edge.props.clone().unwrap_or_else(|| OwnedValue::from(())));
-                edge_object.insert("source".into(), OwnedValue::from(edge.source));
-                OwnedValue::from(edge_object)
-            })
-            .collect();
         let mut reply = Object::new();
-        reply.insert("edges".into(), OwnedValue::from(edges));
+        reply.insert("edges".into(), edges_json(&self.edges));
         if self.with_documents {
-            let mut nodes = Object::new();
-            for (document_id, document) in &self.nodes {
-                nodes.insert(document_id.clone(), document.value()?.into_owned());
-            }
-            reply.insert("nodes".into(), OwnedValue::from(nodes));
+            reply.insert("nodes".into(), documents_json(&self.nodes)?);
         }
         let truncated: Vec<OwnedValue> = self.truncated.iter().cloned().map(OwnedValue::from).collect();
         reply.insert("truncated".into(), OwnedValue::from(truncated));
@@ -203,5 +203,227 @@ impl ResponseData for GraphEdgesResponse {
         )]
     }
 }
+fn check_graph_read_options(
+    command_name: &str,
+    types: Option<&Vec<String>>,
+    return_fields: Option<&IndexMap<String, bool>>,
+    with_documents: bool,
+) -> Result<(), CorelamoError> {
+    if types.is_some_and(|types| types.is_empty() || types.iter().any(String::is_empty)) {
+        return Err(CorelamoError::InvalidData(format!(
+            "{command_name}: types must list at least one non-empty type"
+        )));
+    }
+    if return_fields.is_some() && !with_documents {
+        return Err(CorelamoError::InvalidData(format!(
+            "{command_name}: return_fields needs \"with_documents\": true"
+        )));
+    }
+    Ok(())
+}
+/// `graph/traverse`: a breadth-first walk from a set of documents, up to `max_depth` steps.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphTraverseCommand {
+    pub from: Vec<String>,
+    #[serde(default)]
+    pub direction: EdgeDirection,
+    /// Only follow edges of these types. None: every type.
+    pub types: Option<Vec<String>>,
+    pub max_depth: Option<usize>,
+    /// Filter on every document reached. One that fails is not returned and not walked
+    /// through. The start documents are not filtered.
+    #[serde(rename = "where")]
+    pub where_filters: Option<IndexMap<String, OwnedValue>>,
+    /// Most documents to reach, start documents not counted.
+    pub max_nodes: Option<usize>,
+    #[serde(default)]
+    pub with_documents: bool,
+    pub return_fields: Option<IndexMap<String, bool>>,
+}
 
+impl GraphTraverseCommand {
+    pub const MAX_START_IDS: usize = 1_000;
+    pub const DEFAULT_MAX_DEPTH: usize = 2;
+    pub const MAX_DEPTH: usize = 5;
+    pub const DEFAULT_MAX_NODES: usize = 1_000;
+    pub const MAX_NODES: usize = 10_000;
 
+    #[must_use]
+    pub fn max_depth(&self) -> usize {
+        self.max_depth.unwrap_or(Self::DEFAULT_MAX_DEPTH)
+    }
+
+    #[must_use]
+    pub fn max_nodes(&self) -> usize {
+        self.max_nodes.unwrap_or(Self::DEFAULT_MAX_NODES)
+    }
+}
+
+impl Command for GraphTraverseCommand {
+    fn from_json(body: &str) -> Result<Self, CorelamoError> {
+        let command: Self = parse_json_command(body)?;
+        let invalid = |message: String| Err(CorelamoError::InvalidData(message));
+        if command.from.is_empty() || command.from.iter().any(String::is_empty) {
+            return invalid("graph/traverse: from must list at least one non-empty id".to_owned());
+        }
+        if command.from.len() > Self::MAX_START_IDS {
+            return invalid(format!(
+                "graph/traverse: from takes at most {} ids, got {}",
+                Self::MAX_START_IDS,
+                command.from.len()
+            ));
+        }
+        if command.max_depth() == 0 || command.max_depth() > Self::MAX_DEPTH {
+            return invalid(format!(
+                "graph/traverse: max_depth must be 1 to {}, got {}",
+                Self::MAX_DEPTH,
+                command.max_depth()
+            ));
+        }
+        if command.max_nodes() == 0 || command.max_nodes() > Self::MAX_NODES {
+            return invalid(format!(
+                "graph/traverse: max_nodes must be 1 to {}, got {}",
+                Self::MAX_NODES,
+                command.max_nodes()
+            ));
+        }
+        check_graph_read_options(
+            "graph/traverse",
+            command.types.as_ref(),
+            command.return_fields.as_ref(),
+            command.with_documents,
+        )?;
+        Ok(command)
+    }
+}
+
+/// One document a traversal reached.
+pub struct TraversedNode {
+    pub id: String,
+    /// Steps from the nearest start document. Start documents have depth 0.
+    pub depth: usize,
+    /// The edge it was first reached by. None for start documents.
+    pub via: Option<GraphEdgeOut>,
+}
+
+pub struct GraphTraverseResponse {
+    /// Start documents first, then by depth, in the order they were reached.
+    pub reached: Vec<TraversedNode>,
+    pub nodes: Vec<(String, DocumentOut)>,
+    pub with_documents: bool,
+    /// The walk stopped at `max_nodes`: more documents are reachable within `max_depth`.
+    pub truncated: bool,
+}
+
+impl ResponseData for GraphTraverseResponse {
+    fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
+        let reached: Vec<OwnedValue> = self
+            .reached
+            .iter()
+            .map(|node| {
+                let mut node_object = Object::new();
+                node_object.insert("id".into(), OwnedValue::from(node.id.clone()));
+                node_object.insert("depth".into(), OwnedValue::from(u64::try_from(node.depth).unwrap_or(u64::MAX)));
+                node_object.insert(
+                    "via".into(),
+                    node.via.as_ref().map_or_else(|| OwnedValue::from(()), GraphEdgeOut::to_json),
+                );
+                OwnedValue::from(node_object)
+            })
+            .collect();
+        let mut reply = Object::new();
+        reply.insert("reached".into(), OwnedValue::from(reached));
+        if self.with_documents {
+            reply.insert("nodes".into(), documents_json(&self.nodes)?);
+        }
+        reply.insert("truncated".into(), OwnedValue::from(self.truncated));
+        Ok(OwnedValue::from(reply))
+    }
+
+    fn extra_fields(&self) -> Vec<(String, OwnedValue)> {
+        vec![("total_hits".to_owned(), json!({ "value": self.reached.len(), "more": self.truncated }))]
+    }
+}
+
+/// `graph/shortest_path`: the shortest path between two documents, counted in edges.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphShortestPathCommand {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub direction: EdgeDirection,
+    /// Only follow edges of these types. None: every type.
+    pub types: Option<Vec<String>>,
+    /// Longest path looked for, in edges.
+    pub max_depth: Option<usize>,
+    #[serde(default)]
+    pub with_documents: bool,
+    pub return_fields: Option<IndexMap<String, bool>>,
+}
+
+impl GraphShortestPathCommand {
+    pub const DEFAULT_MAX_DEPTH: usize = 6;
+    pub const MAX_DEPTH: usize = 10;
+    /// The search gives up after visiting this many documents (both ends together).
+    pub const MAX_VISITED_NODES: usize = 100_000;
+
+    #[must_use]
+    pub fn max_depth(&self) -> usize {
+        self.max_depth.unwrap_or(Self::DEFAULT_MAX_DEPTH)
+    }
+}
+
+impl Command for GraphShortestPathCommand {
+    fn from_json(body: &str) -> Result<Self, CorelamoError> {
+        let command: Self = parse_json_command(body)?;
+        if command.from.is_empty() || command.to.is_empty() {
+            return Err(CorelamoError::InvalidData(
+                "graph/shortest_path: from and to must not be empty".to_owned(),
+            ));
+        }
+        if command.max_depth() == 0 || command.max_depth() > Self::MAX_DEPTH {
+            return Err(CorelamoError::InvalidData(format!(
+                "graph/shortest_path: max_depth must be 1 to {}, got {}",
+                Self::MAX_DEPTH,
+                command.max_depth()
+            )));
+        }
+        check_graph_read_options(
+            "graph/shortest_path",
+            command.types.as_ref(),
+            command.return_fields.as_ref(),
+            command.with_documents,
+        )?;
+        Ok(command)
+    }
+}
+
+pub struct GraphShortestPathResponse {
+    /// The ids along the path, `from` first and `to` last. None: no path within `max_depth`.
+    pub path: Option<Vec<String>>,
+    /// The edges between them, in path order, each with its real direction.
+    pub edges: Vec<GraphEdgeOut>,
+    pub nodes: Vec<(String, DocumentOut)>,
+    pub with_documents: bool,
+    /// False when the search stopped at `MAX_VISITED_NODES`, so `path: null` proves nothing.
+    pub complete: bool,
+}
+
+impl ResponseData for GraphShortestPathResponse {
+    fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
+        let mut reply = Object::new();
+        let path = self.path.as_ref().map_or_else(
+            || OwnedValue::from(()),
+            |path| OwnedValue::from(path.iter().cloned().map(OwnedValue::from).collect::<Vec<_>>()),
+        );
+        reply.insert("path".into(), path);
+        reply.insert("edges".into(), edges_json(&self.edges));
+        if self.with_documents {
+            reply.insert("nodes".into(), documents_json(&self.nodes)?);
+        }
+        reply.insert("complete".into(), OwnedValue::from(self.complete));
+        Ok(OwnedValue::from(reply))
+    }
+}

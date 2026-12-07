@@ -25,7 +25,7 @@ pub(crate) async fn get_policy_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::GetPolicy) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::GetPolicy) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -50,7 +50,7 @@ pub(crate) async fn set_policy_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::SetPolicy) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::SetPolicy) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -89,7 +89,7 @@ pub(crate) async fn get_config_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::GetConfig) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::GetConfig) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -115,7 +115,7 @@ pub(crate) async fn set_config_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::SetConfig) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::SetConfig) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -155,7 +155,7 @@ pub(crate) async fn get_dictionary_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::GetConfig) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::GetConfig) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -181,7 +181,7 @@ pub(crate) async fn set_dictionary_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::SetConfig) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::SetConfig) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     //parse first: a TOML error needs no database
@@ -211,7 +211,7 @@ pub(crate) async fn reset_dictionary_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::SetConfig) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::SetConfig) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let (handle, _gate) = match state.db_write(&db_name).await {
@@ -234,7 +234,7 @@ pub(crate) async fn reindex_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Reindex) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Reindex) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -287,7 +287,7 @@ pub(crate) async fn abort_reindex_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Reindex) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Reindex) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -326,7 +326,7 @@ pub(crate) async fn list_models_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::ListModels) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::ListModels) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let registry = crate::corelamo_settings::model_registry();

@@ -68,21 +68,18 @@ pub(crate) async fn login_handler(
     let password = req.password.clone();
     // Argon2 is slow on purpose: off the async threads, under the read lock, so other
     // requests (which also only read) are not held up
-    let token = match tokio::task::spawn_blocking(move || {
-        let auth = auth.read().map_err(|_| ())?;
-        Ok::<_, ()>(auth.login(&username, &password))
-    })
-    .await
-    {
-        Ok(Ok(token)) => token,
-        _ => {
-            return HttpError::from_corelamo(
-                &CorelamoError::Internal("auth service unavailable".to_owned()),
-                &ctx,
-            )
-            .into_response();
-        }
-    };
+    let Ok(Ok(token)) = tokio::task::spawn_blocking(move || {
+         let auth = auth.read().map_err(|_read_error| ())?;
+         Ok::<_, ()>(auth.login(&username, &password))
+     })
+     .await else {
+             return HttpError::from_corelamo(
+                 &CorelamoError::Internal("auth service unavailable".to_owned()),
+                 &ctx,
+             )
+             .into_response();
+        };
+   
 
     match token {
         Ok(Some(token)) => {
@@ -90,7 +87,7 @@ pub(crate) async fn login_handler(
             HttpOk::with_response("Login successful".to_owned(), resp, &ctx).into_response()
         }
         Ok(None) => HttpError::from_corelamo(
-            &&&CorelamoError::Unauthorized("invalid username or password".to_owned()),
+            &CorelamoError::Unauthorized("invalid username or password".to_owned()),
             &ctx,
         )
         .into_response(),
@@ -123,7 +120,7 @@ pub(crate) async fn list_users_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::ListUsers) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::ListUsers) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -173,7 +170,7 @@ pub(crate) async fn create_user_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::CreateUser) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::CreateUser) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -220,7 +217,7 @@ pub(crate) async fn delete_user_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::DeleteUser) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::DeleteUser) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let mut auth = match state.auth.write().map_err(auth_unavailable) {
@@ -247,7 +244,7 @@ pub(crate) async fn update_user_password_handler(
         }
     };
     if principal.id.0 != username
-        && let Err(e) = check_permission(&state, &principal, Permission::UpdatePwd)
+        && let Err(e) = check_permission(&state, &principal, &Permission::UpdatePwd)
     {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
@@ -295,7 +292,7 @@ pub(crate) async fn update_user_roles_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::UpdateRole) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::UpdateRole) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 

@@ -15,7 +15,7 @@ pub(crate) async fn aggregate_handler(
     State(state): State<AppState>, Path(db_name): Path<String>,
     Extension(ctx): Extension<RequestContext>, Extension(principal): Extension<Principal>, body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Search) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Search) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let (handle, _gate) = match state.db_read(&db_name).await {

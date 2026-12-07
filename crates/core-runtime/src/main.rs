@@ -605,6 +605,14 @@ async fn run() -> io::Result<()> {
         .route(
             "/api/databases/{db_name}/graph/edges",
             post(handlers::graph_edges_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/traverse",
+            post(handlers::graph_traverse_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/shortest_path",
+            post(handlers::graph_shortest_path_handler),
         );
     let protected_routes = if enable_auth {
         protected_routes.layer(from_fn_with_state(

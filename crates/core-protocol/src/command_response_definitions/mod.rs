@@ -14,7 +14,7 @@ mod document_command_def;
 
 pub use aggregate_command_def::{AggregateCommand,AggregateResponse,EdgeFilter,EdgeStep,GroupLevel,MeasureSpec,MeasureValue,RangeSpec};
 pub use search_command_def::{DidYouMeanRequest,Fuzziness, SearchCommand, SearchResponse,SortCommand,HighlightCommand,HighlightFieldOptions,TotalHits,MatchMode,SortMode,SortModifier,SortOrderRequest,SortSpec,InfoWordsRequest};
-pub use graph_command_def::{EdgeList,GraphEdgeOut,GraphEdgesCommand,GraphEdgesResponse,LinkCommand,LinkEdge,EdgeDirection,UnlinkCommand,UnlinkEdge};
+pub use graph_command_def::{EdgeList,GraphEdgeOut,GraphEdgesCommand,GraphEdgesResponse,GraphShortestPathCommand,GraphShortestPathResponse,GraphTraverseCommand,GraphTraverseResponse,LinkCommand,LinkEdge,EdgeDirection,TraversedNode,UnlinkCommand,UnlinkEdge};
 pub use database_command_def::{GetLogsRequest,CreateDatabaseRequest,RenameDatabaseRequest,TimingsRequest,LoginResponse};
 pub use document_command_def::{DocumentIds,RetrieveResponse,LookupCommand,LookupResponse, AnalyzeOptions,AnalyzeRequest,PartialReplaceCommand,PartialReplaceItem};
 

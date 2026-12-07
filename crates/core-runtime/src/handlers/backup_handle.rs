@@ -22,7 +22,7 @@ pub(crate) async fn backup_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::BackupFull) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::BackupFull) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -54,7 +54,7 @@ pub(crate) async fn backup_incremental_handler(
     Extension(principal): Extension<Principal>,
 ) -> Response {
     let log = slog_scope::logger().new(o!("component" => "handlers"));
-    if let Err(e) = check_permission(&state, &principal, Permission::BackupIncremental) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::BackupIncremental) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -103,7 +103,7 @@ pub(crate) async fn list_backups_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::ListBackups) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::ListBackups) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -137,7 +137,7 @@ pub(crate) async fn backup_delete_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::DeleteBackup) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::DeleteBackup) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -180,7 +180,7 @@ pub(crate) async fn backup_restore_handler(
     let id_for_log = backup_id.clone();
     let name_for_log = db_name.clone();
 
-    if let Err(e) = check_permission(&state, &principal, Permission::Restore) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Restore) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 

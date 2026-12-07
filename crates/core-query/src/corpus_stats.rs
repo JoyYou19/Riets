@@ -25,7 +25,7 @@ pub(crate) enum LeafKey {
     Prefix(String),
     Wildcard(String),
     Phrase(Vec<PhraseTerm>),
-    Exact(String),
+    // Exact(String),
 }
 
 /// What a fuzzy leaf expands: one word of the query and how far it may be changed.

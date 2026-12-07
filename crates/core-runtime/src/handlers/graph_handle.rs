@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
-use core_protocol::command_response_definitions::{Command, GraphEdgesCommand, LinkCommand, UnlinkCommand};
+use core_protocol::command_response_definitions::{Command, GraphEdgesCommand, GraphShortestPathCommand, GraphTraverseCommand, LinkCommand, UnlinkCommand};
 use core_protocol::errors::CorelamoError;
 use core_timing::timed;
 
@@ -23,7 +23,7 @@ pub(crate) async fn link_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Upsert) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Upsert) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -68,7 +68,7 @@ pub(crate) async fn unlink_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Delete) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Delete) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -113,7 +113,7 @@ pub(crate) async fn graph_edges_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Lookup) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Lookup) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -138,6 +138,84 @@ pub(crate) async fn graph_edges_handler(
     match handle.graph_edges(&command).await {
         Ok(response) => {
             HttpOk::with_response(format!("{} edge(s)", response.edges.len()), response, &ctx).into_response()
+        }
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
+    }
+}
+#[timed(retrieve_opps)]
+pub(crate) async fn graph_traverse_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Lookup) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let body = match require_body(body) {
+        Ok(b) => b.clone(),
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let command = match GraphTraverseCommand::parse(&body, ctx.format) {
+        Ok(command) => command,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    if !handle.all_running() {
+        return HttpError::from_corelamo(
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &ctx,
+        )
+        .into_response();
+    }
+    match handle.graph_traverse(&command).await {
+        Ok(response) => {
+            HttpOk::with_response(format!("reached {} document(s)", response.reached.len()), response, &ctx).into_response()
+        }
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
+    }
+}
+#[timed(retrieve_opps)]
+pub(crate) async fn graph_shortest_path_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Lookup) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let body = match require_body(body) {
+        Ok(b) => b.clone(),
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let command = match GraphShortestPathCommand::parse(&body, ctx.format) {
+        Ok(command) => command,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    if !handle.all_running() {
+        return HttpError::from_corelamo(
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &ctx,
+        )
+        .into_response();
+    }
+    match handle.graph_shortest_path(&command).await {
+       Ok(response) => {
+            let title = response.path.as_ref().map_or_else(
+                || "no path found".to_owned(),
+                |path| format!("path of {} edge(s)", path.len().saturating_sub(1)),
+            );
+            HttpOk::with_response(title, response, &ctx).into_response()
         }
         Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }

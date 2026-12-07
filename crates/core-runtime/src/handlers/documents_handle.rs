@@ -26,7 +26,7 @@ pub(crate) async fn insert_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Insert) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Insert) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -112,7 +112,7 @@ pub(crate) async fn upsert_document_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Upsert) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Upsert) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -200,7 +200,7 @@ pub(crate) async fn replace_document_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Replace) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Replace) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -291,7 +291,7 @@ pub(crate) async fn partial_replace_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Replace) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Replace) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -367,7 +367,7 @@ pub(crate) async fn delete_document_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Delete) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Delete) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -436,7 +436,7 @@ pub(crate) async fn retrieve_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Retrieve) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Retrieve) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -513,7 +513,7 @@ pub(crate) async fn lookup_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::Lookup) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::Lookup) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -560,7 +560,7 @@ pub(crate) async fn analyze_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::AnalyzeDoc) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::AnalyzeDoc) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
@@ -634,7 +634,7 @@ pub(crate) async fn get_all_fields_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::AllFields) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::AllFields) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 

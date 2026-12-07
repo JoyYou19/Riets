@@ -8,13 +8,15 @@ use ahash::{HashMap, HashMapExt};
 use core_graph::{EdgeOrigin, EdgeView, GraphStore};
 use core_index::document::policy;
 use core_protocol::command_response_definitions::{
-    EdgeDirection, GraphEdgeOut, GraphEdgesCommand, GraphEdgesResponse, LookupCommand, TotalHits,
+    EdgeDirection, GraphEdgeOut, GraphEdgesCommand, GraphEdgesResponse, GraphShortestPathCommand,
+    GraphShortestPathResponse, GraphTraverseCommand, GraphTraverseResponse, LookupCommand, TotalHits,
+    TraversedNode,
 };
 use core_protocol::document_out::DocumentOut;
 use core_protocol::errors::CorelamoError;
 use core_query::resolver::{FieldQuery, resolve_filters};
 use indexmap::IndexMap;
-use moka::ops::compute::Op;
+
 use parking_lot::RwLock;
 use roaring::RoaringTreemap;
 use simd_json::OwnedValue;
@@ -144,8 +146,261 @@ impl ShardManager {
         let lookup_command = LookupCommand { ids, return_fields: return_fields.cloned() };
         Ok(self.lookup(&lookup_command).await?.docs)
     }
+    /// `graph/traverse`: walks breadth first from the start documents, up to `max_depth` steps
+    /// and `max_nodes` documents. Each document is listed once, at the depth it was first
+    /// reached, with the edge it was reached by.
+    pub async fn graph_traverse(&self, command: &GraphTraverseCommand) -> Result<GraphTraverseResponse, CorelamoError> {
+        for shard in &self.shards {
+            shard.ensure_readable()?;
+        }
+        let target_filters = self.graph_where_filters(command.where_filters.as_ref())?;
+        let start_ids = unique_in_request_order(&command.from);
+        let walk = Walk {
+            direction: command.direction,
+            relation_types: command.types.clone(),
+            max_depth: command.max_depth(),
+            max_nodes: command.max_nodes(),
+        };
+        let graph = Arc::clone(&self.graph);
+        let shards = self.shards.clone();
+        let (reached, truncated) = tokio::task::spawn_blocking(move || {
+            let mut target_filter = target_filters
+                .as_ref()
+                .map(|filters| TargetFilter::new(filters, &shards));
+            walk_breadth_first(&graph.read(), &shards, &start_ids, &walk, target_filter.as_mut())
+        })
+        .await
+        .map_err(|error| CorelamoError::Internal(format!("graph traverse panicked: {error}")))?;
+
+        let nodes = if command.with_documents {
+            let reached_ids = reached.iter().map(|node| node.id.clone()).collect();
+            self.graph_documents(reached_ids, command.return_fields.as_ref()).await?
+        } else {
+            Vec::new()
+        };
+        Ok(GraphTraverseResponse { reached, nodes, with_documents: command.with_documents, truncated })
+    }
+    /// `graph/shortest_path`: the shortest path from `from` to `to`, counted in edges, searched
+    /// from both ends at once. Several equally short paths: one of them, the same one each time
+    /// while the graph doesn't change.
+    pub async fn graph_shortest_path(
+        &self,
+        command: &GraphShortestPathCommand,
+    ) -> Result<GraphShortestPathResponse, CorelamoError> {
+        for shard in &self.shards {
+            shard.ensure_readable()?;
+        }
+        let search = PathSearch {
+            from: command.from.clone(),
+            to: command.to.clone(),
+            direction: command.direction,
+            relation_types: command.types.clone(),
+            max_depth: command.max_depth(),
+        };
+        let graph = Arc::clone(&self.graph);
+        let shards = self.shards.clone();
+        let (found_path, complete) =
+            tokio::task::spawn_blocking(move || find_shortest_path(&graph.read(), &shards, &search))
+                .await
+                .map_err(|error| CorelamoError::Internal(format!("graph shortest path panicked: {error}")))?;
+
+        let (path, edges) = match found_path {
+            Some((path_ids, path_edges)) => (Some(path_ids), path_edges.into_iter().map(edge_out).collect()),
+            None => (None, Vec::new()),
+        };
+        let nodes = match (&path, command.with_documents) {
+            (Some(path_ids), true) => self.graph_documents(path_ids.clone(), command.return_fields.as_ref()).await?,
+            _ => Vec::new(),
+        };
+        Ok(GraphShortestPathResponse { path, edges, nodes, with_documents: command.with_documents, complete })
+    }
+}
+/// What `graph/traverse` follows, and how far.
+struct Walk {
+    direction: EdgeDirection,
+    relation_types: Option<Vec<String>>,
+    max_depth: usize,
+    max_nodes: usize,
 }
 
+/// Breadth first from `start_ids`. Returns the documents reached (start documents first, at
+/// depth 0) and whether `max_nodes` cut the walk short.
+fn walk_breadth_first(
+    graph: &GraphStore,
+    shards: &[ShardHandle],
+    start_ids: &[String],
+    walk: &Walk,
+    mut target_filter: Option<&mut TargetFilter<'_>>,
+) -> (Vec<TraversedNode>, bool) {
+    let mut reached: Vec<TraversedNode> = start_ids
+        .iter()
+        .map(|start_id| TraversedNode { id: start_id.clone(), depth: 0, via: None })
+        .collect();
+    let mut visited: HashSet<String> = start_ids.iter().cloned().collect();
+    let mut frontier: Vec<String> = start_ids.to_vec();
+    let mut reached_count: usize = 0;
+
+    for depth in 1..=walk.max_depth {
+        let mut next_frontier = Vec::new();
+        for node_id in &frontier {
+            // a placeholder reached on the way is listed but not walked through; start
+            // documents are always expanded, since they were asked for
+            if depth > 1 && !document_exists(shards, node_id) {
+                continue;
+            }
+            let mut edges = edges_of(graph, node_id, walk.direction, walk.relation_types.as_deref());
+            sort_edges(&mut edges);
+            for edge in edges {
+                if visited.contains(&edge.other_id) {
+                    continue;
+                }
+                if let Some(filter) = target_filter.as_mut()
+                    && !filter.passes(&edge.other_id)
+                {
+                    continue;
+                }
+                if reached_count >= walk.max_nodes {
+                    return (reached, true);
+                }
+                let other_id = edge.other_id.clone();
+                visited.insert(other_id.clone());
+                next_frontier.push(other_id.clone());
+                reached.push(TraversedNode { id: other_id, depth, via: Some(edge_out(edge)) });
+                reached_count += 1;
+            }
+        }
+        if next_frontier.is_empty() {
+            break;
+        }
+        frontier = next_frontier;
+    }
+    (reached, false)
+}
+/// What `graph/shortest_path` looks for.
+struct PathSearch {
+    from: String,
+    to: String,
+    direction: EdgeDirection,
+    relation_types: Option<Vec<String>>,
+    max_depth: usize,
+}
+
+/// One end of a two-ended search: every node it reached, with its distance from this end and
+/// the node and edge it was reached from.
+struct SearchSide {
+    origin: String,
+    direction: EdgeDirection,
+    reached: HashMap<String, (usize, Option<(String, FoundEdge)>)>,
+    frontier: Vec<String>,
+    depth: usize,
+}
+
+impl SearchSide {
+    fn new(origin: &str, direction: EdgeDirection) -> Self {
+        let mut reached = HashMap::new();
+        reached.insert(origin.to_owned(), (0, None));
+        Self { origin: origin.to_owned(), direction, reached, frontier: vec![origin.to_owned()], depth: 0 }
+    }
+
+    fn distance_to(&self, node_id: &str) -> usize {
+        self.reached.get(node_id).map_or(usize::MAX, |(distance, _)| *distance)
+    }
+}
+
+/// Searches from both ends, always growing the smaller frontier by one whole level. Returns
+/// the path (ids and edges) or None, and whether the search was complete: false when it gave
+/// up at `MAX_VISITED_NODES`, so None doesn't prove there is no path.
+fn find_shortest_path(
+    graph: &GraphStore,
+    shards: &[ShardHandle],
+    search: &PathSearch,
+) -> (Option<(Vec<String>, Vec<FoundEdge>)>, bool) {
+    if search.from == search.to {
+        return (Some((vec![search.from.clone()], Vec::new())), true);
+    }
+    if graph.node_key(&search.from).is_none() || graph.node_key(&search.to).is_none() {
+        return (None, true); // one end has no edges at all
+    }
+    let mut forward = SearchSide::new(&search.from, search.direction);
+    let mut backward = SearchSide::new(&search.to, reversed(search.direction));
+    let mut visited_count: usize = 2;
+
+    while forward.depth + backward.depth < search.max_depth {
+        let grow_forward = forward.frontier.len() <= backward.frontier.len();
+        let (growing, other_side) = if grow_forward { (&mut forward, &backward) } else { (&mut backward, &forward) };
+        growing.depth += 1;
+        let mut next_frontier = Vec::new();
+        let mut meeting_nodes = Vec::new();
+        for node_id in std::mem::take(&mut growing.frontier) {
+            if node_id != growing.origin && !document_exists(shards, &node_id) {
+                continue; // never walk through a placeholder
+            }
+            let mut edges = edges_of(graph, &node_id, growing.direction, search.relation_types.as_deref());
+            sort_edges(&mut edges);
+            for edge in edges {
+                if growing.reached.contains_key(&edge.other_id) {
+                    continue;
+                }
+                let other_id = edge.other_id.clone();
+                if other_side.reached.contains_key(&other_id)
+                    && (other_id == other_side.origin || document_exists(shards, &other_id))
+                {
+                    meeting_nodes.push(other_id.clone());
+                }
+                growing.reached.insert(other_id.clone(), (growing.depth, Some((node_id.clone(), edge))));
+                next_frontier.push(other_id);
+                visited_count += 1;
+            }
+            if visited_count > GraphShortestPathCommand::MAX_VISITED_NODES {
+                return (None, false);
+            }
+        }
+        // finish the whole level first: of the meetings found in it, the shortest one wins
+        let best_meeting = meeting_nodes
+            .into_iter()
+            .min_by_key(|meeting| forward.distance_to(meeting).saturating_add(backward.distance_to(meeting)));
+        if let Some(meeting) = best_meeting {
+            return (Some(join_path(forward, backward, &meeting)), true);
+        }
+        if next_frontier.is_empty() {
+            return (None, true); // this end can't reach anything new: there is no path
+        }
+        let growing = if grow_forward { &mut forward } else { &mut backward };
+        growing.frontier = next_frontier;
+    }
+    (None, true)
+}
+
+/// The path through `meeting`: back from it to `from` on the forward side, then on from it to
+/// `to` on the backward side. Every edge keeps its real direction.
+fn join_path(mut forward: SearchSide, mut backward: SearchSide, meeting: &str) -> (Vec<String>, Vec<FoundEdge>) {
+    let mut path_ids = vec![meeting.to_owned()];
+    let mut path_edges = Vec::new();
+    let mut current = meeting.to_owned();
+    while let Some((_, Some((previous, edge)))) = forward.reached.remove(&current) {
+        path_ids.push(previous.clone());
+        path_edges.push(edge);
+        current = previous;
+    }
+    path_ids.reverse();
+    path_edges.reverse();
+    let mut current = meeting.to_owned();
+    while let Some((_, Some((next, edge)))) = backward.reached.remove(&current) {
+        path_ids.push(next.clone());
+        path_edges.push(edge);
+        current = next;
+    }
+    (path_ids, path_edges)
+}
+
+/// The direction the search from the `to` end follows: edges walked backwards.
+const fn reversed(direction: EdgeDirection) -> EdgeDirection {
+    match direction {
+        EdgeDirection::Out => EdgeDirection::In,
+        EdgeDirection::In => EdgeDirection::Out,
+        EdgeDirection::Both => EdgeDirection::Both,
+    }
+}
 /// `where` on the document at the far end of an edge. E ach shard's passing documents are read
 /// once, from one snapshot, the first time a document on that shard is checked.
 struct TargetFilter<'a> {

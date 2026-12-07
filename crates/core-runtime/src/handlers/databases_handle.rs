@@ -28,7 +28,7 @@ pub(crate) async fn list_databases_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::ListDatabases) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::ListDatabases) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -75,7 +75,7 @@ pub(crate) async fn create_database_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::CreateDatabase) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::CreateDatabase) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -191,7 +191,7 @@ pub(crate) async fn delete_database_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::DeleteDatabase) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::DeleteDatabase) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -306,7 +306,7 @@ pub(crate) async fn rename_database_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::RenameDatabase) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::RenameDatabase) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -496,7 +496,7 @@ pub(crate) async fn start_database_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::StartDB) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::StartDB) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -520,7 +520,7 @@ pub(crate) async fn stop_database_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::StopDB) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::StopDB) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -544,7 +544,7 @@ pub(crate) async fn restart_database_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::RestartDB) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::RestartDB) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 
@@ -570,7 +570,7 @@ pub(crate) async fn clear_database_handler(
     Extension(ctx): Extension<RequestContext>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
-    if let Err(e) = check_permission(&state, &principal, Permission::ClearDB) {
+    if let Err(e) = check_permission(&state, &principal, &Permission::ClearDB) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
 

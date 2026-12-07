@@ -21,7 +21,9 @@ pub(crate) use auth_handle::{create_user_handler, delete_user_handler, list_user
 pub(crate) use backup_handle::{backup_delete_handler, backup_handler, backup_incremental_handler, backup_restore_handler, list_backups_handler};
 pub(crate) use databases_handle::{clear_database_handler, create_database_handler, delete_database_handler, list_databases_handler, rename_database_handler, restart_database_handler, start_database_handler, stop_database_handler};
 pub(crate) use documents_handle::{analyze_handler, delete_document_handler, get_all_fields_handler, insert_handler, lookup_handler, partial_replace_handler, replace_document_handler, retrieve_handler, upsert_document_handler};
-pub(crate) use graph_handle::{graph_edges_handler, link_handler, unlink_handler};
+pub(crate) use graph_handle::{
+    graph_edges_handler, graph_shortest_path_handler, graph_traverse_handler, link_handler, unlink_handler,
+};
 pub(crate) use monitoring_handle::{clear_logs_handler, disk_usage_handler, get_logs_handler, prometheus_metrics_handler, stats_handler, timings_handler};
 pub(crate) use search_handle::{did_you_mean_handler, info_words_handler, search_handler};
 pub(crate) use settings_handle::{abort_reindex_handler, get_config_handler, get_dictionary_handler, get_policy_handler, list_models_handler, reindex_handler, reset_dictionary_handler, set_config_handler, set_dictionary_handler, set_policy_handler};
@@ -39,7 +41,7 @@ fn require_body(body: String) -> Result<String, CorelamoError> {
 fn check_permission(
     state: &AppState,
     principal: &Principal,
-    permission: Permission,
+    permission: &Permission,
 ) -> Result<(), CorelamoError> {
     let auth = state
         .auth
