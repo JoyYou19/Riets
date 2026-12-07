@@ -26,10 +26,12 @@ fn rebuild_graph_from(
 ) -> Result<(), CorelamoError> {
     let mut graph = graph.write();
     *graph = journal.load()?;
+    
     let _skipped_documents: usize = shared_states
         .iter()
         .map(|shared| graph_relationships::load_shard(&mut graph, shared))
         .sum();
+    drop(graph);
     Ok(())
 }
 impl ShardManager {

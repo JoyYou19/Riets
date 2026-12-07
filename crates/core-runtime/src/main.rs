@@ -242,6 +242,36 @@ async fn shutdown_signal() {
     warn!(log, "Shutting down gracefully..."; "shutdown_signal" => %reason);
 }
 
+/// Raises this process's open-file limit (`ulimit -n`) as far as the system allows. macOS starts
+/// processes at 256, far too few for a database: index segments, WALs, backups and document
+/// reads all hold files. Returns the limit in force afterwards.
+#[cfg(unix)]
+fn raise_open_file_limit() -> std::io::Result<u64> {
+    let mut limits = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit only writes into the struct it is given, which lives on this stack
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limits) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // macOS refuses a soft limit above kern.maxfilesperproc even when the hard limit is
+    // "unlimited", so try the hard limit first, then smaller common values
+    for wanted_limit in [limits.rlim_max, 1_048_576, 65_536, 10_240] {
+        if wanted_limit <= limits.rlim_cur || wanted_limit > limits.rlim_max {
+            continue;
+        }
+        let raised = libc::rlimit { rlim_cur: wanted_limit, rlim_max: limits.rlim_max };
+        // SAFETY: setrlimit only reads the struct it is given
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) } == 0 {
+            return Ok(u64::from(wanted_limit));
+        }
+    }
+    Ok(u64::from(limits.rlim_cur))
+}
+
+#[cfg(not(unix))]
+fn raise_open_file_limit() -> std::io::Result<u64> {
+    Ok(0)
+}
+
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -289,6 +319,10 @@ async fn run() -> io::Result<()> {
     let (log, _guard) = logger::program_logger(&root_path);
     let _slog_guard = slog_scope::set_global_logger(log.clone());
     info!(log, "Riets activated");
+    match raise_open_file_limit() {
+        Ok(open_file_limit) => info!(log, "open file limit"; "limit" => open_file_limit),
+        Err(e) => warn!(log, "could not raise the open file limit"; "error" => %e),
+    }
 
     //held until the process exits; must be taken before any database file is touched
     let _root_lock = lock_root(&root_path).inspect_err(|e| {

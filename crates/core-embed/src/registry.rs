@@ -228,6 +228,7 @@ impl ModelRegistry {
             .map(|(id, _)| *id)
             .collect();
         ids.sort_unstable();
+        drop(loaded);
         ids
     }
 }

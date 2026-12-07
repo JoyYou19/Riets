@@ -2,7 +2,9 @@ use std::io;
 use std::sync::atomic::AtomicU64;
 use std::{path::PathBuf, sync::Arc, sync::atomic::AtomicBool};
 
-use core_storage::binary_store::{DocLocation, ExternalId, doc_cache_weigher, read_document_at_path};
+use core_storage::binary_store::{
+    DocLocation, ExternalId, doc_cache_weigher, read_document_at_path, read_documents_at_path,
+};
 use core_timing::timed;
 use dashmap::DashMap;
 
@@ -62,6 +64,45 @@ impl SharedShardState {
     }
 
     #[timed(retrieve_opps)]
+    /// Several documents at once, in the order of `external_ids`; None = no such document.
+    /// Cached ones come from the cache; every miss is read in one blocking task that opens each
+    /// segment file once. Use this rather than many `get_document` calls: those open one file
+    /// per document at the same time and can run out of file handles.
+    pub async fn get_documents(&self, external_ids: Vec<String>) -> io::Result<Vec<Option<StoredDocument>>> {
+        let mut documents: Vec<Option<StoredDocument>> = vec![None; external_ids.len()];
+        let mut misses: Vec<(usize, (u32, u64))> = Vec::new();
+        for (position, external_id) in external_ids.iter().enumerate() {
+            if let Some(cached) = self.docs.get(external_id) {
+                if let Some(slot) = documents.get_mut(position) {
+                    *slot = Some(cached);
+                }
+                continue;
+            }
+            if let Some(location) = self.locations.get(external_id.as_str()).map(|entry| *entry.value()) {
+                misses.push((position, (location.segment, location.offset)));
+            }
+        }
+        if misses.is_empty() {
+            return Ok(documents);
+        }
+
+        let path = self.root.join("documents");
+        let locations: Vec<(u32, u64)> = misses.iter().map(|(_, location)| *location).collect();
+        let read_documents = task::spawn_blocking(move || read_documents_at_path(&path, &locations))
+            .await
+            .map_err(|e| io::Error::other(format!("disk read task panicked: {e}")))??;
+
+        for ((position, _), document) in misses.into_iter().zip(read_documents) {
+            if let Some(external_id) = external_ids.get(position) {
+                self.docs.insert(external_id.clone(), document.clone());
+            }
+            if let Some(slot) = documents.get_mut(position) {
+                *slot = Some(document);
+            }
+        }
+        Ok(documents)
+    }
+
     pub async fn get_document(&self, external_id: &str) -> io::Result<Option<StoredDocument>> {
         if let Some(doc) = self.docs.get(external_id) {
             return Ok(Some(doc));

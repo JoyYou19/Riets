@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use core_graph::{EmbeddedEdge, GraphError, GraphStore};
 use core_protocol::errors::CorelamoError;
-use core_storage::{binary_store::read_document_at_path, search_database::DocumentInput};
+use core_storage::{
+    binary_store::{read_document_at_path, read_documents_at_path},
+    search_database::DocumentInput,
+};
 use simd_json::{OwnedValue, prelude::*};
 
 use crate::shared_state::SharedShardState;
@@ -122,35 +125,60 @@ pub fn remove_relationships(graph: &mut GraphStore, document_id: &str) -> Result
     graph.set_embedded(document_id, Vec::new())
 }
 
+/// Documents read per batch by `load_shard`, so memory stays bounded on a large shard.
+const LOAD_BATCH_DOCUMENTS: usize = 10_000;
+
 /// Adds the relationships of every stored document of one shard to the graph.
 /// Returns how many documents were skipped because they couldn't be read or were invalid.
+///
+/// Documents are read in batches, each segment file once and in offset order. A document
+/// whose bytes don't contain `relationships` is not parsed at all, so a database that doesn't
+/// use the graph costs one sequential read of its documents.
 pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
     let documents_directory = shared.root.join("documents");
-    let locations: Vec<_> = shared
+    let mut located_documents: Vec<_> = shared
         .locations
         .iter()
         .map(|entry| (Arc::clone(entry.key()), *entry.value()))
         .collect();
+    located_documents.sort_unstable_by_key(|(_, location)| (location.segment, location.offset));
+    let field_name = RELATIONSHIPS_FIELD.as_bytes();
     let mut skipped_documents = 0;
-    for (document_id, location) in locations {
-        let Ok(stored) =
-            read_document_at_path(&documents_directory, location.segment, location.offset)
-        else {
-            skipped_documents += 1;
-            continue;
+    for batch in located_documents.chunks(LOAD_BATCH_DOCUMENTS) {
+        let batch_locations: Vec<(u32, u64)> =
+            batch.iter().map(|(_, location)| (location.segment, location.offset)).collect();
+        let stored_documents: Vec<std::io::Result<_>> = match read_documents_at_path(&documents_directory, &batch_locations) {
+            Ok(stored_documents) => stored_documents.into_iter().map(Ok).collect(),
+            // one unreadable document: read this batch one by one so only it is skipped
+            Err(_batch_error) => batch
+                .iter()
+                .map(|(_, location)| read_document_at_path(&documents_directory, location.segment, location.offset))
+                .collect::<Vec<_>>(),
         };
-        let mut source = stored.source.to_vec();
-        let Ok(document) = simd_json::to_owned_value(&mut source) else {
-            skipped_documents += 1;
-            continue;
-        };
-        let applied = read_relationships(&document_id, &document, usize::MAX)
-            .is_ok_and(|field| apply_relationships(graph, &document_id, &field).is_ok());
-        if !applied {
-            skipped_documents += 1;
+        for ((document_id, _), stored) in batch.iter().zip(stored_documents) {
+            let Ok(stored) = stored else {
+                skipped_documents += 1;
+                continue;
+            };
+            if !stored.source.windows(field_name.len()).any(|window| window == field_name) {
+                continue; // no relationships: nothing to add
+            }
+            if !apply_stored_relationships(graph, document_id, &stored.source) {
+                skipped_documents += 1;
+            }
         }
     }
     skipped_documents
+}
+
+/// Parses one stored document and adds its relationships. False when it can't be used.
+fn apply_stored_relationships(graph: &mut GraphStore, document_id: &str, source: &[u8]) -> bool {
+    let mut source = source.to_vec();
+    let Ok(document) = simd_json::to_owned_value(&mut source) else {
+        return false;
+    };
+    read_relationships(document_id, &document, usize::MAX)
+        .is_ok_and(|field| apply_relationships(graph, document_id, &field).is_ok())
 }
 /// The `relationships` of each document about to be written, in request order. A bad list
 /// fails the whole request before anything is stored.

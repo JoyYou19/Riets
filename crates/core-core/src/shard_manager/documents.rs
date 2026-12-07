@@ -339,6 +339,7 @@ impl ShardManager {
             updated.save(&self.root)?;
             *guard = updated;
         }
+        drop(guard);
         Ok(())
     }
 

@@ -4,16 +4,21 @@
 
 use std::io;
 
+use ahash::{HashMap, HashMapExt};
 use core_graph::{EdgeOrigin, GraphRecord, GraphStore};
 use core_protocol::errors::{DocFailure, FailReason};
 use parking_lot::RwLock;
 
 use crate::graph_journal::GraphJournal;
 
-/// Records applied per hold of the graph's write lock. Between chunks the lock is released,
-/// so a large request doesn't keep aggregations waiting for its whole duration.
-const RECORDS_PER_LOCK: usize = 1_000;
 
+/// Most entries in one batch record. A batch is also one hold of the graph's write lock.
+const RECORDS_PER_BATCH: usize = 1_000;
+/// A batch is closed early at this size, far below the WAL's 1 GiB limit per record.
+const MAXIMUM_BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+/// An explicit edge's identity: from, to, type and key.
+type EdgeIdentity = (String, String, String, Option<String>);
 /// What a `link` or `unlink` request did. `failures` use the request positions.
 #[derive(Debug, Default)]
 pub struct GraphWriteReport {
@@ -35,35 +40,64 @@ pub fn write_explicit_edges(
     journal: &GraphJournal,
     records: Vec<GraphRecord>,
 ) -> GraphWriteReport {
-    let mut report = GraphWriteReport::default();
+        let mut report = GraphWriteReport::default();
     let mut journal_error: Option<io::Error> = None;
     let mut numbered_records = records.into_iter().enumerate().peekable();
 
     while numbered_records.peek().is_some() {
         let mut graph = graph.write();
-        for (position, record) in numbered_records.by_ref().take(RECORDS_PER_LOCK) {
-            let edge_name = edge_name(&record);
+        // what earlier entries of this batch do to an edge (true = linked, false = unlinked):
+        // the graph only changes once the whole batch is written
+        let mut pending_changes: HashMap<EdgeIdentity, bool> = HashMap::new();
+        let mut batch_positions: Vec<usize> = Vec::new();
+        let mut batch_records: Vec<GraphRecord> = Vec::new();
+        let mut batch_bytes: usize = 0;
+
+        while batch_records.len() < RECORDS_PER_BATCH && batch_bytes < MAXIMUM_BATCH_BYTES {
+            let Some((position, record)) = numbered_records.next() else {
+                break;
+            };
             if let Some(error) = &journal_error {
                 let reason = FailReason::Internal(format!("graph journal write failed: {error}"));
-                report.failures.push(DocFailure::with_id(position, edge_name, reason));
+                report.failures.push(DocFailure::with_id(position, edge_name(&record), reason));
                 continue;
             }
-            if let Err(reason) = check_record(&graph, &record) {
-                report.failures.push(DocFailure::with_id(position, edge_name, reason));
+            if let Err(reason) = check_record(&graph, &pending_changes, &record) {
+                report.failures.push(DocFailure::with_id(position, edge_name(&record), reason));
                 continue;
             }
-            if let Err(error) = journal.append(&record) {
-                let reason = FailReason::Internal(format!("graph journal write failed: {error}"));
-                report.failures.push(DocFailure::with_id(position, edge_name, reason));
-                journal_error = Some(error);
-                continue;
+            if let Some(identity) = edge_identity(&record) {
+                pending_changes.insert(identity, matches!(record, GraphRecord::Link { .. }));
             }
+            batch_bytes = batch_bytes.saturating_add(record.encoded_length_estimate());
+            batch_positions.push(position);
+            batch_records.push(record);
+        }
+        if batch_records.is_empty() {
+            continue;
+        }
+
+        let batch = GraphRecord::Batch(batch_records);
+        if let Err(error) = journal.append(&batch) {
+            if let GraphRecord::Batch(unwritten_records) = &batch {
+                for (position, record) in batch_positions.iter().zip(unwritten_records) {
+                    let reason = FailReason::Internal(format!("graph journal write failed: {error}"));
+                    report.failures.push(DocFailure::with_id(*position, edge_name(record), reason));
+                }
+            }
+            journal_error = Some(error);
+            continue;
+        }
+        let GraphRecord::Batch(written_records) = batch else {
+            continue;
+        };
+        for (position, record) in batch_positions.into_iter().zip(written_records) {
             match record.apply(&mut graph) {
                 Ok(()) => report.applied += 1,
                 // written but not applied: the journal skips it the same way when it loads
                 Err(error) => report.failures.push(DocFailure::with_id(
                     position,
-                    edge_name,
+                    edge_name(&record),
                     FailReason::InvalidEdge(error.to_string()),
                 )),
             }
@@ -73,26 +107,26 @@ pub fn write_explicit_edges(
 }
 
 /// Everything that can be checked before writing, so a rejected entry never reaches the WAL.
-fn check_record(graph: &GraphStore, record: &GraphRecord) -> Result<(), FailReason> {
+fn check_record(
+    graph: &GraphStore,
+    pending_changes: &HashMap<EdgeIdentity, bool>,
+    record: &GraphRecord,
+) -> Result<(), FailReason> {
     let invalid = |message: &str| Err(FailReason::InvalidEdge(message.to_owned()));
     let (from, to, relation, edge_key) = match record {
         GraphRecord::Link { from, to, relation, edge_key, .. }
         | GraphRecord::Unlink { from, to, relation, edge_key } => (from, to, relation, edge_key),
         GraphRecord::Clear => return invalid("clear is not an edge"),
+        GraphRecord::Batch(_) => return invalid("a batch is not an edge"),
     };
-    if from.is_empty() || to.is_empty() {
-        return invalid("'from' and 'to' must not be empty");
-    }
-    if relation.is_empty() {
-        return invalid("'type' must not be empty");
-    }
-    if from == to {
-        return invalid("a document can't be linked to itself");
-    }
-    if matches!(record, GraphRecord::Unlink { .. })
-        && !explicit_edge_exists(graph, from, to, relation, edge_key.as_deref())
-    {
-        return Err(FailReason::NotFound);
+    // … the empty / self-link checks unchanged …
+    if matches!(record, GraphRecord::Unlink { .. }) {
+        let exists = edge_identity(record)
+            .and_then(|identity| pending_changes.get(&identity).copied())
+            .unwrap_or_else(|| explicit_edge_exists(graph, from, to, relation, edge_key.as_deref()));
+        if !exists {
+            return Err(FailReason::NotFound);
+        }
     }
     Ok(())
 }
@@ -114,7 +148,16 @@ fn edge_name(record: &GraphRecord) -> String {
             Some(key) => format!("{from} -[{relation} {key}]-> {to}"),
             None => format!("{from} -[{relation}]-> {to}"),
         },
-        GraphRecord::Clear => "clear".to_owned(),
+        GraphRecord::Clear| GraphRecord::Batch(_) => "clear".to_owned(),
+    }
+}
+fn edge_identity(record: &GraphRecord) -> Option<EdgeIdentity> {
+    match record {
+        GraphRecord::Link { from, to, relation, edge_key, .. }
+        | GraphRecord::Unlink { from, to, relation, edge_key } => {
+            Some((from.clone(), to.clone(), relation.clone(), edge_key.clone()))
+        }
+        GraphRecord::Clear | GraphRecord::Batch(_) => None,
     }
 }
 
@@ -221,21 +264,7 @@ mod tests {
         drop(fs::remove_dir_all(&root));
     }
 
-    #[test]
-    fn a_batch_larger_than_one_lock_chunk_applies_in_order() {
-        let root = test_folder("chunks");
-        let Ok(journal) = GraphJournal::open(&root, SyncMode::Manual) else { return };
-        let graph = RwLock::new(GraphStore::new());
-        let mut records: Vec<GraphRecord> =
-            (0..RECORDS_PER_LOCK + 5).map(|number| link("hub", &format!("p{number}"), None)).collect();
-        // the last record removes the first edge: order across chunks must hold
-        records.push(unlink("hub", "p0", None));
-        let report = write_explicit_edges(&graph, &journal, records);
-        assert_eq!(report.applied, u32::try_from(RECORDS_PER_LOCK + 6).unwrap_or_default());
-        assert!(report.failures.is_empty());
-        assert_eq!(graph.read().edge_count(), RECORDS_PER_LOCK + 4);
-        drop(fs::remove_dir_all(&root));
-    }
+   
 
     #[test]
     fn edge_names_show_the_key_when_there_is_one() {

@@ -161,40 +161,28 @@ impl<'a> TargetFilter<'a> {
     }
 }
 
-/// Copies each requested document's edges out of the graph under one read lock, so every
-/// document is read from the same state of the graph.
-fn copy_edges(
-    graph: &RwLock<GraphStore>,
-    requested_ids: &[String],
-    direction: EdgeDirection,
-    relation_types: Option<&[String]>,
-) -> Vec<Vec<FoundEdge>> {
+
+fn copy_edges(graph: &RwLock<GraphStore>, requested_ids: &[String], direction: EdgeDirection,
+              relation_types: Option<&[String]>) -> Vec<Vec<FoundEdge>> {
     let graph = graph.read();
-    requested_ids
-        .iter()
-        .map(|document_id| {
-            let mut found_edges = Vec::new();
-            if matches!(direction, EdgeDirection::Out | EdgeDirection::Both) {
-                found_edges.extend(
-                    graph
-                        .outgoing(document_id, None)
-                        .iter()
-                        .filter(|edge| is_wanted_type(edge.relation, relation_types))
-                        .map(|edge| found_edge(edge, document_id, edge.other_id)),
-                );
-            }
-            if matches!(direction, EdgeDirection::In | EdgeDirection::Both) {
-                found_edges.extend(
-                    graph
-                        .incoming(document_id, None)
-                        .iter()
-                        .filter(|edge| is_wanted_type(edge.relation, relation_types))
-                        .map(|edge| found_edge(edge, edge.other_id, document_id)),
-                );
-            }
-            found_edges
-        })
-        .collect()
+    requested_ids.iter().map(|document_id| edges_of(&graph, document_id, direction, relation_types)).collect()
+}
+
+/// One document's edges in `direction`, of the wanted types, copied out of the graph.
+fn edges_of(graph: &GraphStore, document_id: &str, direction: EdgeDirection,
+            relation_types: Option<&[String]>) -> Vec<FoundEdge> {
+    let mut found_edges = Vec::new();
+    if matches!(direction, EdgeDirection::Out | EdgeDirection::Both) {
+        found_edges.extend(graph.outgoing(document_id, None).iter()
+            .filter(|edge| is_wanted_type(edge.relation, relation_types))
+            .map(|edge| found_edge(edge, document_id, edge.other_id)));
+    }
+    if matches!(direction, EdgeDirection::In | EdgeDirection::Both) {
+        found_edges.extend(graph.incoming(document_id, None).iter()
+            .filter(|edge| is_wanted_type(edge.relation, relation_types))
+            .map(|edge| found_edge(edge, edge.other_id, document_id)));
+    }
+    found_edges
 }
 
 fn found_edge(edge: &EdgeView<'_>, from: &str, to: &str) -> FoundEdge {

@@ -31,7 +31,6 @@ use core_timing::timed;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use indexmap::IndexMap;
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
 
 use crate::DatabaseOptions;
 use crate::metrics::DbStats;
@@ -679,23 +678,13 @@ impl ShardHandle {
     ) -> Result<Vec<(String, Option<StoredDocument>)>, CorelamoError> {
         self.ensure_readable()?;
 
-        let mut set = JoinSet::new();
-        for (i, id) in ids.iter().enumerate() {
-            let shared = Arc::clone(&self.shared);
-            let id = id.clone();
-            set.spawn(async move { (i, shared.get_document(&id).await) });
-        }
-
-        let mut slots: Vec<Option<(String, Option<StoredDocument>)>> = vec![None; ids.len()];
-        while let Some(outcome) = set.join_next().await {
-            let (i, res) = outcome.map_err(|je| {
-                CorelamoError::Internal(format!("get document task panicked: {je}"))
-            })?;
-            let doc = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
-            slots[i] = Some((ids[i].clone(), doc));
-        }
-
-        Ok(slots.into_iter().flatten().collect())
+        // one batched read: a task per id would open one file per document at the same time
+        let documents = self
+            .shared
+            .get_documents(ids.to_vec())
+            .await
+            .map_err(|e| CorelamoError::Internal(e.to_string()))?;
+        Ok(ids.iter().cloned().zip(documents).collect())
     }
 
     pub fn get_logs_direct(
@@ -722,19 +711,12 @@ impl ShardHandle {
     ) -> Result<LookupResponse, CorelamoError> {
         self.ensure_readable()?;
 
-        let mut set = JoinSet::new();
-        for (i, id) in ids.iter().enumerate() {
-            let shared = Arc::clone(&self.shared);
-            let id = id.clone();
-            set.spawn(async move { (i, shared.get_document(&id).await) });
-        }
-
-        let mut docs: Vec<Option<StoredDocument>> = vec![None; ids.len()];
-        while let Some(outcome) = set.join_next().await {
-            let (i, res) = outcome
-                .map_err(|je| CorelamoError::Internal(format!("lookup task panicked: {je}")))?;
-            docs[i] = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
-        }
+        // one batched read: a task per id would open one file per document at the same time
+        let docs = self
+            .shared
+            .get_documents(ids.to_vec())
+            .await
+            .map_err(|e| CorelamoError::Internal(e.to_string()))?;
 
         let mut found = Vec::new();
         let mut not_found = Vec::new();
@@ -775,21 +757,22 @@ impl ShardHandle {
             })
             .collect();
 
-        //fetch every document concurrently
-        let mut set = JoinSet::new();
-        for (i, external_id) in external_ids.into_iter().enumerate() {
-            let Some(external_id) = external_id else {
-                continue;
-            };
-            let shared = Arc::clone(&self.shared);
-            set.spawn(async move { (i, shared.get_document(&external_id).await) });
-        }
-
+        // every document of the page in one batched read
+        let (hit_positions, wanted_ids): (Vec<usize>, Vec<String>) = external_ids
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, external_id)| external_id.map(|external_id| (position, external_id.to_string())))
+            .unzip();
+        let found_documents = self
+            .shared
+            .get_documents(wanted_ids)
+            .await
+            .map_err(|e| CorelamoError::Internal(e.to_string()))?;
         let mut docs: Vec<Option<StoredDocument>> = vec![None; hits.len()];
-        while let Some(outcome) = set.join_next().await {
-            let (i, res) = outcome
-                .map_err(|e| CorelamoError::Internal(format!("resolve task panicked: {e}")))?;
-            docs[i] = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
+        for (position, document) in hit_positions.into_iter().zip(found_documents) {
+            if let Some(slot) = docs.get_mut(position) {
+                *slot = document;
+            }
         }
 
         //projection on a blocking pool

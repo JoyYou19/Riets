@@ -102,11 +102,13 @@ impl Embedder {
     pub fn lease(&self) -> io::Result<EmbedLease<'_>> {
         if let Some(lease) = self.try_lease()? {
             return Ok(lease);
+            
         }
         let first = self
             .bulk
             .first()
             .ok_or_else(|| io::Error::other("embedding model has no instances"))?;
+        
         Ok(EmbedLease {
             owner: self,
             model: lock_model(first),
