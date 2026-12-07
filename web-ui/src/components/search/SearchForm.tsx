@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { FUZZINESS, type QueryNode } from "../../types/search";
 import {
   childrenOf,
@@ -136,9 +136,6 @@ interface QueryBoxProps {
 function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxProps) {
   const id = useId();
   const kind = kindOf(query);
-  const [text, setText]=useState("");
-  const debounced = useDebounce(text, 300);
-  const suggestions = useDidYouMean(db_name, {value: debounced});
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -176,19 +173,14 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
             <label htmlFor={`${id}-text`} className="sr-only">
               Search text
             </label>
-            <input
+            <AutocompleteInput
               id={`${id}-text`}
-              type="search"
+              db_name={db_name}
               value={textOf(query)}
-              onChange={(e) => {
-                setText(e.target.value);
-                onQueryChange(withText(query, e.target.value));
-              }}
+              onChange={(v) => onQueryChange(withText(query, v))}
               placeholder={kind ? PLACEHOLDERS[kind] : ""}
               autoFocus={depth === 0}
-              className={`${inputClass} min-w-40 flex-1 font-mono`}
             />
-            <div>{suggestions.data?.corrected}</div>
           </>
         )
         }
@@ -265,6 +257,155 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
   );
 }
 
+/**
+ * Builds the dropdown options from a did-you-mean response:
+ * 1. the fully corrected string (best suggestion for every word),
+ * 2. then, word by word, the corrected string with that word swapped
+ *    for each of its alternatives (in the order the server ranked them).
+ * Duplicates and the text the user already typed are dropped.
+ */
+function buildOptions(
+  input: string,
+  corrected: string | undefined,
+  words: { word: string; suggestions: string[] }[] | undefined,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>([input.trim()]);
+  const push = (s: string) => {
+    const t = s.trim();
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      out.push(t);
+    }
+  };
+  if (corrected) push(corrected);
+  if (words?.length) {
+    const base = corrected ? corrected.trim().split(/\s+/) : words.map((w) => w.word);
+    // Only swap words when the corrected string lines up word-for-word with the suggestions.
+    const aligned = base.length === words.length ? base : words.map((w) => w.word);
+    words.forEach((w, i) => {
+      for (const alt of w.suggestions) {
+        push(aligned.map((orig, j) => (j === i ? alt : orig)).join(" "));
+      }
+    });
+  }
+  return out;
+}
+
+function AutocompleteInput({
+  id,
+  db_name,
+  value,
+  onChange,
+  placeholder,
+  autoFocus,
+}: {
+  id: string;
+  db_name: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  autoFocus?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const debounced = useDebounce(value, 300);
+  const { data } = useDidYouMean(db_name, { value: debounced });
+
+  // Ignore results for text the user has since changed.
+  const fresh = data !== undefined && debounced === value && value.trim() !== "";
+  const options = useMemo(
+    () => (fresh ? buildOptions(value, data.corrected, data.suggestions) : []),
+    [fresh, value, data],
+  );
+  const show = open && options.length > 0;
+  const listId = `${id}-list`;
+
+  const choose = (opt: string) => {
+    onChange(opt);
+    setOpen(false);
+    setActive(-1);
+  };
+
+  return (
+    <div className="relative min-w-40 flex-1">
+      <input
+        id={id}
+        type="search"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={show}
+        aria-controls={listId}
+        aria-activedescendant={show && active >= 0 ? `${listId}-${active}` : undefined}
+        autoComplete="off"
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+          setActive(-1);
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (!show) {
+            if (e.key === "ArrowDown" && options.length) {
+              e.preventDefault();
+              setOpen(true);
+              setActive(0);
+            }
+            return;
+          }
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActive((a) => (a + 1) % options.length);
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((a) => (a <= 0 ? options.length - 1 : a - 1));
+          } else if ((e.key === "Enter" || e.key === "Tab") && active >= 0) {
+            e.preventDefault(); // pick the suggestion instead of submitting the form
+            choose(options[active]);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            setOpen(false);
+            setActive(-1);
+          }
+        }}
+        placeholder={placeholder}
+        autoFocus={autoFocus}
+        className={`${inputClass} w-full font-mono`}
+      />
+      {show && (
+        <ul
+          id={listId}
+          role="listbox"
+          className="absolute left-0 right-0 z-10 mt-1 max-h-60 overflow-auto rounded-md border border-gray-300 bg-white py-1 text-sm shadow-lg"
+        >
+          {options.map((opt, i) => (
+            <li
+              key={opt}
+              id={`${listId}-${i}`}
+              role="option"
+              aria-selected={i === active}
+              // mousedown + preventDefault keeps focus in the input so onBlur doesn't close first
+              onMouseDown={(e) => {
+                e.preventDefault();
+                choose(opt);
+              }}
+              onMouseEnter={() => setActive(i)}
+              className={`cursor-pointer px-2 py-1 font-mono ${i === active ? "bg-blue-100" : ""}`}
+            >
+              {opt}
+              {i === 0 && opt === data?.corrected.trim() && (
+                <span className="ml-2 text-xs text-gray-500">best match</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function GroupItems({
   db_name,
   query,
@@ -303,7 +444,7 @@ function GroupItems({
 
 const PLACEHOLDERS: Record<NodeKind, string> = {
   all: "",
-  text: "spiderman tom holand",
+  text: "spiderman tom holland",
   exact: "Drama",
   fuzzy: "braev",
   phrase: "new york",

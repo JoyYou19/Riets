@@ -118,7 +118,9 @@ export interface WordSuggestion {
 }
 
 export interface DidYouMeanResponse extends DefaultResponse {
+  data:{
     original: string;
     corrected: string;
     suggestions: WordSuggestion[];
+  };
 }

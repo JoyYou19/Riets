@@ -17,5 +17,6 @@ export const useDidYouMean = (db:string, req: DidYouMeanRequest)=>
     queryKey: keys.didYouMean(db, req),
     queryFn: ({signal}) => didYouMean(db, req, signal),
     enabled: !!db && req.value !== undefined && req.value.trim() !== "",
+    select: (r) => r.data,
     placeholderData: keepPreviousData,
   });
