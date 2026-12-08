@@ -3,6 +3,7 @@ use core_index::analyzer::Analyzer;
 use core_index::lsm::IndexSnapshot;
 use core_index::types::DocId;
 use core_index::types::XPathId;
+use core_query::planner::Tier::All;
 use roaring::RoaringTreemap;
 
 use crate::aggregation::AggregatePlan;
@@ -76,9 +77,12 @@ pub fn fact_part(
     analyzer: &Analyzer,
     projections: &[EdgeProjection],
     shard_index: usize,
+    allowed:Option<&RoaringTreemap>
 ) -> FactPart {
-    let documents = docs_or_all(snapshot, analyzer, plan.filters.as_ref());
-
+    let mut documents = docs_or_all(snapshot, analyzer, plan.filters.as_ref());
+    if let Some(allowed) = allowed{
+        documents &=allowed;
+    }
     // edges of this shard, one cursor per relationship type in plan.relations
     let mut relation_cursors: Vec<Cursor<'_, i64>> = projections
         .iter()
