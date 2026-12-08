@@ -207,8 +207,8 @@ pub fn compact_segments_streaming(
     let mut merged_points = NumericPoints::default();
     for segment in &opened {
         for (xpath, field) in segment.numeric_fields().iter() {
-            let kind = field.doc_values.kind();
-            for &(doc_id, packed) in field.doc_values.entries() {
+             let kind = field.kind();
+            for (doc_id, packed) in field.iter_packed() {
                 if deleted.contains(doc_id) {
                     continue;
                 }

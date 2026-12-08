@@ -1472,8 +1472,8 @@ impl ShardDb {
     }
     fn run_full_backup(
         &mut self,
-        shard_backup_path: &PathBuf,
-        backup_id: &String,
+        shard_backup_path: &Path,
+        backup_id: &str,
     ) -> Result<BackupManifest, CorelamoError> {
         let record_count = self
             .wal

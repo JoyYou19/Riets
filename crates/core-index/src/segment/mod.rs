@@ -31,13 +31,10 @@ pub fn compute_doc_id_range(
     }
 
     for (_, field) in numeric_fields.iter() {
-        for &(_, doc_id) in field.bkd.points() {
-            if doc_id & ARRAY_ROW_FLAG != 0 {
-                continue;
-            }
+        if let Some((lowest_doc_id, highest_doc_id)) = field.doc_id_bounds() {
             range = Some(match range {
-                None => (doc_id, doc_id),
-                Some((min, max)) => (min.min(doc_id), max.max(doc_id)),
+                None => (lowest_doc_id, highest_doc_id),
+                Some((min, max)) => (min.min(lowest_doc_id), max.max(highest_doc_id)),
             });
         }
     }

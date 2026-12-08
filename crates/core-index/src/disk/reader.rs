@@ -14,28 +14,11 @@ use memmap2::Mmap;
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::{ArrayRowIndex, NO_PARENT_ROW},
-    bkd::Bkd,
-    disk::{
-        SegmentBytes,
-        block_cursor::BlockCursor,
-        codec::{DecodedBlock, decode_block, read_var_u32},
-        format::{
-            FOOTER_LEN, HEADER_LEN, MAGIC, SKIP_ENTRY_LEN, SegmentFooter, SkipEntry, VERSION,
-            array_at,
-        },
-        writer::MergeSource,
-    },
-    document::indexed::BoolField,
-    document_values::DocValues,
-    fuzzy::{FuzzyExpansion, FuzzyOptions, rank_candidates},
-    numeric_values::{NumericBound, NumericField, NumericFields, NumericKind, NumericValue},
-    posting::{Positions, Posting, PostingList, cursor::TermCursor, item::Offsets},
-    search::{SearchIndex, SearchNumeric, SearchStats, TermCursorInfo, TermPostings},
-    segment::build_field_stats,
-    term_dict::{TERM_META_LEN, TermDict, TermDictionary, TermMeta},
-    types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId},
-    wildcard::MAX_PATTERN_TERMS,
+    array_rows::{ArrayRowIndex, NO_PARENT_ROW}, bkd::{Bkd, Slots}, disk::{
+        SegmentBytes, block_cursor::BlockCursor, codec::{DecodedBlock, decode_block, read_var_u32}, format::{
+            FOOTER_LEN, HEADER_LEN, MAGIC, NUMERIC_DENSE, NUMERIC_FIELD_HEADER_LENGTH, NUMERIC_NARROW_SLOTS, SKIP_ENTRY_LEN, SegmentFooter, SkipEntry, VERSION, array_at,
+        }, writer::MergeSource,
+    }, document::indexed::BoolField, document_values::{DocValues, presence_word_count, sparse_block_count}, fuzzy::{FuzzyExpansion, FuzzyOptions, rank_candidates}, numeric_column::{Column, SlotMap, Word}, numeric_values::{NumericBound, NumericField, NumericFields, NumericKind, NumericValue}, posting::{Positions, Posting, PostingList, cursor::TermCursor, item::Offsets}, search::{SearchIndex, SearchNumeric, SearchStats, TermCursorInfo, TermPostings}, segment::build_field_stats, term_dict::{TERM_META_LEN, TermDict, TermDictionary, TermMeta}, types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId}, wildcard::MAX_PATTERN_TERMS,
 };
 
 // Read only disk segment.
@@ -791,49 +774,125 @@ fn read_term_dictionary(mmap: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<
     Ok(dictionary)
 }
 
-fn read_numeric_fields(bytes: &[u8], footer: &SegmentFooter) -> io::Result<NumericFields> {
-    let data = section(
-        bytes,
+/// The numeric section. Every column is a view into the mmap: opening reads only the 48-byte
+/// field headers and copies nothing.
+fn read_numeric_fields(map: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<NumericFields> {
+    let section_bytes = section(
+        map,
         footer.numeric_fields_offset,
         footer.numeric_fields_len,
         "numeric fields",
     )?;
-    let mut cursor = Cursor::new(data);
-    let xpath_count = cursor.read_u32()? as usize;
+    let field_count = read_u32_at(section_bytes, 0)?;
+    let mut columns = ColumnReader {
+        map,
+        section_bytes,
+        section_offset: to_usize(footer.numeric_fields_offset)?,
+        position: 8, // field_count u32 + reserved u32
+    };
     let mut fields = NumericFields::default();
 
-    for _ in 0..xpath_count {
-        let xpath = cursor.read_u32()?;
-        let kind = NumericKind::from_byte(cursor.read_u8()?).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "unknown numeric field kind")
-        })?;
+    for _ in 0..field_count {
+        let header = columns.take_bytes(NUMERIC_FIELD_HEADER_LENGTH)?;
+        let xpath = read_u32_at(header, 0)?;
+        let kind = header
+            .get(4)
+            .copied()
+            .and_then(NumericKind::from_byte)
+            .ok_or_else(|| invalid("unknown numeric field kind"))?;
+        let flags = header.get(5).copied().unwrap_or_default();
+        let point_count = to_usize(read_u64_at(header, 8)?)?;
+        let slot_map = SlotMap {
+            first_doc_id: read_u64_at(header, 16)?,
+            doc_id_span: read_u64_at(header, 24)?,
+            first_row_id: read_u64_at(header, 32)?,
+            row_id_span: read_u64_at(header, 40)?,
+        };
 
-        // BKD: packed value order.
-        let point_count = cursor.read_u32()? as usize;
-        let mut bkd_points = Vec::with_capacity(point_count);
-        for _ in 0..point_count {
-            let packed = cursor.read_u64()?;
-            let doc_id = cursor.read_u64()?;
-            bkd_points.push((packed, doc_id));
+        let narrow_slots = flags & NUMERIC_NARROW_SLOTS != 0;
+        if !slot_map.is_valid() || (narrow_slots && !slot_map.fits_in_u32()) {
+            return Err(invalid("corrupt numeric slot map"));
+        }
+        if point_count > 0 && slot_map.slot_count() == 0 {
+            return Err(invalid("numeric points without slots"));
         }
 
-        // DocValues: doc_id order.
-        let entry_count = cursor.read_u32()? as usize;
-        let mut entries = Vec::with_capacity(entry_count);
-        for _ in 0..entry_count {
-            let doc_id = cursor.read_u64()?;
-            let packed = cursor.read_u64()?;
-            entries.push((doc_id, packed));
-        }
+        let bkd_values = columns.take::<u64>(point_count)?;
+        let bkd_slots = if narrow_slots {
+            let slots = Slots::Narrow(columns.take::<u32>(point_count)?);
+            columns.skip_to_eight_bytes();
+            slots
+        } else {
+            Slots::Wide(columns.take::<u64>(point_count)?)
+        };
+        let bkd = Bkd::from_columns(bkd_values, bkd_slots).map_err(invalid)?;
 
-        let bkd = Bkd::from_packed(kind, bkd_points)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let doc_values = DocValues::from_packed(kind, entries)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        fields.insert_field(xpath, NumericField { bkd, doc_values });
+        let doc_values = if flags & NUMERIC_DENSE != 0 {
+            let slot_count = to_usize(slot_map.slot_count())?;
+            // the writer only picks dense at ≥ 50 % full: a bigger span means a corrupt header
+            if slot_count > point_count.saturating_mul(2) {
+                return Err(invalid("dense numeric field larger than its points"));
+            }
+            DocValues::Dense {
+                presence_bits: columns
+                    .take::<u64>(to_usize(presence_word_count(slot_map.slot_count()))?)?,
+                values_by_slot: columns.take::<u64>(slot_count)?,
+                value_count: point_count,
+            }
+        } else {
+            let record_words = point_count
+                .checked_mul(2)
+                .ok_or_else(|| invalid("numeric column length overflow"))?;
+            DocValues::Sparse {
+                records: columns.take::<u64>(record_words)?,
+                block_first_slots: columns.take::<u64>(sparse_block_count(point_count))?,
+            }
+        };
+
+        let field = NumericField::from_parts(kind, slot_map, bkd, doc_values).map_err(invalid)?;
+        fields.insert_field(xpath, field);
     }
 
     Ok(fields)
+}
+
+/// Walks the numeric section handing out mapped columns. Each length is checked against the
+/// section before anything is mapped, so a corrupt count fails instead of reading past it.
+struct ColumnReader<'a> {
+    map: &'a Arc<Mmap>,
+    section_bytes: &'a [u8],
+    /// file offset of the section
+    section_offset: usize,
+    /// position inside the section
+    position: usize,
+}
+
+impl<'a> ColumnReader<'a> {
+    fn take_bytes(&mut self, byte_length: usize) -> io::Result<&'a [u8]> {
+        let past_section = || invalid("numeric column past its section");
+        let end = self.position.checked_add(byte_length).ok_or_else(past_section)?;
+        let bytes = self
+            .section_bytes
+            .get(self.position..end)
+            .ok_or_else(past_section)?;
+        self.position = end;
+        Ok(bytes)
+    }
+
+    fn take<T: Word>(&mut self, length: usize) -> io::Result<Column<T>> {
+        let column_start = self.section_offset + self.position;
+        let byte_length = length
+            .checked_mul(T::BYTES)
+            .ok_or_else(|| invalid("numeric column length overflow"))?;
+        self.take_bytes(byte_length)?;
+        Column::mapped(self.map, column_start, length)
+            .ok_or_else(|| invalid("numeric column outside the segment or misaligned"))
+    }
+
+    /// Skips the zero padding after a u32 column.
+    const fn skip_to_eight_bytes(&mut self) {
+        self.position = self.position.next_multiple_of(8);
+    }
 }
 
 fn read_bool_points(

@@ -3,7 +3,6 @@ use core_index::analyzer::Analyzer;
 use core_index::lsm::IndexSnapshot;
 use core_index::types::DocId;
 use core_index::types::XPathId;
-use core_query::planner::Tier::All;
 use roaring::RoaringTreemap;
 
 use crate::aggregation::AggregatePlan;

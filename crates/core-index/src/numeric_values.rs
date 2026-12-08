@@ -12,20 +12,228 @@ use roaring::RoaringTreemap;
 use crate::{
     bkd::Bkd,
     document_values::DocValues,
+    numeric_column::SlotMap,
     types::{DocId, XPathId},
 };
 
-//bkd+values for a single xpath
+/// A range is answered by one pass over the slot-ordered values (already sorted, nothing to
+/// sort) instead of sorting the slots of its BKD run once matches × this reach the entries
+/// that pass walks (`DocValues::scan_length`). Measured on 10M values: sorting costs about
+/// 19 ns per match, the dense scan 2 ns per slot, the sparse scan 1.5–2 ns per record.
+pub const SCAN_DIVISOR: usize = 8;
+
+/// One numeric field of a segment. Ids are stored as slots of the field's `SlotMap` and turned
+/// back into ids before anything leaves this type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NumericField {
-    pub bkd: Bkd,
-    pub doc_values: DocValues,
+    kind: NumericKind,
+    slot_map: SlotMap,
+    /// value order: range filters, sorting, top-k
+    bkd: Bkd,
+    /// slot order: point lookups, wide ranges, iteration
+    doc_values: DocValues,
 }
 
 impl NumericField {
+    /// From (doc, value) points; a doc's values in insertion order.
+    #[must_use]
+    pub fn build(points: &[(DocId, NumericValue)]) -> Self {
+        let kind = points
+            .first()
+            .map(|(_, value)| value.kind())
+            .unwrap_or_default();
+        let packed_points = points
+            .iter()
+            .map(|&(doc_id, value)| (doc_id, pack(value)))
+            .collect();
+        Self::build_packed(kind, packed_points)
+    }
+
+    /// From (doc, packed value) points of one kind, in any doc order.
+    #[must_use]
+    pub fn build_packed(kind: NumericKind, points: Vec<(DocId, u64)>) -> Self {
+        let slot_map = SlotMap::covering_every_id(points.iter().map(|&(doc_id, _)| doc_id));
+        let mut points_by_slot: Vec<(u64, u64)> = points
+            .into_iter()
+            .filter_map(|(doc_id, packed_value)| {
+                slot_map.slot_of(doc_id).map(|slot| (slot, packed_value))
+            })
+            .collect();
+        // stable: a doc's values keep their order, so `get` returns the first
+        points_by_slot.sort_by_key(|&(slot, _)| slot);
+
+        let value_order_points = points_by_slot
+            .iter()
+            .map(|&(slot, packed_value)| (packed_value, slot))
+            .collect();
+        let bkd = Bkd::build(value_order_points, slot_map.fits_in_u32());
+        let doc_values = DocValues::build(&points_by_slot, slot_map.slot_count());
+        Self {
+            kind,
+            slot_map,
+            bkd,
+            doc_values,
+        }
+    }
+
+    /// From parts read from disk.
+    pub fn from_parts(
+        kind: NumericKind,
+        slot_map: SlotMap,
+        bkd: Bkd,
+        doc_values: DocValues,
+    ) -> Result<Self, &'static str> {
+        if bkd.len() != doc_values.len() {
+            return Err("numeric field: BKD and doc values hold a different number of points");
+        }
+        Ok(Self {
+            kind,
+            slot_map,
+            bkd,
+            doc_values,
+        })
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> NumericKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn slot_map(&self) -> &SlotMap {
+        &self.slot_map
+    }
+
+    #[must_use]
+    pub const fn bkd(&self) -> &Bkd {
+        &self.bkd
+    }
+
+    #[must_use]
+    pub const fn doc_values(&self) -> &DocValues {
+        &self.doc_values
+    }
+
+    /// Number of (doc, value) points.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bkd.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bkd.is_empty()
+    }
+
+    /// Lowest and highest plain doc id holding the field.
+    #[must_use]
+    pub const fn doc_id_bounds(&self) -> Option<(DocId, DocId)> {
+        self.slot_map.doc_id_bounds()
+    }
+
     #[must_use]
     pub fn bounds(&self) -> (Option<NumericValue>, Option<NumericValue>) {
-        (self.bkd.min(), self.bkd.max())
+        let values = self.bkd.values();
+        (
+            values.first().map(|&packed| unpack(packed, self.kind)),
+            values.last().map(|&packed| unpack(packed, self.kind)),
+        )
+    }
+
+    /// The value of `doc_id`; its first one when it holds several.
+    #[must_use]
+    pub fn get(&self, doc_id: DocId) -> Option<NumericValue> {
+        let slot = self.slot_map.slot_of(doc_id)?;
+        self.doc_values
+            .get(slot)
+            .map(|packed_value| unpack(packed_value, self.kind))
+    }
+
+    //top-k doc ids + values, in the requested order (lowest-first when ascending)
+    #[must_use]
+    pub fn top(&self, count: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
+        let values = self.bkd.values();
+        let point_at = |position: usize| {
+            let packed_value = values.get(position)?;
+            let slot = self.bkd.slots().slot_at(position)?;
+            Some((self.slot_map.id_of(slot), unpack(*packed_value, self.kind)))
+        };
+        let taken = count.min(values.len());
+        if descending {
+            (values.len() - taken..values.len())
+                .rev()
+                .filter_map(point_at)
+                .collect()
+        } else {
+            (0..taken).filter_map(point_at).collect()
+        }
+    }
+
+    /// (doc, packed value) in doc order; compaction reads the field through this.
+    pub fn iter_packed(&self) -> impl Iterator<Item = (DocId, u64)> + '_ {
+        self.doc_values
+            .iter_entries()
+            .map(|(slot, packed_value)| (self.slot_map.id_of(slot), packed_value))
+    }
+
+    /// Every (doc, value) in doc order.
+    pub fn for_each(&self, visit: &mut dyn FnMut(DocId, NumericValue)) {
+        for (doc_id, packed_value) in self.iter_packed() {
+            visit(doc_id, unpack(packed_value, self.kind));
+        }
+    }
+
+    /// Adds every doc (or array row) whose value lies inside the bounds to `out`.
+    ///
+    /// Two binary searches find the run of matching values. A narrow run's slots are sorted,
+    /// converted and bulk-loaded; a wide run is answered by one pass in slot order, which
+    /// yields slots already sorted. Either way roaring gets sorted ids, never one at a time.
+    pub fn range(
+        &self,
+        lower_bound: Option<NumericBound>,
+        upper_bound: Option<NumericBound>,
+        out: &mut RoaringTreemap,
+    ) {
+        let run = self.bkd.value_run(self.kind, lower_bound, upper_bound);
+        if run.is_empty() {
+            return;
+        }
+        let scan_is_cheaper =
+            run.len().saturating_mul(SCAN_DIVISOR) >= self.doc_values.scan_length();
+        let matching_ids: Vec<DocId> = if scan_is_cheaper {
+            let values = self.bkd.values();
+            let (Some(&lowest_value), Some(&highest_value)) =
+                (values.get(run.start), values.get(run.end - 1))
+            else {
+                return;
+            };
+            self.doc_values
+                .slots_with_values_between(lowest_value, highest_value, run.len())
+                .into_iter()
+                .map(|slot| self.slot_map.id_of(slot))
+                .collect()
+        } else {
+            self.bkd.slots().sorted_unique_ids(run, &self.slot_map)
+        };
+        union_sorted_into(out, &matching_ids);
+    }
+}
+
+/// Adds ascending ids to `out`. Building a bitmap from sorted ids and OR-ing it in is much
+/// cheaper than inserting ids one by one in value order, which jumps between containers.
+fn union_sorted_into(out: &mut RoaringTreemap, ascending_ids: &[DocId]) {
+    if ascending_ids.is_empty() {
+        return;
+    }
+    let Ok(matches) = RoaringTreemap::from_sorted_iter(ascending_ids.iter().copied()) else {
+        // not strictly ascending (only a corrupt column can cause it): insert one by one
+        out.extend(ascending_ids.iter().copied());
+        return;
+    };
+    if out.is_empty() {
+        *out = matches;
+    } else {
+        *out |= matches;
     }
 }
 
@@ -41,23 +249,16 @@ impl NumericFields {
         Self {
             fields: points
                 .into_iter()
-                .map(|(xpath, points)| {
-                    (
-                        xpath,
-                        NumericField {
-                            bkd: Bkd::from_points(points.clone()),
-                            doc_values: DocValues::from_points(points),
-                        },
-                    )
-                })
+                .filter(|(_, field_points)| !field_points.is_empty())
+                .map(|(xpath, field_points)| (xpath, NumericField::build(&field_points)))
                 .collect(),
         }
     }
 
     #[must_use]
-    pub fn top(&self, xpath: XPathId, k: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
+    pub fn top(&self, xpath: XPathId, count: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
         self.field(xpath)
-            .map(|field| field.bkd.top(k, descending))
+            .map(|field| field.top(count, descending))
             .unwrap_or_default()
     }
 
@@ -70,17 +271,15 @@ impl NumericFields {
         self.fields.get(&xpath)
     }
 
-    //range for our NumericFields
-
     pub fn range(
         &self,
         xpath: XPathId,
-        lo: Option<NumericBound>,
-        hi: Option<NumericBound>,
+        lower_bound: Option<NumericBound>,
+        upper_bound: Option<NumericBound>,
         out: &mut RoaringTreemap,
     ) {
         if let Some(field) = self.field(xpath) {
-            field.bkd.range(lo, hi, out);
+            field.range(lower_bound, upper_bound, out);
         }
     }
 
@@ -91,24 +290,25 @@ impl NumericFields {
     //docid->value for the NumericFields
     #[must_use]
     pub fn get(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue> {
-        self.field(xpath)?.doc_values.get(doc_id)
+        self.field(xpath)?.get(doc_id)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (XPathId, &NumericField)> + '_ {
         self.fields.iter().map(|(&xpath, field)| (xpath, field))
     }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty()
     }
+
     /// Every (document, value) pair of one field, in document order.
-    pub fn for_each(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+    pub fn for_each(&self, xpath: XPathId, visit: &mut dyn FnMut(DocId, NumericValue)) {
         if let Some(field) = self.field(xpath) {
-            field.doc_values.for_each(f);
+            field.for_each(visit);
         }
     }
 }
-
 //sits only in ram, cause documents come in docid order so btree map is faster in ram for ranges n
 //shit, at flush time we sort this and convert to BKD + DocValues
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
