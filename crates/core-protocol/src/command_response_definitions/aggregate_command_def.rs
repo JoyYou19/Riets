@@ -1,4 +1,4 @@
-use crate::command_response_definitions::{Command, EdgeDirection, ResponseData};
+use crate::command_response_definitions::{Command, EdgeDirection, GraphWalkSpec, ResponseData};
 use crate::errors::CorelamoError;
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -70,6 +70,7 @@ pub struct AggregateCommand {
     #[serde(default)]
     pub group_by: Vec<GroupLevel>,
     pub measures: IndexMap<String, MeasureSpec>,
+    pub restrict: Option<GraphWalkSpec>
 }
 
 impl Command for AggregateCommand {}

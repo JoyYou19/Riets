@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
-use core_protocol::command_response_definitions::{AggregateCommand, AggregateResponse};
+use core_protocol::command_response_definitions::{AggregateCommand, AggregateResponse, GraphWalkSpec};
 use core_protocol::errors::CorelamoError;
+use roaring::RoaringTreemap;
 use tokio::task::JoinSet;
 
 use crate::aggregation::{self, AggregatePlan, Dimensions, EdgeProjection, LabelCache};
+use crate::shard_manager::graph_reads::document_location;
 
 use super::ShardManager;
 
@@ -28,6 +30,21 @@ impl ShardManager {
             &policy,
             &self.analyzer_set.read(),
         )?);
+        let restrict_allowed:Option<Arc<Vec<RoaringTreemap>>> = match &cmd.restrict{
+            Some(restrict) =>{
+                restrict.check("restrict")?;
+                let (allowed, truncated) = self.allowed_by_walk(restrict).await?;
+                if truncated{
+                    return Err(CorelamoError::InvalidData(format!(
+                        "restrict: the walk reaches more than max_nodes ({}) documents, so the
+                         counts would be too low; raise max_nodes or narrow the walk",
+                        restrict.max_nodes()
+                    )));
+                }
+                Some(Arc::new(allowed))
+            }
+            None => None
+        };
         let err = |e: tokio::task::JoinError| CorelamoError::Internal(e.to_string());
 
         // edges of every relation the request follows, taken under one short read lock
@@ -66,6 +83,7 @@ impl ShardManager {
                 Arc::clone(&plan),
                 Arc::clone(cache),
                 Arc::clone(&projections),
+               
             );
             round_one.spawn_blocking(move || {
                 let snapshot = shard.shared().snapshot.get();
@@ -77,6 +95,7 @@ impl ShardManager {
                     &cache,
                     &projections,
                     shard_index,
+                   
                 );
                 (shard_index, shard, snapshot, part)
             });
@@ -94,10 +113,11 @@ impl ShardManager {
         // round 2: groups and measures, on the same snapshots and the same edges
         let mut round_two = JoinSet::new();
         for (shard_index, shard, snapshot) in pinned {
-            let (plan, dimensions, projections) = (
+            let (plan, dimensions, projections, restrict_allowed) = (
                 Arc::clone(&plan),
                 Arc::clone(&dimensions),
                 Arc::clone(&projections),
+                 restrict_allowed.clone()
             );
             round_two.spawn_blocking(move || {
                 aggregation::fact_part(
@@ -107,6 +127,7 @@ impl ShardManager {
                     shard.query_analyzer(),
                     &projections,
                     shard_index,
+                     restrict_allowed.as_deref().and_then(|per_shard| per_shard.get(shard_index))
                 )
             });
         }
@@ -121,5 +142,21 @@ impl ShardManager {
         for cache in &self.label_caches {
             *cache.lock() = LabelCache::default();
         }
+    }
+    //restrict max nodes so the walk is not massive for search
+     pub(in crate::shard_manager) async fn allowed_by_walk(
+        &self,
+        spec: &GraphWalkSpec,
+    ) -> Result<(Vec<RoaringTreemap>, bool), CorelamoError> {
+        let (reached, truncated) = self.walk_for_search(spec).await?;
+        let mut allowed = vec![RoaringTreemap::new(); self.shards.len()];
+        for node in reached.iter().filter(|node| node.depth > 0) {
+            if let Some((shard_index, internal_id)) = document_location(&self.shards, &node.id)
+                && let Some(shard_allowed) = allowed.get_mut(shard_index)
+            {
+                shard_allowed.insert(internal_id);
+            }
+        }
+        Ok((allowed, truncated))
     }
 }

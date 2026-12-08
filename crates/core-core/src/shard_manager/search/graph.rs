@@ -23,7 +23,7 @@ pub(super) struct SearchGraphParts {
 
 impl ShardManager {
     /// Runs one walk for a search. Start documents are included, at depth 0.
-    async fn walk_for_search(&self, spec: &GraphWalkSpec) -> Result<(Vec<TraversedNode>, bool), CorelamoError> {
+    pub async fn walk_for_search(&self, spec: &GraphWalkSpec) -> Result<(Vec<TraversedNode>, bool), CorelamoError> {
         for shard in &self.shards {
             shard.ensure_readable()?;
         }
@@ -46,22 +46,11 @@ impl ShardManager {
         &self,
         search_graph: Option<&SearchGraph>,
     ) -> Result<SearchGraphParts, CorelamoError> {
-        let mut parts = SearchGraphParts { allowed: None, truncated: false };
         let Some(restrict) = search_graph.and_then(|search_graph| search_graph.restrict.as_ref()) else {
-            return Ok(parts);
+            return Ok(SearchGraphParts { allowed: None, truncated: false });
         };
-        let (reached, truncated) = self.walk_for_search(restrict).await?;
-        let mut allowed = vec![RoaringTreemap::new(); self.shards.len()];
-        for node in reached.iter().filter(|node| node.depth > 0) {
-            if let Some((shard_index, internal_id)) = document_location(&self.shards, &node.id)
-                && let Some(shard_allowed) = allowed.get_mut(shard_index)
-            {
-                shard_allowed.insert(internal_id);
-            }
-        }
-        parts.allowed = Some(Arc::new(allowed));
-        parts.truncated = truncated;
-        Ok(parts)
+        let (allowed, truncated) = self.allowed_by_walk(restrict).await?;
+        Ok(SearchGraphParts { allowed: Some(Arc::new(allowed)), truncated })
     }
 
     /// A graph boost's ranks: documents at the same depth share a rank, the number of

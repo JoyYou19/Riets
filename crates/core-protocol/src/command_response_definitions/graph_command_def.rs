@@ -532,7 +532,7 @@ impl GraphWalkSpec {
         self.max_nodes.unwrap_or(Self::DEFAULT_MAX_NODES)
     }
 
-    fn check(&self, name: &str) -> Result<(), CorelamoError> {
+    pub fn check(&self, name: &str) -> Result<(), CorelamoError> {
         let invalid = |message: String| Err(CorelamoError::InvalidData(message));
         if self.from.is_empty() || self.from.iter().any(String::is_empty) {
             return invalid(format!("{name}: from must list at least one non-empty id"));
