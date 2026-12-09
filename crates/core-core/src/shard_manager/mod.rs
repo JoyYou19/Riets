@@ -25,7 +25,7 @@ use core_protocol::errors::CorelamoError;
 use core_query::dictionary::SynonymManager;
 use parking_lot::{Mutex, RwLock};
 
-use crate::aggregation::LabelCache;
+
 use crate::graph_journal::GraphJournal;
 use crate::metrics::DbStats;
 use crate::shard_db::DatabaseStats;
@@ -50,7 +50,7 @@ pub struct ShardManager {
     // main, delete and rename all reach shutdown(), so it has to be safe twice
     shutdown_done: AtomicBool,
 
-    label_caches: Vec<Arc<Mutex<LabelCache>>>,
+
     /// Relationships between documents, built from their `relationships` arrays.
     graph: Arc<RwLock<GraphStore>>,
     graph_journal: Arc<GraphJournal>,

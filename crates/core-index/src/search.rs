@@ -1,11 +1,7 @@
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates},
-    numeric_values::{NumericBound, NumericValue},
-    posting::{PostingList, cursor::TermCursor},
-    types::{ArrayRowId, DocId, XPathId},
-    wildcard::WildcardPattern,
+    fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates}, numeric_values::{NumericBound, NumericValue}, posting::{PostingList, cursor::TermCursor}, text_values::TextValues, types::{ArrayRowId, DocId, XPathId}, wildcard::WildcardPattern,
 };
 
 #[derive(Debug, Clone)]
@@ -106,7 +102,6 @@ pub trait SearchIndex {
         }
     }
 }
-
 // How are these documents going to be scored? Used for BM25, is needed for the math equation
 pub trait SearchStats {
     fn doc_count(&self, xpath: XPathId) -> u64;
@@ -152,7 +147,13 @@ pub trait SearchNumeric {
     fn numeric_top(&self, xpath: XPathId, k: usize, descending: bool)
     -> Vec<(DocId, NumericValue)>;
 }
+/// Values aggregations group by. Separate from searching: nothing in search calls this.
+pub trait AggregationValues {
+    /// This part's text values for `xpath`, if it has any.
+    fn text_values(&self, _xpath: XPathId) -> Option<&dyn TextValues> {
+        None
+    }
+}
 
-pub trait SearchReader: SearchIndex + SearchStats + SearchNumeric {}
-
-impl<T> SearchReader for T where T: SearchIndex + SearchStats + SearchNumeric {}
+pub trait SearchReader: SearchIndex + SearchStats + SearchNumeric + AggregationValues {}
+impl<T> SearchReader for T where T: SearchIndex + SearchStats + SearchNumeric + AggregationValues {}

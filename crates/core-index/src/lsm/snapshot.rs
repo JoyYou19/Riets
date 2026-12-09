@@ -6,18 +6,11 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions},
-    mem::MemIndex,
-    numeric_values::{NumericBound, NumericValue},
-    posting::{
+    fuzzy::{FuzzyExpansion, FuzzyOptions}, mem::MemIndex, numeric_values::{NumericBound, NumericValue}, posting::{
         DeleteSet, PostingCursor, PostingList,
         cursor::{TermCursor, UnionCursor},
         ops::union_many,
-    },
-    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo},
-    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId},
-    vector::{SegmentVectors, VectorFilter, VectorHit, search_segments},
-    wildcard::WildcardPattern,
+    }, search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo}, text_values::TextValues, types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}, vector::{SegmentVectors, VectorFilter, VectorHit, search_segments}, wildcard::WildcardPattern,
 };
 
 /*
@@ -196,6 +189,42 @@ impl SearchIndex for IndexSnapshot {
         Some(out)
     }
 }
+/// One part's text values for a field, seen through the snapshot.
+pub struct TextPart<'snapshot> {
+    values: &'snapshot dyn TextValues,
+    reader: &'snapshot dyn SearchReader,
+    deleted: &'snapshot DeleteSet,
+}
+
+impl TextPart<'_> {
+    #[must_use]
+    pub fn value_count(&self) -> usize {
+        self.values.value_count()
+    }
+
+    #[must_use]
+    pub fn value_of(&self, value_number: u32) -> Option<&str> {
+        self.values.value_of(value_number)
+    }
+
+    /// Every (live document, value number). A value on an array row is reported for the
+    /// row's document, so one document can come several times with the same number.
+    pub fn for_each_document_number(&self, visit: &mut dyn FnMut(DocId, u32)) {
+        self.values.for_each_number(&mut |owner, value_number| {
+            let document = if owner & ARRAY_ROW_FLAG == 0 {
+                Some(owner)
+            } else {
+                // a row and its document are always in the same part
+                self.reader.doc_of_row(ArrayRowId::from_raw(owner))
+            };
+            if let Some(document) = document
+                && !self.deleted.contains(document)
+            {
+                visit(document, value_number);
+            }
+        });
+    }
+}
 
 impl IndexSnapshot {
     /// Every value of one field on a live document, as (document, value): a value on an
@@ -221,6 +250,18 @@ impl IndexSnapshot {
         for segment in self.segments.iter() {
             visit(&**segment);
         }
+    }
+    /// The parts (memtable first, then segments) that hold text values for `xpath`.
+    #[must_use]
+    pub fn text_parts(&self, xpath: XPathId) -> Vec<TextPart<'_>> {
+        let mem_reader: &dyn SearchReader = &*self.mem;
+        std::iter::once(mem_reader)
+            .chain(self.segments.iter().map(|segment| segment.as_ref() as &dyn SearchReader))
+            .filter_map(|reader| {
+                let values = reader.text_values(xpath)?;
+                Some(TextPart { values, reader, deleted: &self.deleted })
+            })
+            .collect()
     }
 }
 impl SearchNumeric for IndexSnapshot {

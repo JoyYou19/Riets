@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     numeric_values::NumericFields,
+    text_values::TextFields,
     types::{ARRAY_ROW_FLAG, DocId, FieldStats, XPathId},
 };
 
@@ -17,6 +18,7 @@ use crate::{
 pub fn compute_doc_id_range(
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
+    text_fields: &TextFields,
 ) -> Option<(DocId, DocId)> {
     let mut range: Option<(DocId, DocId)> = None;
 
@@ -30,13 +32,19 @@ pub fn compute_doc_id_range(
         });
     }
 
-    for (_, field) in numeric_fields.iter() {
-        if let Some((lowest_doc_id, highest_doc_id)) = field.doc_id_bounds() {
-            range = Some(match range {
-                None => (lowest_doc_id, highest_doc_id),
-                Some((min, max)) => (min.min(lowest_doc_id), max.max(highest_doc_id)),
-            });
-        }
+    let field_bounds = numeric_fields
+        .iter()
+        .filter_map(|(_, field)| field.doc_id_bounds())
+        .chain(
+            text_fields
+                .iter()
+                .filter_map(|(_, field)| field.doc_id_bounds()),
+        );
+    for (lowest_doc_id, highest_doc_id) in field_bounds {
+        range = Some(match range {
+            None => (lowest_doc_id, highest_doc_id),
+            Some((min, max)) => (min.min(lowest_doc_id), max.max(highest_doc_id)),
+        });
     }
 
     range

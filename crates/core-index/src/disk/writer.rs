@@ -10,10 +10,11 @@ use std::{
 };
 
 use crate::bkd::Slots;
-use crate::disk::format::{NUMERIC_DENSE, NUMERIC_NARROW_SLOTS};
+use crate::disk::format::{NUMERIC_DENSE, NUMERIC_NARROW_SLOTS, TEXT_DENSE};
 use crate::document::indexed::BoolField;
 use crate::document_values::DocValues;
 use crate::numeric_column::Word;
+use crate::text_values::{TextField, TextFields};
 use crate::tmp_path_for;
 use crate::{
     array_rows::ArrayRowIndex,
@@ -533,6 +534,8 @@ fn write_footer(out: &mut impl Write, footer: &SegmentFooter) -> io::Result<()> 
     write_u64(out, footer.dictionary_len)?;
     write_u64(out, footer.numeric_fields_offset)?;
     write_u64(out, footer.numeric_fields_len)?;
+    write_u64(out, footer.text_fields_offset)?;
+    write_u64(out, footer.text_fields_len)?;
     write_u32(out, footer.term_count)?;
     write_u64(out, footer.min_doc_id)?;
     write_u64(out, footer.max_doc_id)?;
@@ -628,7 +631,55 @@ fn write_numeric_fields(
 
     Ok(section_offset)
 }
+fn write_text_fields(out:&mut (impl Write+Seek), fields:&TextFields)->io::Result<u64>{
+    pad_to_eight_bytes(out)?;
+    let section_offset = out.stream_position()?;
+    write_u32(out, to_u32(fields.iter().count(), "text fields exceed u32")?)?;
+    write_u32(out, 0)?; // reserved
 
+    let mut buffer = Vec::with_capacity(COLUMN_CHUNK_WORDS * 8);
+    for (xpath, field) in fields.iter() {
+        let slot_map = field.slot_map();
+        let flags = if field.doc_values().is_dense() { TEXT_DENSE } else { 0 };
+
+        write_u32(out, xpath)?;
+        write_u8(out, flags)?;
+        out.write_all(&[0; 3])?;
+        write_u64(out, field.doc_values().len() as u64)?;
+        write_u64(out, field.dictionary().len() as u64)?;
+        write_u64(out, slot_map.first_doc_id)?;
+        write_u64(out, slot_map.doc_id_span)?;
+        write_u64(out, slot_map.first_row_id)?;
+        write_u64(out, slot_map.row_id_span)?;
+
+        let mut value_end = 0u64;
+        let value_ends: Vec<u64> = field
+            .dictionary()
+            .iter()
+            .map(|value| {
+                value_end += value.len() as u64;
+                value_end
+            })
+            .collect();
+        write_column(out, &value_ends, &mut buffer)?;
+        for value in field.dictionary() {
+            out.write_all(value.as_bytes())?;
+        }
+        pad_to_eight_bytes(out)?;
+
+        match field.doc_values() {
+            DocValues::Dense { presence_bits, values_by_slot, .. } => {
+                write_column(out, presence_bits.as_slice(), &mut buffer)?;
+                write_column(out, values_by_slot.as_slice(), &mut buffer)?;
+            }
+            DocValues::Sparse { records, block_first_slots } => {
+                write_column(out, records.as_slice(), &mut buffer)?;
+                write_column(out, block_first_slots.as_slice(), &mut buffer)?;
+            }
+        }
+    }
+    Ok(section_offset)
+}
 /// Words per `write_all` when writing a column: 64 KiB of u64s at a time.
 const COLUMN_CHUNK_WORDS: usize = 8192;
 
@@ -727,6 +778,9 @@ pub fn write_segment_to<W: Write + Seek>(
     let numeric_fields_offset = write_numeric_fields(out, segment.numeric_fields())?;
     let numeric_fields_end = out.stream_position()?;
     let doc_id_range = segment.doc_range().unwrap_or((0, 0));
+    
+    let text_fields_offset = write_text_fields(out, segment.text_fields())?;
+    let text_fields_end = out.stream_position()?;
 
     let array_row_index_offset = out.stream_position()?;
     write_array_row_index(out, segment.array_row_index())?;
@@ -743,6 +797,8 @@ pub fn write_segment_to<W: Write + Seek>(
         dictionary_len: dictionary_end - dictionary_offset,
         numeric_fields_offset,
         numeric_fields_len: numeric_fields_end - numeric_fields_offset,
+        text_fields_offset,
+        text_fields_len: text_fields_end- text_fields_offset,
         array_row_index_offset,
         array_row_index_len: array_row_index_end - array_row_index_offset,
         bool_fields_offset,
@@ -799,6 +855,7 @@ pub(crate) fn write_merged_segment<'s>(
     deleted: &DeleteSet,
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
+    text_fields:&TextFields,
     array_row_index: &ArrayRowIndex,
     bool_fields: &BTreeMap<XPathId, BoolField>,
 ) -> io::Result<()> {
@@ -812,6 +869,7 @@ pub(crate) fn write_merged_segment<'s>(
             deleted,
             doc_lengths,
             numeric_fields,
+            text_fields,
             array_row_index,
             bool_fields,
         )?;
@@ -829,6 +887,7 @@ pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
     deleted: &DeleteSet,
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
+    text_fields:&TextFields,
     array_row_index: &ArrayRowIndex,
     bool_fields: &BTreeMap<XPathId, BoolField>,
 ) -> io::Result<()> {
@@ -856,7 +915,10 @@ pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
     let numeric_fields_offset = write_numeric_fields(out,numeric_fields)?;
     let numeric_fields_end = out.stream_position()?;
 
-    let doc_id_range = compute_doc_id_range(doc_lengths, numeric_fields).unwrap_or((0, 0));
+    let text_fields_offset = write_text_fields(out, text_fields)?;
+    let text_fields_end = out.stream_position()?;
+
+    let doc_id_range = compute_doc_id_range(doc_lengths, numeric_fields,text_fields).unwrap_or((0, 0));
     let array_row_index_offset = out.stream_position()?;
     write_array_row_index(out, array_row_index)?;
     let array_row_index_end = out.stream_position()?;
@@ -872,6 +934,8 @@ pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
         dictionary_len: dictionary_end - dictionary_offset,
         numeric_fields_offset,
         numeric_fields_len: numeric_fields_end - numeric_fields_offset,
+        text_fields_offset,
+        text_fields_len: text_fields_end - text_fields_offset,
         array_row_index_offset,
         array_row_index_len: array_row_index_end - array_row_index_offset,
         bool_fields_offset,

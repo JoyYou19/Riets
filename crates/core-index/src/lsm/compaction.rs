@@ -1,17 +1,8 @@
 use crate::{
-    array_rows::ArrayRowIndex,
-    background::background_pool,
-    disk::{
+    array_rows::ArrayRowIndex, background::background_pool, disk::{
         reader::DiskSegment,
         writer::{MergeSource, write_merged_segment},
-    },
-    document::indexed::BoolField,
-    lsm::index_worker::IndexCommand,
-    numeric_values::{NumericFields, NumericPoints, unpack},
-    posting::DeleteSet,
-    segment::{ImmutableSegment, SegmentHandle},
-    types::{DocId, TermKey, XPathId},
-    vector::{SegmentVectors, VectorFile, merge_vector_files, vector_file_path},
+    }, document::indexed::BoolField, lsm::index_worker::IndexCommand, numeric_values::{NumericFields, NumericPoints, unpack}, posting::DeleteSet, segment::{ImmutableSegment, SegmentHandle}, text_values::{TextField, TextFields}, types::{DocId, TermKey, XPathId}, vector::{SegmentVectors, VectorFile, merge_vector_files, vector_file_path},
 };
 use core_timing::timed;
 use serde::{Deserialize, Serialize};
@@ -55,6 +46,12 @@ impl OpenSegment {
         match self {
             Self::Disk(d) => d.bool_fields(),
             Self::Memory(m) => m.bool_fields(),
+        }
+    }
+    fn text_fields(&self) -> &TextFields {
+        match self {
+            Self::Disk(disk_segment) => disk_segment.text_fields(),
+            Self::Memory(memory_segment) => memory_segment.text_fields(),
         }
     }
 
@@ -204,16 +201,29 @@ pub fn compact_segments_streaming(
         }
     }
 
-    let mut merged_points = NumericPoints::default();
+    let mut merged_numeric_points = NumericPoints::default();
     for segment in &opened {
         for (xpath, field) in segment.numeric_fields().iter() {
-             let kind = field.kind();
+            let kind = field.kind();
             for (doc_id, packed) in field.iter_packed() {
                 if deleted.contains(doc_id) {
                     continue;
                 }
-                merged_points.insert(xpath, unpack(packed, kind), doc_id);
+                merged_numeric_points.insert(xpath, unpack(packed, kind), doc_id);
             }
+        }
+    }
+    let mut sources_by_xpath: BTreeMap<XPathId, Vec<&TextField>> = BTreeMap::new();
+    for segment in &opened {
+        for (xpath, field) in segment.text_fields().iter() {
+            sources_by_xpath.entry(xpath).or_default().push(field);
+        }
+    }
+    let mut merged_text_fields = TextFields::default();
+    for (xpath, sources) in sources_by_xpath {
+        let merged_field = TextField::merge(&sources, deleted);
+        if !merged_field.doc_values().is_empty() {
+            merged_text_fields.insert_field(xpath, merged_field);
         }
     }
 
@@ -247,7 +257,8 @@ pub fn compact_segments_streaming(
         merged_terms,
         deleted,
         &merged_doc_lengths,
-        &merged_points.build(),
+        &merged_numeric_points.build(),
+        &merged_text_fields,
         &merged_array_rows,
         &merged_bool_fields,
     )?;

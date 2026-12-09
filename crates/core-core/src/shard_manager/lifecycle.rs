@@ -84,7 +84,7 @@ impl ShardManager {
         }
 
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
-        let label_caches = shards.iter().map(|_| Arc::default()).collect();
+        
         let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         Ok(Self {
             shards,
@@ -99,7 +99,7 @@ impl ShardManager {
             backup_dir,
             synonyms,
             models,
-            label_caches,
+
             graph: Arc::new(RwLock::new(GraphStore::new())),
             graph_journal,
         })
@@ -214,7 +214,7 @@ impl ShardManager {
             })??;
         }
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
-        let label_caches = shards.iter().map(|_| Arc::default()).collect();
+      
         let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         let manager = Self {
             shards,
@@ -230,7 +230,7 @@ impl ShardManager {
             synonyms,
             models,
 
-            label_caches,
+
             graph: Arc::new(RwLock::new(GraphStore::new())),
             graph_journal,
         };
@@ -247,7 +247,7 @@ impl ShardManager {
         let policy = IndexPolicy::load(&self.root)?;
         let options = DatabaseOptions::load_from_file(&self.root)?;
 
-        self.clear_label_caches();
+       
         *self.policy.write() = Arc::new(policy.clone());
         *self.options.write() = options.clone();
 
@@ -379,7 +379,7 @@ impl ShardManager {
         all_fields.save(&self.root)?;
         *self.all_fields.write() = all_fields;
 
-        self.clear_label_caches();
+      
         {
             let mut graph = self.graph.write();
             self.graph_journal.clear()?;

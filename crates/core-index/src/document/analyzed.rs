@@ -24,12 +24,17 @@ pub struct AnalyzedField {
     pub doc_len: u32,
     pub terms: Vec<AnalyzedTerm>,
 }
+pub struct TextPoint {
+    pub xpath: XPathId,
+    pub normalized_value: Box<str>,
+}
 
 /// The analyzed content of a document body or of one array row.
 pub struct AnalyzedTarget {
     pub fields: Vec<AnalyzedField>,
     pub numeric_points: Vec<NumericPoint>,
     pub bool_points: Vec<BoolPoint>,
+    pub text_points: Vec<TextPoint>,
 }
 
 pub struct AnalyzedArrayRow {
@@ -86,6 +91,25 @@ fn analyze_target(
     bool_points: &[BoolPoint],
     is_row_keyed: bool,
 ) -> AnalyzedTarget {
+    let mut text_points = Vec::new();
+    for part in parts {
+        let Some(exact_mode) = part.exact_mode else {
+            continue;
+        };
+        let element_texts: &[String] = if part.is_flattened() {
+            &part.segments
+        } else {
+            std::slice::from_ref(&part.text)
+        };
+        for element_text in element_texts {
+            if let Some(normalized_value) = normalize_whole_value(element_text, exact_mode) {
+                text_points.push(TextPoint {
+                    xpath: part.xpath,
+                    normalized_value,
+                });
+            }
+        }
+    }
     AnalyzedTarget {
         fields: parts
             .iter()
@@ -93,6 +117,7 @@ fn analyze_target(
             .collect(),
         numeric_points: numeric_points.to_vec(),
         bool_points: bool_points.to_vec(),
+        text_points
     }
 }
 
@@ -215,4 +240,18 @@ fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool
         doc_len: total_words_len,
         terms,
     }
+}
+fn normalize_whole_value(text:&str,exact_mode:ExactMode) -> Option<Box<str>>{
+    let mut normalized_value= String::with_capacity(text.len());
+    for token in text.split_whitespace(){
+        if !normalized_value.is_empty(){
+            normalized_value.push(' ');
+        }
+        if exact_mode.lowercases(){
+            normalized_value.extend(token.chars().flat_map(char::to_lowercase));
+        }else{
+            normalized_value.push_str(token);
+        }
+    }
+    (!normalized_value.is_empty()).then(||normalized_value.into_boxed_str())
 }

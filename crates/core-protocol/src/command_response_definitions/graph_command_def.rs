@@ -12,7 +12,7 @@ fn edges_json(edges: &[GraphEdgeOut]) -> OwnedValue {
 }
 
 /// `{ id: document }` for the `nodes` part of a graph reply.
-pub fn documents_json(documents: &[(String, DocumentOut)]) -> Result<OwnedValue, CorelamoError> {
+pub(super) fn documents_json(documents: &[(String, DocumentOut)]) -> Result<OwnedValue, CorelamoError> {
     let mut nodes = Object::new();
     for (document_id, document) in documents {
         nodes.insert(document_id.clone(), document.value()?.into_owned());

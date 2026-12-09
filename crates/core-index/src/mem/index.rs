@@ -7,7 +7,8 @@ use crate::fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_cand
 use crate::numeric_values::{NumericBound, NumericPoints, NumericValue};
 use crate::posting::cursor::TermCursor;
 use crate::posting::{PostingCursor, PostingList};
-use crate::search::{SearchIndex, SearchNumeric, SearchStats, TermCursorInfo};
+use crate::search::{AggregationValues, SearchIndex, SearchNumeric, SearchStats, TermCursorInfo};
+use crate::text_values::{self, TextPoints, TextPointsOfField, TextValues};
 use crate::types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId};
 use crate::wildcard::{WildcardPattern, capped_union};
 use ahash::AHashMap;
@@ -27,6 +28,7 @@ pub struct MemIndex {
     doc_lengths: AHashMap<(DocId, XPathId), u32>,
     field_stats: BTreeMap<XPathId, FieldStats>,
     numeric_points: NumericPoints,
+    text_points: TextPoints,
     bool_fields: AHashMap<XPathId, BoolField>,
     estimated_bytes: usize,
     min_doc_id: Option<DocId>,
@@ -41,6 +43,7 @@ impl Default for MemIndex {
             doc_lengths: AHashMap::default(),
             field_stats: BTreeMap::new(),
             numeric_points: NumericPoints::default(),
+            text_points: TextPoints::default(),
             bool_fields: AHashMap::new(),
             estimated_bytes: 0,
             min_doc_id: None,
@@ -235,6 +238,7 @@ impl MemIndex {
             doc_lengths,
             field_stats,
             self.numeric_points.build(),
+            self.text_points.build(),
             bool_fields,
             self.array_row_index,
         )
@@ -250,6 +254,7 @@ impl MemIndex {
         let mut doc_lengths: BTreeMap<(DocId, XPathId), u32> = BTreeMap::new();
         let mut field_stats: BTreeMap<XPathId, FieldStats> = BTreeMap::new();
         let mut numeric_points = NumericPoints::default();
+        let mut text_points = TextPoints::default();
         let mut bool_fields: BTreeMap<XPathId, BoolField> = BTreeMap::new();
         let mut array_row_index = ArrayRowIndex::default();
 
@@ -274,6 +279,7 @@ impl MemIndex {
                 slot.true_ids |= &field.true_ids;
                 slot.false_ids |= &field.false_ids;
             }
+            text_points.merge(generation.text_points.clone());
             array_row_index.merge_from(&generation.array_row_index)?;
         }
 
@@ -282,6 +288,7 @@ impl MemIndex {
             doc_lengths,
             field_stats,
             numeric_points.build(),
+            text_points.build(),
             bool_fields,
             array_row_index,
         ))
@@ -308,8 +315,11 @@ impl MemIndex {
         offsets: &[(u32, u32)],
         weight: u16,
     ) {
-        self.estimated_bytes +=
-            size_of::<DocId>() + size_of::<u16>() + size_of_val(positions) + size_of_val(offsets);
+        self.estimated_bytes += size_of::<DocId>()
+            + size_of::<u16>()
+            + size_of::<(DocId, u32)>()
+            + size_of_val(positions)
+            + size_of_val(offsets);
 
         match self.terms.entry(TermKey::new(term, xpath)) {
             Entry::Occupied(mut slot) => {
@@ -365,6 +375,11 @@ impl MemIndex {
         for point in target.numeric_points {
             self.numeric_points
                 .insert(point.xpath, point.value, target_id);
+        }
+        for point in target.text_points {
+            self.estimated_bytes +=
+                self.text_points
+                    .insert(point.xpath, point.normalized_value, target_id);
         }
         for point in target.bool_points {
             let slot = self.bool_fields.entry(point.xpath).or_default();
@@ -457,7 +472,7 @@ impl MemIndex {
             self.field_stats.entry(xpath).or_default().add(&stats);
         }
         self.numeric_points.merge(newer.numeric_points);
-
+        self.text_points.merge(newer.text_points);
         for (xpath, field) in newer.bool_fields {
             match self.bool_fields.entry(xpath) {
                 Entry::Vacant(entry) => {
@@ -481,5 +496,10 @@ impl MemIndex {
         }
 
         Ok(())
+    }
+}
+impl AggregationValues for MemIndex {
+    fn text_values(&self, xpath: XPathId) -> Option<&dyn TextValues> {
+        self.text_points.field(xpath).map(|field| field as &dyn TextValues)
     }
 }

@@ -7,14 +7,19 @@ use crate::{
         edge_projection::EdgeProjection,
         plan::AggregatePlan,
     },
-    shared_state::SharedShardState,
+
 };
 use ahash::{HashMap, HashMapExt, HashSet};
 use chrono_tz::Tz;
-use core_index::{analyzer::Analyzer, lsm::IndexSnapshot, types::DocId};
+use core_index::{
+    analyzer::Analyzer,
+    lsm::IndexSnapshot,
+    types::{DocId, XPathId},
+};
 use core_protocol::errors::CorelamoError;
-use parking_lot::Mutex;
-use simd_json::{OwnedValue, prelude::*};
+
+use roaring::RoaringTreemap;
+use simd_json::prelude::*;
 
 const MAX_BUCKETS: i64 = 10_000;
 
@@ -26,6 +31,8 @@ enum ShardBucketInput {
     Bounds(Option<(f64, f64)>),
     /// Segments and ranges: the buckets come from the request, nothing to read in round 1.
     Predefined,
+    /// Terms level: this shard's biggest values with their document counts, biggest first.
+    TermCounts(Vec<(Box<str>, u64)>),
 }
 
 /// What round 2 needs per level to give a document its bucket numbers.
@@ -44,55 +51,67 @@ pub(crate) enum BucketRule {
     },
     Segments,
     Range,
+    /// value text → label number (1 = most documents). Values not here are outside the top N.
+    Terms {
+        label_number_of_value: HashMap<Box<str>, u32>,
+    },
 }
 
-/// Labels of target documents, remembered between queries per shard, keyed by
-/// (relationship type, label field). A DocId's stored document never changes (a replace makes
-/// a new DocId), so an entry is never stale; documents that are gone are dropped on the
-/// next query that reads the same key.
-#[derive(Default)]
-pub struct LabelCache {
-    labels: HashMap<(String, String), HashMap<DocId, Vec<String>>>,
-}
 
-/// Reads `field` of one target document from the store. `None`: the document is gone, or
-/// its id already points at a newer version (replaced after the snapshot was taken).
-/// An array field gives one label per element.
-fn read_labels(
-    shared: &SharedShardState,
-    document: DocId,
-    field: &str,
-) -> Result<Option<Vec<String>>, CorelamoError> {
-    let Some(stored) = shared.read_document_by_doc_id(document)? else {
-        return Ok(None);
-    };
-    if stored.internal_id != document {
-        return Ok(None);
+
+/// Documents per value of  text field among `documents` (all live ones when `None`).
+/// A document counts once per value, however many times it holds it.
+fn count_documents_per_value(
+    snapshot: &IndexSnapshot,
+    field: XPathId,
+    documents: Option<&RoaringTreemap>,
+) -> HashMap<Box<str>, u64> {
+    let mut count_of_value: HashMap<Box<str>, u64> = HashMap::new();
+    for part in snapshot.text_parts(field) {
+        let mut count_by_number = vec![0u32; part.value_count()];
+        // last document counted per number: ids arrive ascending (array rows ascend with
+        // their document), so this drops repeats without a set per document
+        let mut last_document_by_number = vec![DocId::MAX; part.value_count()];
+        part.for_each_document_number(&mut |document, value_number| {
+            let index = value_number as usize;
+            if documents.is_some_and(|documents| !documents.contains(document))
+                || last_document_by_number.get(index) == Some(&document)
+            {
+                return;
+            }
+            if let (Some(count), Some(last_document)) = (
+                count_by_number.get_mut(index),
+                last_document_by_number.get_mut(index),
+            ) {
+                *count += 1;
+                *last_document = document;
+            }
+        });
+        for (value_number, &count) in count_by_number.iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            if let Some(value) = part.value_of(u32::try_from(value_number).unwrap_or(u32::MAX)) {
+                *count_of_value.entry(value.into()).or_default() += u64::from(count);
+            }
+        }
     }
-    let mut source = stored.source.to_vec();
-    let Ok(parsed) = simd_json::to_owned_value(&mut source) else {
-        return Ok(Some(Vec::new()));
-    };
-    let label_text = |value: &OwnedValue| {
-        value
-            .as_str()
-            .map_or_else(|| value.to_string(), str::to_owned)
-    };
-    let labels = match parsed.get(field) {
-        None => Vec::new(),
-        Some(value) if value.is_null() => Vec::new(),
-        Some(value) => match value.as_array() {
-            Some(elements) => elements
-                .iter()
-                .filter(|element| !element.is_null())
-                .map(label_text)
-                .collect(),
-            None => vec![label_text(value)],
-        },
-    };
-    Ok(Some(labels))
+    count_of_value
 }
 
+/// The `keep` biggest counts, biggest first; equal counts by text.
+fn biggest_counts(count_of_value: HashMap<Box<str>, u64>, keep: usize) -> Vec<(Box<str>, u64)> {
+    let mut counts: Vec<(Box<str>, u64)> = count_of_value.into_iter().collect();
+    let order = |left: &(Box<str>, u64), right: &(Box<str>, u64)| {
+        right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0))
+    };
+    if counts.len() > keep {
+        counts.select_nth_unstable_by(keep, order);
+        counts.truncate(keep);
+    }
+    counts.sort_unstable_by(order);
+    counts
+}
 /// Combines two shards' (min, max) into the smallest min and the largest max.
 const fn widen_bounds(
     merged_bounds: Option<(f64, f64)>,
@@ -165,6 +184,12 @@ impl Dimensions {
                         ShardBucketInput::Bounds(shard_bounds),
                     ) => {
                         *merged_bounds = widen_bounds(*merged_bounds, shard_bounds);
+                    }
+                    (
+                        ShardBucketInput::TermCounts(merged_counts),
+                        ShardBucketInput::TermCounts(shard_counts),
+                    ) => {
+                        merged_counts.extend(shard_counts); // added up per value below
                     }
                     _ => {} // every shard runs the same plan, so the kinds always match
                 }
@@ -260,6 +285,26 @@ impl Dimensions {
                     out.names.push(label_texts);
                     out.lookups.push(BucketRule::Range);
                 }
+                (PlannedLevel::Terms { .. }, ShardBucketInput::TermCounts(counts_from_shards)) => {
+                    let mut count_of_value: HashMap<Box<str>, u64> = HashMap::new();
+                    for (value, count) in counts_from_shards {
+                        *count_of_value.entry(value).or_default() += count;
+                    }
+                    // every candidate: the top `size` is chosen in `finish` from round 2's exact counts
+                    let mut label_texts: Vec<Option<String>> = vec![None];
+                    let mut label_number_of_value = HashMap::with_capacity(count_of_value.len());
+                    for (value, _) in count_of_value {
+                        label_texts.push(Some(value.to_string()));
+                        label_number_of_value.insert(
+                            value,
+                            u32::try_from(label_texts.len() - 1).unwrap_or(u32::MAX),
+                        );
+                    }
+                    out.names.push(label_texts);
+                    out.lookups.push(BucketRule::Terms {
+                        label_number_of_value,
+                    });
+                }
                 _ => {
                     return Err(CorelamoError::Internal(
                         "aggregation level kinds do not match".to_owned(),
@@ -317,6 +362,7 @@ impl Dimensions {
                     BucketRule::Histogram { .. }
                     | BucketRule::DateHistogram { .. }
                     | BucketRule::Segments
+                    | BucketRule::Terms { .. }
                     | BucketRule::Range => (is_blank, label_number, None),
                     BucketRule::Labels(_) => {
                         let text = label_texts.get(label_number as usize).cloned().flatten();
@@ -326,14 +372,32 @@ impl Dimensions {
             })
             .collect()
     }
+    /// Label number of `level` in `group_code`.
+    pub(crate) fn label_number(&self, group_code: u64, level: usize) -> u32 {
+        let (Some(label_texts), Some(stride)) = (self.names.get(level), self.strides.get(level))
+        else {
+            return 0;
+        };
+        let label_count = u64::try_from(label_texts.len()).unwrap_or(1).max(1);
+        u32::try_from(group_code / stride % label_count).unwrap_or(0)
+    }
+
+    /// Number of labels of `level`, the blank one included.
+    pub(crate) fn label_count(&self, level: usize) -> usize {
+        self.names.get(level).map_or(0, Vec::len)
+    }
+    pub(crate) fn label_text(&self, level: usize, label_number: u32) -> Option<&str> {
+        self.names
+            .get(level)?
+            .get(label_number as usize)?
+            .as_deref()
+    }
 }
 
 pub fn dimension_part(
     plan: &AggregatePlan,
     snapshot: &IndexSnapshot,
     analyzer: &Analyzer,
-    shared: &SharedShardState,
-    cache: &Mutex<LabelCache>,
     projections: &[EdgeProjection],
     shard_index: usize,
 ) -> Result<Dimensions, CorelamoError> {
@@ -361,35 +425,38 @@ pub fn dimension_part(
                 }),
         );
     }
+    let filtered_documents = plan
+        .filters
+        .as_ref()
+        .map(|filters| docs_or_all(snapshot, analyzer, Some(filters)));
 
     for planned_level in &plan.groups {
         match planned_level {
             PlannedLevel::Edges { relation, field } => {
-                let mut labels_by_target: HashMap<i64, Vec<String>> = HashMap::new();
-                let relation_name = plan
-                    .relations
-                    .get(*relation)
-                    .map(super::plan::PlannedRelation::name)
-                    .unwrap_or_default();
-                let cache_key = (relation_name, field.clone());
-                // take this key's entries out, so the lock is not held while reading documents
-                let known_labels = cache.lock().labels.remove(&cache_key).unwrap_or_default();
                 let shard_targets = shard_targets_of(*relation);
-                let mut still_present = HashMap::with_capacity(shard_targets.len());
-
-                for (target_document, target_number) in shard_targets {
-                    let labels = match known_labels.get(target_document) {
-                        Some(labels) => labels.clone(),
-                        None => match read_labels(shared, *target_document, field)? {
-                            Some(labels) => labels,
-                            None => continue,
-                        },
-                    };
-                    still_present.insert(*target_document, labels.clone());
-                    labels_by_target.insert(*target_number, labels);
+                let target_number_of_document: HashMap<DocId, i64> =
+                    shard_targets.iter().copied().collect();
+                // every existing target gets an entry, also one with no value (its edges go to blank)
+                let mut labels_by_target: HashMap<i64, Vec<String>> = shard_targets
+                    .iter()
+                    .map(|&(_, target_number)| (target_number, Vec::new()))
+                    .collect();
+                if !shard_targets.is_empty() {
+                    for part in snapshot.text_parts(*field) {
+                        part.for_each_document_number(&mut |document, value_number| {
+                            if let Some(target_number) = target_number_of_document.get(&document)
+                                && let Some(value) = part.value_of(value_number)
+                                && let Some(labels) = labels_by_target.get_mut(target_number)
+                            {
+                                labels.push(value.to_owned());
+                            }
+                        });
+                    }
+                    for labels in labels_by_target.values_mut() {
+                        labels.sort_unstable();
+                        labels.dedup();
+                    }
                 }
-                // only targets that still exist stay cached
-                cache.lock().labels.insert(cache_key, still_present);
                 dimensions
                     .levels
                     .push(ShardBucketInput::Labels(labels_by_target));
@@ -409,6 +476,18 @@ pub fn dimension_part(
             }
             PlannedLevel::Segments { .. } | PlannedLevel::Range { .. } => {
                 dimensions.levels.push(ShardBucketInput::Predefined);
+            }
+            PlannedLevel::Terms {
+                field, shard_size, ..
+            } => {
+                let count_of_value =
+                    count_documents_per_value(snapshot, *field, filtered_documents.as_ref());
+                dimensions
+                    .levels
+                    .push(ShardBucketInput::TermCounts(biggest_counts(
+                        count_of_value,
+                        *shard_size,
+                    )));
             }
         }
     }
