@@ -7,7 +7,7 @@ use core_protocol::errors::CorelamoError;
 use roaring::RoaringTreemap;
 use tokio::task::JoinSet;
 
-use crate::aggregation::{self, AggregatePlan, Dimensions, EdgeProjection, LabelCache};
+use crate::aggregation::{self, AggregatePlan, Dimensions, EdgeProjection};
 use crate::shard_manager::graph_reads::document_location;
 
 use super::ShardManager;
@@ -17,13 +17,7 @@ impl ShardManager {
         &self,
         cmd: &AggregateCommand,
     ) -> Result<AggregateResponse, CorelamoError> {
-        if self.label_caches.len() != self.shards.len() {
-            return Err(CorelamoError::Internal(format!(
-                "label caches: {} for {} shards",
-                self.label_caches.len(),
-                self.shards.len()
-            )));
-        }
+       
         let policy = self.policy.read().clone();
         let plan = Arc::new(AggregatePlan::compile(
             cmd,
@@ -75,13 +69,12 @@ impl ShardManager {
 
         // round 1: pin snapshots, read bounds, labels and allowed targets
         let mut round_one = JoinSet::new();
-        for (shard_index, (shard, cache)) in self.shards.iter().zip(&self.label_caches).enumerate()
+        for (shard_index, shard) in self.shards.iter().enumerate() 
         {
             shard.ensure_readable()?;
-            let (shard, plan, cache, projections) = (
+            let (shard, plan, projections) = (
                 shard.clone(),
                 Arc::clone(&plan),
-                Arc::clone(cache),
                 Arc::clone(&projections),
                
             );
@@ -91,8 +84,6 @@ impl ShardManager {
                     &plan,
                     &snapshot,
                     shard.query_analyzer(),
-                    shard.shared(),
-                    &cache,
                     &projections,
                     shard_index,
                    
@@ -138,11 +129,7 @@ impl ShardManager {
         Ok(aggregation::finish(&plan, &dimensions, fact_parts))
     }
 
-    pub(super) fn clear_label_caches(&self) {
-        for cache in &self.label_caches {
-            *cache.lock() = LabelCache::default();
-        }
-    }
+ 
     //restrict max nodes so the walk is not massive for search
      pub(in crate::shard_manager) async fn allowed_by_walk(
         &self,

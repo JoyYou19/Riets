@@ -287,11 +287,11 @@ impl ShardManager {
     // --- all fields ---
 
     fn update_all_fields_for(&self, inputs: &[DocumentInput]) -> Result<(), CorelamoError> {
-        let mut names: BTreeSet<String> = BTreeSet::new();
-        for input in inputs {
-            collect_raw_field_names(&input.source, &mut names)?;
-        }
-        self.update_all_fields_from_fields(&names)
+        let field_paths: BTreeSet<String> = inputs
+            .iter()
+            .flat_map(|input| input.field_paths.iter().cloned())
+            .collect();
+        self.update_all_fields_from_fields(&field_paths)
     }
 
     //peak name ik
@@ -363,35 +363,5 @@ impl ShardManager {
         }
 
         Ok(())
-    }
-}
-
-//all-fields helpers
-fn collect_raw_field_names(source: &[u8], out: &mut BTreeSet<String>) -> Result<(), CorelamoError> {
-    let mut buf = source.to_vec();
-    let value: OwnedValue = simd_json::to_owned_value(&mut buf).map_err(CorelamoError::from)?;
-    walk_raw_fields(&value, "", out);
-    Ok(())
-}
-
-fn walk_raw_fields(value: &OwnedValue, prefix: &str, out: &mut BTreeSet<String>) {
-    match value {
-        OwnedValue::Object(obj) => {
-            for (name, v) in obj.iter() {
-                let path = if prefix.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{prefix}/{name}")
-                };
-                out.insert(path.clone());
-                walk_raw_fields(v, &path, out);
-            }
-        }
-        OwnedValue::Array(items) => {
-            for item in items.iter() {
-                walk_raw_fields(item, prefix, out);
-            }
-        }
-        _ => {}
     }
 }

@@ -15,8 +15,7 @@ pub struct IndexRuntimeConfig {
 impl Default for IndexRuntimeConfig {
     fn default() -> Self {
         Self {
-            flush_threshold: 64 * 1024 * 1024, //TAGAD TIE IR MB NEVIS TERMS, labaks memory control
-
+            flush_threshold: 64 * 1024 * 1024,
             indexing_batch_size: 50_000,
             compaction: CompactionConfig::default(),
         }

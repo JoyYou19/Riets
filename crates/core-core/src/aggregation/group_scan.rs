@@ -3,7 +3,6 @@ use core_index::analyzer::Analyzer;
 use core_index::lsm::IndexSnapshot;
 use core_index::types::DocId;
 use core_index::types::XPathId;
-use core_query::planner::Tier::All;
 use roaring::RoaringTreemap;
 
 use crate::aggregation::AggregatePlan;
@@ -31,6 +30,40 @@ fn field_value_pairs(
     pairs
 }
 
+/// Not in the top N: the document has a value, but no group for it at this level.
+const OUTSIDE_TOP: u32 = u32::MAX;
+
+/// (document, label number) for `documents`, sorted, repeats removed. Each part's numbers
+/// are translated to label numbers once, through one table per part.
+fn terms_label_pairs(
+    snapshot: &IndexSnapshot,
+    field: XPathId,
+    label_number_of_value: &HashMap<Box<str>, u32>,
+    documents: &RoaringTreemap,
+) -> Vec<(DocId, u32)> {
+    let mut pairs = Vec::new();
+    for part in snapshot.text_parts(field) {
+        let label_number_by_value_number: Vec<u32> = (0..part.value_count())
+            .map(|value_number| {
+                part.value_of(u32::try_from(value_number).unwrap_or(u32::MAX))
+                    .and_then(|value| label_number_of_value.get(value).copied())
+                    .unwrap_or(OUTSIDE_TOP)
+            })
+            .collect();
+        part.for_each_document_number(&mut |document, value_number| {
+            if documents.contains(document) {
+                let label_number = label_number_by_value_number
+                    .get(value_number as usize)
+                    .copied()
+                    .unwrap_or(OUTSIDE_TOP);
+                pairs.push((document, label_number));
+            }
+        });
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+}
 /// Walks sorted (document, value) pairs alongside documents taken in ascending order.
 struct Cursor<'pairs, T> {
     pairs: &'pairs [(DocId, T)],
@@ -67,6 +100,8 @@ impl<'pairs, T> Cursor<'pairs, T> {
 pub struct FactPart {
     pub(crate) groups: HashMap<u64, MeasureTotals>,
     pub(crate) total: MeasureTotals,
+    /// per level: documents per label number (only `terms` levels; empty otherwise)
+    pub(crate) documents_per_label: Vec<Vec<u64>>,
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -77,11 +112,11 @@ pub fn fact_part(
     analyzer: &Analyzer,
     projections: &[EdgeProjection],
     shard_index: usize,
-    allowed:Option<&RoaringTreemap>
+    allowed: Option<&RoaringTreemap>,
 ) -> FactPart {
     let mut documents = docs_or_all(snapshot, analyzer, plan.filters.as_ref());
-    if let Some(allowed) = allowed{
-        documents &=allowed;
+    if let Some(allowed) = allowed {
+        documents &= allowed;
     }
     // edges of this shard, one cursor per relationship type in plan.relations
     let mut relation_cursors: Vec<Cursor<'_, i64>> = projections
@@ -105,7 +140,31 @@ pub fn fact_part(
         .iter()
         .map(|pairs| pairs.as_deref().map(Cursor::new))
         .collect();
-
+    let terms_pair_lists: Vec<Option<Vec<(DocId, u32)>>> = plan
+        .groups
+        .iter()
+        .zip(&dimensions.lookups)
+        .map(
+            |(planned_level, level_lookup)| match (planned_level, level_lookup) {
+                (
+                    PlannedLevel::Terms { field, .. },
+                    BucketRule::Terms {
+                        label_number_of_value,
+                    },
+                ) => Some(terms_label_pairs(
+                    snapshot,
+                    *field,
+                    label_number_of_value,
+                    &documents,
+                )),
+                _ => None,
+            },
+        )
+        .collect();
+    let mut terms_cursors: Vec<Option<Cursor<'_, u32>>> = terms_pair_lists
+        .iter()
+        .map(|pairs| pairs.as_deref().map(Cursor::new))
+        .collect();
     // values of the field a numeric level groups on (histogram, date histogram, range)
     let level_value_lists: Vec<Option<Vec<(DocId, f64)>>> = plan
         .groups
@@ -116,7 +175,9 @@ pub fn fact_part(
             | PlannedLevel::Range { field, .. } => {
                 Some(field_value_pairs(snapshot, *field, &documents))
             }
-            PlannedLevel::Edges { .. } | PlannedLevel::Segments { .. } => None,
+            PlannedLevel::Terms { .. }
+            | PlannedLevel::Edges { .. }
+            | PlannedLevel::Segments { .. } => None,
         })
         .collect();
     let mut level_value_cursors: Vec<Option<Cursor<'_, f64>>> = level_value_lists
@@ -142,6 +203,15 @@ pub fn fact_part(
 
     // buffers reused for every document: no allocation per document
     let mut fact_part = FactPart::default();
+    fact_part.documents_per_label = plan
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(level, planned_level)| match planned_level {
+            PlannedLevel::Terms { .. } => vec![0; dimensions.label_count(level)],
+            _ => Vec::new(),
+        })
+        .collect();
     let mut measure_values: Vec<Option<f64>> = vec![None; plan.measures.len()];
     let mut target_numbers_per_relation: Vec<Vec<i64>> = vec![Vec::new(); relation_cursors.len()];
     let mut label_numbers_per_level: Vec<Vec<u32>> = vec![Vec::new(); plan.groups.len()];
@@ -175,11 +245,14 @@ pub fn fact_part(
                 .and_then(|cursor| cursor.take(document).first().map(|pair| pair.1));
         }
         fact_part.total.add_document(&measure_values);
-
+        let mut outside_top_only = false;
         // this document's label numbers per level
         for (
-            (((planned_level, level_lookup), label_numbers), level_value_cursor),
-            segment_documents,
+            (
+                (((planned_level, level_lookup), label_numbers), level_value_cursor),
+                segment_documents,
+            ),
+            terms_cursor,
         ) in plan
             .groups
             .iter()
@@ -187,6 +260,7 @@ pub fn fact_part(
             .zip(&mut label_numbers_per_level)
             .zip(&mut level_value_cursors)
             .zip(&segment_document_sets)
+            .zip(&mut terms_cursors)
         {
             label_numbers.clear();
             match (planned_level, level_lookup) {
@@ -273,6 +347,21 @@ pub fn fact_part(
                         }
                     }
                 }
+                (PlannedLevel::Terms { .. }, BucketRule::Terms { .. }) => {
+                    if let Some(cursor) = terms_cursor {
+                        let document_pairs = cursor.take(document);
+                        label_numbers.extend(
+                            document_pairs
+                                .iter()
+                                .map(|pair| pair.1)
+                                .filter(|&label_number| label_number != OUTSIDE_TOP),
+                        );
+                        // has values, none in the top N: no group until CHA-490 adds "Other"
+                        if label_numbers.is_empty() && !document_pairs.is_empty() {
+                            outside_top_only = true;
+                        }
+                    }
+                }
                 _ => {}
             }
             label_numbers.sort_unstable();
@@ -281,7 +370,19 @@ pub fn fact_part(
                 label_numbers.push(0);
             }
         }
-
+        if outside_top_only {
+            continue 'documents;
+        }
+        for (label_numbers, documents_per_label) in label_numbers_per_level
+            .iter()
+            .zip(&mut fact_part.documents_per_label)
+        {
+            for &label_number in label_numbers {
+                if let Some(count) = documents_per_label.get_mut(label_number as usize) {
+                    *count += 1;
+                }
+            }
+        }
         // every combination of one label per level, as one number
         group_codes.clear();
         group_codes.push(0);

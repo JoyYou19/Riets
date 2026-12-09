@@ -402,7 +402,7 @@ impl ShardManager {
     }
 
     pub fn finish_restore(&self, ok: bool) {
-        self.clear_label_caches();
+       
         self.db_stats.finish_restore(ok);
     }
 

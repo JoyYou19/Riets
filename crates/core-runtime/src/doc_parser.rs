@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 ///curl bytes -> parsed json docs
 use core_index::document::{IndexPolicy, policy::FieldKind};
 use core_protocol::{
@@ -5,9 +7,7 @@ use core_protocol::{
     format::Format,
 };
 use core_storage::{
-    document_store::{ExternalDocId, StoredDocument},
-    json_parse::{LeafData, ParsedNode, parse_into_node},
-    search_database::DocumentInput,
+    document_store::{ExternalDocId, StoredDocument}, json_parse::{LeafData, ParsedNode, collect_raw_field_paths, parse_into_node}, search_database::DocumentInput,
 };
 use core_timing::timed;
 use rayon::prelude::*;
@@ -181,11 +181,14 @@ fn parse_one(
 ) -> Result<DocumentInput, DocFailure> {
     let node = parse_into_node(value, policy).map_err(|r| DocFailure::at(index, r))?;
     let external_id = extract_external_id(&node, policy).map_err(|r| DocFailure::at(index, r))?;
+    let mut field_paths = BTreeSet::new();
+    collect_raw_field_paths(value, "", &mut field_paths);
     Ok(DocumentInput {
         external_id,
         parsed: node,
         source,
         format: Format::JSON,
+        field_paths: field_paths.into_iter().collect(),
     })
 }
 

@@ -23,7 +23,8 @@ pub mod term_dict;
 pub mod types;
 pub mod vector;
 pub mod wildcard;
-
+pub mod numeric_column;
+pub mod text_values;
 pub fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");

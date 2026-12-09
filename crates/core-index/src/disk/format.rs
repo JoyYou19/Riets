@@ -75,16 +75,36 @@
 //!
 //! ## `numeric_fields`  (raw LE)
 //!
+//! Read in place from the mmap: the section starts on an 8-byte file offset (zero padding
+//! before it) and every column stays 8-byte aligned, so opening a segment reads only the
+//! field headers and copies nothing.
+//!
 //! ```text
-//! xpath_count u32
-//! per xpath:
-//!     xpath u32
-//!     kind u8                       // Integer / Float / Date / ...
-//!     bkd_point_count u32
-//!     (packed_value u64, doc_id u64) × bkd_point_count      // sorted by value
-//!     doc_value_entry_count u32
-//!     (doc_id u64, packed_value u64) × doc_value_entry_count // sorted by doc_id
+//! field_count u32
+//! reserved    u32                          // 0
+//! per field, a 48-byte header:
+//!     xpath         u32
+//!     kind          u8                     // Integer / Float / Date / ...
+//!     flags         u8                     // NUMERIC_NARROW_SLOTS | NUMERIC_DENSE
+//!     reserved      [u8; 2]
+//!     point_count   u64                    // (doc, value) points
+//!     first_doc_id  u64   doc_id_span u64  // plain doc ids:  first_doc_id .. + doc_id_span
+//!     first_row_id  u64   row_id_span u64  // array-row ids:  first_row_id .. + row_id_span
+//! then its columns:
+//!     bkd_values    u64 × point_count      // packed values, ascending
+//!     bkd_slots     u32 × point_count      // NUMERIC_NARROW_SLOTS, then zero padding to 8
+//!                 | u64 × point_count      // otherwise
+//!     dense (NUMERIC_DENSE):
+//!         presence_bits   u64 × ceil(slot_count / 64)
+//!         values_by_slot  u64 × slot_count            // 0 where absent
+//!     sparse (otherwise):
+//!         records            (slot u64, value u64) × point_count   // by slot
+//!         block_first_slots  u64 × ceil(point_count / 256)
 //! ```
+//!
+//! `slot_count = doc_id_span + row_id_span`. A doc's slot is `id - first_doc_id`, an array
+//! row's is `doc_id_span + (id - first_row_id)`; docs sort before rows both ways, so ascending
+//! slots are ascending ids. Deleted docs keep their slot; the snapshot filters them by id.
 //!
 //! Used for range filters and sorting. A `Date` field stores its UTC epoch
 //! milliseconds here, so sort/order is a plain numeric comparison.
@@ -117,31 +137,43 @@
 //! ## footer  (100 bytes, raw LE, at the end of the file)
 //!
 //! ```text
-//! +0   doc_lengths_offset      u64
-//! +8   doc_lengths_len         u64
-//! +16  dictionary_offset       u64
-//! +24  dictionary_len          u64
-//! +32  numeric_fields_offset   u64
-//! +40  numeric_fields_len      u64
-//! +48  term_count              u32
-//! +52  min_doc_id              u64
-//! +60  max_doc_id              u64
-//! +68  array_row_index_offset  u64
-//! +76  array_row_index_len     u64
-//! +84  bool_fields_offset      u64
-//! +92  bool_fields_len         u64
+// +0   doc_lengths_offset      u64
+// +8   doc_lengths_len         u64
+// +16  dictionary_offset       u64
+// +24  dictionary_len          u64
+// +32  numeric_fields_offset   u64
+// +40  numeric_fields_len      u64
+// +48  text_fields_offset      u64
+// +56  text_fields_len         u64
+// +64  term_count              u32
+// +68  min_doc_id              u64
+// +76  max_doc_id              u64
+// +84  array_row_index_offset  u64
+// +92  array_row_index_len     u64
+// +100 bool_fields_offset      u64
+// +108 bool_fields_len         u64
 //! ```
 
 use std::io;
 
 //                          ahahahahhahah
 pub const MAGIC: [u8; 8] = *b"BANANA_4";
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 16;
+//PALDIES NORCHA SIS IR LOTI BAUDAMI
+/// Numeric field flag: BKD slots are u32 (otherwise u64).
+/// Text field flag: doc values are dense (otherwise sparse).
+pub const TEXT_DENSE: u8 = 1;
+pub const TEXT_FIELD_HEADER_LENGTH: usize = 56;
 
+pub const NUMERIC_NARROW_SLOTS: u8 = 1;
+/// Numeric field flag: doc values are dense (otherwise sparse).
+pub const NUMERIC_DENSE: u8 = 2;
+/// Bytes in a numeric field header.
+pub const NUMERIC_FIELD_HEADER_LENGTH: usize = 48;
 pub const HEADER_LEN: usize = 8 + 4;
 pub const BLOCK_LEN: usize = 128;
 //100B
-pub const FOOTER_LEN: usize = 8 + 8 + 8 + 8 + 8 + 8 + 4 + 8 + 8 + 8 + 8 + 8 + 8;
+pub const FOOTER_LEN: usize = 8 + 8 + 8 + 8 + 8 + 8 + 4 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8; // 116
 //skips entries for things in blocks
 pub const SKIP_ENTRY_LEN: usize = 8 + 8 + 4 + 4 + 4 + 4 + 4 + 2 + 1;
 //helpers
@@ -255,6 +287,8 @@ pub struct SegmentFooter {
     pub dictionary_len: u64,
     pub numeric_fields_offset: u64,
     pub numeric_fields_len: u64,
+    pub text_fields_offset:u64,
+    pub text_fields_len:u64,
     pub array_row_index_offset: u64,
     pub array_row_index_len: u64,
     pub term_count: u32,
@@ -262,4 +296,5 @@ pub struct SegmentFooter {
     pub max_doc_id: u64,
     pub bool_fields_offset: u64,
     pub bool_fields_len: u64,
+
 }

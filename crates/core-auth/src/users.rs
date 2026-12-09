@@ -40,6 +40,7 @@ impl<S: DocumentStore> UserDatabase<S> {
             parsed: ParsedNode::default(),
             source,
             format: Format::JSON,
+            field_paths: Vec::new(),
         };
         self.db.put_document(input, IndexMode::StoreOnly)?;
 

@@ -1,7 +1,14 @@
 use chrono_tz::Tz;
-use core_index::{analyzer::AnalyzerSet, document::IndexPolicy, types::XPathId};
+use core_index::{
+    analyzer::AnalyzerSet,
+    document::{IndexPolicy, policy::FieldKind},
+    types::XPathId,
+};
 use core_protocol::{
-    command_response_definitions::{AggregateCommand, EdgeDirection, EdgeStep, GroupLevel, MeasureSpec}, errors::CorelamoError,
+    command_response_definitions::{
+        AggregateCommand, EdgeDirection, EdgeStep, GroupLevel, MeasureSpec,
+    },
+    errors::CorelamoError,
 };
 use core_query::resolver::{FieldQuery, resolve_filters};
 use indexmap::IndexMap;
@@ -10,7 +17,11 @@ use std::collections::HashMap as StdHashMap;
 
 use crate::aggregation::calendar::CalendarUnit;
 //max steps in edge path, each step can multipyly the docs reached
-const MAX_PATH_STEPS:usize =3;
+const MAX_PATH_STEPS: usize = 3;
+/// Groups when the request gives no `size`.
+const DEFAULT_TERMS_SIZE: usize = 10;
+/// Largest `size` a request may ask for.
+const MAX_TERMS_SIZE: usize = 100_000;
 pub(super) type Filters = StdHashMap<String, FieldQuery>;
 
 pub(crate) struct PlannedRange {
@@ -20,28 +31,23 @@ pub(crate) struct PlannedRange {
 }
 //planned edge path
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct PlannedStep{
-    pub(crate) relation:String,
-    pub(crate) direction:EdgeDirection
+pub(crate) struct PlannedStep {
+    pub(crate) relation: String,
+    pub(crate) direction: EdgeDirection,
 }
 //edge path the request follows in a group by level or edge filter
-pub(crate) struct PlannedRelation{
-    pub(crate) steps:Vec<PlannedStep>,
-     /// From `edge_filters`: keep a document only if one of the documents at the end of this
+pub(crate) struct PlannedRelation {
+    pub(crate) steps: Vec<PlannedStep>,
+    /// From `edge_filters`: keep a document only if one of the documents at the end of this
     /// path passes these. `None`: no filter through this path.
-    pub(crate) target_filters:Option<Filters>
+    pub(crate) target_filters: Option<Filters>,
 }
-impl PlannedRelation{
-    //Path as text for error messages adn the label cache
-    pub(crate) fn name(&self) -> String{
-        path_name(&self.steps)
-}
-}
+
 pub(crate) enum PlannedLevel {
     /// Follow edges of `relations[relation]`, then group by `field` of the documents reached.
     Edges {
         relation: usize,
-        field: String,
+        field: XPathId,
     },
     Histogram {
         field: XPathId,
@@ -59,6 +65,13 @@ pub(crate) enum PlannedLevel {
     Range {
         field: XPathId,
         ranges: Vec<PlannedRange>,
+    },
+    Terms {
+        field: XPathId,
+        size: usize,
+        /// groups each shard sends in round 1; more than `size`, so a value that is small
+        /// on one shard but large overall still makes it into the merge
+        shard_size: usize,
     },
 }
 
@@ -92,20 +105,20 @@ impl AggregatePlan {
             _ => None,
         };
 
-       
         let mut relations: Vec<PlannedRelation> = Vec::new();
         for edge_filter in &cmd.edge_filters {
-           let steps = planned_steps(&edge_filter.path, "edge_filters")?;
-           let filtered_path = path_name(&steps);
-            let target_filters= resolve_filters(&edge_filter.where_filters, analyzers, policy, true)?;
+            let steps = planned_steps(&edge_filter.path, "edge_filters")?;
+            let filtered_path = path_name(&steps);
+            let target_filters =
+                resolve_filters(&edge_filter.where_filters, analyzers, policy, true)?;
             let position = relation_index(&mut relations, steps);
-            if let Some(planned) = relations.get_mut(position){
-                if planned.target_filters.is_some(){
+            if let Some(planned) = relations.get_mut(position) {
+                if planned.target_filters.is_some() {
                     return Err(bad(format!(
                         "edge_fitlers: '{filtered_path}' is filtered twice; put both conditons in one 'wherer' "
                     )));
                 }
-                planned.target_filters= Some(target_filters);
+                planned.target_filters = Some(target_filters);
             }
         }
 
@@ -113,12 +126,18 @@ impl AggregatePlan {
         for level in &cmd.group_by {
             match level {
                 GroupLevel::Edges { path, field } => {
-                   let steps= planned_steps(path, "group_by edges")?;
-                   if field.is_empty(){
-                    return Err(bad("group_by edges: needs a field of the target documents".to_owned()));
-                   }
-                   let position = relation_index(&mut relations, steps );
-                   groups.push(PlannedLevel::Edges{relation: position, field:field.clone()});
+                    let steps = planned_steps(path, "group_by edges")?;
+                    if field.is_empty() {
+                        return Err(bad(
+                            "group_by edges: needs a field of the target documents".to_owned()
+                        ));
+                    }
+                    let field_xpath = exact_text_xpath(policy, field, "group_by edges")?;
+                    let position = relation_index(&mut relations, steps);
+                    groups.push(PlannedLevel::Edges {
+                        relation: position,
+                        field: field_xpath,
+                    });
                 }
                 GroupLevel::Histogram { field, interval } => {
                     let xpath = policy
@@ -241,8 +260,20 @@ impl AggregatePlan {
                         ranges: planned_ranges,
                     });
                 }
-                GroupLevel::Terms { .. } => {
-                    return Err(bad("group_by terms: not supported yet".to_owned()));
+                GroupLevel::Terms { field, size } => {
+                    // values are stored under the exact copy's xpath, not the stemmed one
+                    let exact_xpath = exact_text_xpath(policy, field, "group_by terms")?;
+                    let size = size.unwrap_or(DEFAULT_TERMS_SIZE);
+                    if size == 0 || size > MAX_TERMS_SIZE {
+                        return Err(bad(format!(
+                            "group_by terms on '{field}': size must be 1 to {MAX_TERMS_SIZE}"
+                        )));
+                    }
+                    groups.push(PlannedLevel::Terms {
+                        field: exact_xpath,
+                        size,
+                        shard_size: size.saturating_mul(3).div_ceil(2).saturating_add(10),
+                    });
                 }
             }
         }
@@ -284,7 +315,10 @@ impl AggregatePlan {
 fn level_name(level: &GroupLevel) -> String {
     match level {
         GroupLevel::Edges { path, field } => {
-            let step_names:Vec<String> = path.iter().map(|step| step_name(&step.relation, step.direction)).collect();
+            let step_names: Vec<String> = path
+                .iter()
+                .map(|step| step_name(&step.relation, step.direction))
+                .collect();
             format!("{}/{field}", step_names.join("/"))
         }
         GroupLevel::Histogram { field, .. }
@@ -306,9 +340,14 @@ fn planned_steps(path: &[EdgeStep], context: &str) -> Result<Vec<PlannedStep>, C
     path.iter()
         .map(|step| {
             if step.relation.is_empty() {
-                return Err(CorelamoError::InvalidData(format!("{context}: needs a relationship type")));
+                return Err(CorelamoError::InvalidData(format!(
+                    "{context}: needs a relationship type"
+                )));
             }
-            Ok(PlannedStep { relation: step.relation.clone(), direction: step.direction })
+            Ok(PlannedStep {
+                relation: step.relation.clone(),
+                direction: step.direction,
+            })
         })
         .collect()
 }
@@ -324,7 +363,10 @@ fn step_name(relation: &str, direction: EdgeDirection) -> String {
 }
 
 fn path_name(steps: &[PlannedStep]) -> String {
-    let step_names: Vec<String> = steps.iter().map(|step| step_name(&step.relation, step.direction)).collect();
+    let step_names: Vec<String> = steps
+        .iter()
+        .map(|step| step_name(&step.relation, step.direction))
+        .collect();
     step_names.join("/")
 }
 
@@ -333,7 +375,10 @@ fn relation_index(relations: &mut Vec<PlannedRelation>, steps: Vec<PlannedStep>)
     if let Some(existing) = relations.iter().position(|planned| planned.steps == steps) {
         return existing;
     }
-    relations.push(PlannedRelation { steps, target_filters: None });
+    relations.push(PlannedRelation {
+        steps,
+        target_filters: None,
+    });
     relations.len() - 1
 }
 
@@ -342,4 +387,23 @@ fn range_label(from: Option<f64>, to: Option<f64>) -> String {
     let side =
         |limit: Option<f64>| limit.map_or_else(|| "*".to_owned(), |number| number.to_string());
     format!("{}-{}", side(from), side(to))
+}
+/// The xpath a text field's whole values are stored under: its exact copy.
+/// The xpath a text field's whole values are stored under: its exact copy.
+fn exact_text_xpath(policy: &IndexPolicy, field: &str, context: &str) -> Result<XPathId, CorelamoError> {
+    let field_policy = policy.field_by_path(field).ok_or_else(|| {
+        CorelamoError::InvalidData(format!("{context}: no field '{field}'"))
+    })?;
+    let is_text_kind = matches!(
+        field_policy.kind,
+        FieldKind::Text | FieldKind::Id | FieldKind::IdAuto
+    );
+    field_policy
+        .exact_xpath(policy)
+        .filter(|_| is_text_kind)
+        .ok_or_else(|| {
+            CorelamoError::InvalidData(format!(
+                "{context} on '{field}': the field needs $exact (add it to the policy and reindex)"
+            ))
+        })
 }

@@ -4,14 +4,7 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::ArrayRowIndex,
-    document::indexed::BoolField,
-    numeric_values::{NumericBound, NumericFields, NumericValue},
-    posting::{PostingCursor, PostingList, cursor::TermCursor},
-    search::{SearchIndex, SearchNumeric, SearchStats, TermCursorInfo},
-    segment::{build_field_stats, compute_doc_id_range},
-    types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId},
-    wildcard::{WildcardPattern, capped_union},
+    array_rows::ArrayRowIndex, document::indexed::BoolField, numeric_values::{NumericBound, NumericFields, NumericValue}, posting::{PostingCursor, PostingList, cursor::TermCursor}, search::{AggregationValues, SearchIndex, SearchNumeric, SearchStats, TermCursorInfo}, segment::{build_field_stats, compute_doc_id_range}, text_values::{TextFields, TextValues}, types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId}, wildcard::{WildcardPattern, capped_union},
 };
 fn len_u32(list: &PostingList) -> u32 {
     u32::try_from(list.len()).unwrap_or(u32::MAX)
@@ -24,6 +17,7 @@ pub struct ImmutableSegment {
     doc_lengths: BTreeMap<(DocId, XPathId), u32>,
     field_stats: BTreeMap<XPathId, FieldStats>,
     numeric_fields: NumericFields,
+    text_fields:TextFields,
     bool_fields: BTreeMap<XPathId, BoolField>,
     doc_id_range: Option<(DocId, DocId)>,
     array_row_index: ArrayRowIndex,
@@ -176,6 +170,7 @@ impl ImmutableSegment {
         doc_lengths: BTreeMap<(DocId, XPathId), u32>,
         field_stats: BTreeMap<XPathId, FieldStats>,
         numeric_fields: NumericFields,
+        text_fields:TextFields,
         bool_fields: BTreeMap<XPathId, BoolField>,
         array_row_index: ArrayRowIndex,
     ) -> Self {
@@ -184,7 +179,7 @@ impl ImmutableSegment {
             build_field_stats(doc_lengths.iter().map(|(&key, &len)| (key, len))),
             "field_stats must be derivable from doc_lengths"
         );
-        let doc_id_range = compute_doc_id_range(&doc_lengths, &numeric_fields);
+        let doc_id_range = compute_doc_id_range(&doc_lengths, &numeric_fields, &text_fields);
         Self {
             terms,
             doc_lengths,
@@ -193,6 +188,7 @@ impl ImmutableSegment {
             bool_fields,
             doc_id_range,
             array_row_index,
+            text_fields
         }
     }
 
@@ -213,6 +209,10 @@ impl ImmutableSegment {
     #[must_use]
     pub const fn numeric_fields(&self) -> &NumericFields {
         &self.numeric_fields
+    }
+    #[must_use]
+    pub const fn text_fields(&self) -> &TextFields{
+        &self.text_fields
     }
 
     #[must_use]
@@ -270,5 +270,10 @@ impl ImmutableSegment {
     #[must_use]
     pub fn term_count(&self) -> usize {
         self.terms.len()
+    }
+}
+impl AggregationValues for ImmutableSegment{
+    fn text_values(&self, xpath: XPathId) -> Option<&dyn TextValues> {
+        self.text_fields.field(xpath).map(|field| field as &dyn TextValues)
     }
 }

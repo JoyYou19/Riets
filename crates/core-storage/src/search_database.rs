@@ -137,6 +137,8 @@ pub struct DocumentInput {
     pub parsed: ParsedNode,
     pub source: Vec<u8>,
     pub format: Format, // Stores the format of the document JSON/XML
+     /// Raw key paths of the document, collected while parsing it, for `all_fields`.
+    pub field_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
