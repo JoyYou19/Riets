@@ -39,6 +39,7 @@ pub struct AnalyzedTarget {
 
 pub struct AnalyzedArrayRow {
     pub array_row_id: ArrayRowId,
+    pub array_xpath:XPathId,
     pub parent: Option<ArrayRowId>,
     pub target: AnalyzedTarget,
     pub element_index: u32,
@@ -69,6 +70,7 @@ impl IndexedDocument {
                 .iter()
                 .map(|row| AnalyzedArrayRow {
                     array_row_id: row.array_row_id,
+                    array_xpath:row.array_xpath,
                     parent: row.parent,
                     element_index: row.element_index,
                     target: analyze_target(

@@ -649,3 +649,60 @@ impl BoostSpec {
         Ok(())
     }
 }
+
+//graph verification
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphVerifyCommand{
+    #[serde(default)]
+    pub repair:bool
+}
+impl Command for GraphVerifyCommand {}
+/// Differences between the live graph and what it's built from, for one kind of edge.
+#[derive(Debug, Default)]
+pub struct GraphDrift {
+    pub missing_from_graph: usize,
+    pub extra_in_graph: usize,
+    /// up to 20 of each, as "from -TYPE-> to" (with "#key" when set)
+    pub missing_examples: Vec<String>,
+    pub extra_examples: Vec<String>,
+}
+
+impl GraphDrift {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.missing_from_graph == 0 && self.extra_in_graph == 0
+    }
+}
+
+pub struct GraphVerifyResponse {
+    pub embedded: GraphDrift,
+    pub explicit: GraphDrift,
+    pub repaired: bool,
+}
+/// One kind of edge's differences as JSON.
+fn drift_json(drift: &GraphDrift) -> OwnedValue {
+    let texts = |examples: &[String]| {
+        OwnedValue::from(examples.iter().cloned().map(OwnedValue::from).collect::<Vec<_>>())
+    };
+    let mut reply = Object::new();
+    reply.insert("missing_from_graph".into(), OwnedValue::from(drift.missing_from_graph as u64));
+    reply.insert("extra_in_graph".into(), OwnedValue::from(drift.extra_in_graph as u64));
+    reply.insert("missing".into(), texts(&drift.missing_examples));
+    reply.insert("extra".into(), texts(&drift.extra_examples));
+    OwnedValue::from(reply)
+}
+
+impl ResponseData for GraphVerifyResponse {
+    fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
+        let mut reply = Object::new();
+        reply.insert(
+            "consistent".into(),
+            OwnedValue::from(self.embedded.is_empty() && self.explicit.is_empty()),
+        );
+        reply.insert("repaired".into(), OwnedValue::from(self.repaired));
+        reply.insert("embedded".into(), drift_json(&self.embedded));
+        reply.insert("explicit".into(), drift_json(&self.explicit));
+        Ok(OwnedValue::from(reply))
+    }
+}

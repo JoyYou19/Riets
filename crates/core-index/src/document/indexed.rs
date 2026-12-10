@@ -19,6 +19,8 @@ pub struct IndexedDocument {
 #[derive(Debug, Clone)]
 pub struct ArrayRow {
     pub array_row_id: ArrayRowId,
+     /// xpath of the array field this row is an element of (`cast`, not `cast/role`)
+    pub array_xpath: XPathId,
     pub parent: Option<ArrayRowId>,
     pub parts: Vec<DocumentPart>,
     pub numeric_points: Vec<NumericPoint>,
@@ -30,11 +32,13 @@ impl ArrayRow {
     #[must_use]
     pub const fn new(
         array_row_id: ArrayRowId,
+        array_xpath:XPathId,
         parent: Option<ArrayRowId>,
         element_index: u32,
     ) -> Self {
         Self {
             array_row_id,
+            array_xpath,
             parent,
             parts: Vec::new(),
             element_index,
