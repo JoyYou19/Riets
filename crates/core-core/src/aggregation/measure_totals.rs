@@ -1,46 +1,109 @@
 use core_protocol::command_response_definitions::{MeasureSpec, MeasureValue};
 
-use super::plan::AggregatePlan;
+use crate::aggregation::plan::MeasureSource;
 
+use super::plan::AggregatePlan;
+/// A sum that keeps what f64 rounding drops (Kahan–Babuška / Neumaier), so a small value
+/// next to a huge one isn't lost, also when shards are merged.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CompensatedSum {
+    sum: f64,
+    /// what rounding dropped so far, added back at the end
+    compensation: f64,
+}
+
+impl CompensatedSum {
+    pub(crate) fn add(&mut self, value: f64) {
+        let new_sum = self.sum + value;
+        self.compensation += if self.sum.abs() >= value.abs() {
+            (self.sum - new_sum) + value
+        } else {
+            (value - new_sum) + self.sum
+        };
+        self.sum = new_sum;
+    }
+
+    /// Adds another shard's sum and its compensation.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.add(other.sum);
+        self.compensation += other.compensation;
+    }
+
+    pub(crate) fn value(self) -> f64 {
+        self.sum + self.compensation
+    }
+}
+/// One document's values of one measure's field, summed up so a group can take them in.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DocumentValues {
+    /// the first value: what sum and avg use (one number per document)
+    pub(crate) first: Option<f64>,
+    pub(crate) minimum: f64,
+    pub(crate) maximum: f64,
+    /// how many values the document has (array elements)
+    pub(crate) value_count: u64,
+}
+
+impl DocumentValues {
+    pub(crate) fn of(values: impl Iterator<Item = f64>) -> Self {
+        let mut summary = Self {
+            first: None,
+            minimum: f64::INFINITY,
+            maximum: f64::NEG_INFINITY,
+            value_count: 0,
+        };
+        for value in values {
+            summary.first.get_or_insert(value);
+            summary.minimum = summary.minimum.min(value);
+            summary.maximum = summary.maximum.max(value);
+            summary.value_count += 1;
+        }
+        summary
+    }
+}
 /// Round 2, per shard: partial measures for one group (sums and counts, so shards add up).
 #[derive(Clone, Default)]
 pub struct MeasureTotals {
     documents: u64,
     value_counts: Vec<u64>,
-    value_sums: Vec<f64>,
+    value_sums: Vec<CompensatedSum>,
+    minimums: Vec<f64>,
+    maximums: Vec<f64>,
+    /// per measure: every value, array elements included
+    row_counts: Vec<u64>,
 }
 
 impl MeasureTotals {
-    pub(crate) fn add_document(&mut self, measure_values: &[Option<f64>]) {
-        self.value_counts.resize(measure_values.len(), 0);
-        self.value_sums.resize(measure_values.len(), 0.0);
+    fn grow_to(&mut self, measure_count: usize) {
+        self.value_counts.resize(measure_count, 0);
+        self.value_sums
+            .resize(measure_count, CompensatedSum::default());
+        self.minimums.resize(measure_count, f64::INFINITY);
+        self.maximums.resize(measure_count, f64::NEG_INFINITY);
+        self.row_counts.resize(measure_count, 0);
+    }
+    pub(crate) fn add_document(&mut self, document_values: &[DocumentValues]) {
+        self.grow_to(document_values.len());
         self.documents += 1;
-        for ((value_count, value_sum), measure_value) in self
-            .value_counts
-            .iter_mut()
-            .zip(&mut self.value_sums)
-            .zip(measure_values)
-        {
-            if let Some(measure_value) = measure_value {
-                *value_count += 1;
-                *value_sum += measure_value;
-            }
+        for (position, values) in document_values.iter().enumerate() {
+            let Some(first) = values.first else { continue };
+            self.value_counts[position] += 1;
+            self.value_sums[position].add(first);
+            self.minimums[position] = self.minimums[position].min(values.minimum);
+            self.maximums[position] = self.maximums[position].max(values.maximum);
+            self.row_counts[position] += values.value_count;
         }
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
-        let measure_count = other.value_counts.len().max(self.value_counts.len());
-        self.value_counts.resize(measure_count, 0);
-        self.value_sums.resize(measure_count, 0.0);
+        self.grow_to(other.value_counts.len().max(self.value_counts.len()));
         self.documents += other.documents;
-        for ((value_count, value_sum), (other_count, other_sum)) in self
-            .value_counts
-            .iter_mut()
-            .zip(&mut self.value_sums)
-            .zip(other.value_counts.into_iter().zip(other.value_sums))
-        {
-            *value_count += other_count;
-            *value_sum += other_sum;
+        for position in 0..other.value_counts.len() {
+            self.value_counts[position] += other.value_counts[position];
+            self.value_sums[position].merge(other.value_sums[position]);
+            self.minimums[position] = self.minimums[position].min(other.minimums[position]);
+            self.maximums[position] = self.maximums[position].max(other.maximums[position]);
+            self.row_counts[position] += other.row_counts[position];
         }
     }
 
@@ -49,7 +112,7 @@ impl MeasureTotals {
         plan.measures
             .iter()
             .enumerate()
-            .map(|(measure_position, (spec, field))| {
+            .map(|(measure_position, (spec, source))| {
                 let value_count = self
                     .value_counts
                     .get(measure_position)
@@ -58,16 +121,37 @@ impl MeasureTotals {
                 let value_sum = self
                     .value_sums
                     .get(measure_position)
-                    .copied()
-                    .unwrap_or(0.0);
-                match (spec, field) {
-                    (MeasureSpec::Count(_), None) => MeasureValue::Count(self.documents),
-                    (MeasureSpec::Count(_), Some(_)) => MeasureValue::Count(value_count),
-                    _ if value_count == 0 => MeasureValue::Empty,
+                    .map_or(0.0, |sum| sum.value());
+                match (spec, source) {
+                    (MeasureSpec::Count(_), MeasureSource::Documents) => {
+                        MeasureValue::Count(self.documents)
+                    }
+                    (MeasureSpec::Count(_), _) => MeasureValue::Count(value_count),
+                    (MeasureSpec::CountRows(_), _) => MeasureValue::Count(
+                        self.row_counts.get(measure_position).copied().unwrap_or(0),
+                    ),
+                    (MeasureSpec::CountMissing(_), _) => {
+                        MeasureValue::Count(self.documents - value_count)
+                    }
+                    _ if value_count == 0 => MeasureValue::Empty, // min, max, sum, avg of an empty group: null
                     (MeasureSpec::Sum(_), _) => MeasureValue::Number(value_sum),
                     (MeasureSpec::Avg(_), _) => {
                         MeasureValue::Number(value_sum / value_count as f64)
                     }
+                    (MeasureSpec::Min(_), _) => {
+                        MeasureValue::Number(self.minimums[measure_position])
+                    }
+                    (MeasureSpec::Max(_), _) => {
+                        MeasureValue::Number(self.maximums[measure_position])
+                    }
+                    (
+                        MeasureSpec::DistinctCount(_)
+                        | MeasureSpec::Median(_)
+                        | MeasureSpec::Percentile(_)
+                        | MeasureSpec::First(_)
+                        | MeasureSpec::Last(_),
+                        _,
+                    ) => MeasureValue::Empty,
                 }
             })
             .collect()

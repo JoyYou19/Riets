@@ -158,7 +158,7 @@ use std::io;
 
 //                          ahahahahhahah
 pub const MAGIC: [u8; 8] = *b"BANANA_4";
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 //PALDIES NORCHA SIS IR LOTI BAUDAMI
 /// Numeric field flag: BKD slots are u32 (otherwise u64).
 /// Text field flag: doc values are dense (otherwise sparse).

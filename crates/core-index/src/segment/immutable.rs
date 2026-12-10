@@ -185,10 +185,10 @@ impl ImmutableSegment {
             doc_lengths,
             field_stats,
             numeric_fields,
+            text_fields,
             bool_fields,
             doc_id_range,
-            array_row_index,
-            text_fields
+            array_row_index
         }
     }
 
@@ -271,9 +271,24 @@ impl ImmutableSegment {
     pub fn term_count(&self) -> usize {
         self.terms.len()
     }
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
+    for (&document, &array_xpath) in self.array_row_index.row_to_doc().iter().zip(self.array_row_index.array_xpath()) {
+        visit(document, array_xpath);
+    }
+}
 }
 impl AggregationValues for ImmutableSegment{
     fn text_values(&self, xpath: XPathId) -> Option<&dyn TextValues> {
         self.text_fields.field(xpath).map(|field| field as &dyn TextValues)
+    }
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
+        for (&document, &array_xpath) in self
+            .array_row_index
+            .row_to_doc()
+            .iter()
+            .zip(self.array_row_index.array_xpath())
+        {
+            visit(document, array_xpath);
+        }
     }
 }

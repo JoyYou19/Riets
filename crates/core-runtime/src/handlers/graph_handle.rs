@@ -6,8 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
 use core_protocol::command_response_definitions::{
-    Command, GraphEdgesCommand, GraphShortestPathCommand, GraphTraverseCommand, LinkCommand,
-    UnlinkCommand,
+    Command, GraphEdgesCommand, GraphShortestPathCommand, GraphTraverseCommand, GraphVerifyCommand, LinkCommand, UnlinkCommand,
 };
 use core_protocol::errors::CorelamoError;
 use core_timing::timed;
@@ -226,6 +225,53 @@ pub(crate) async fn graph_shortest_path_handler(
                 || "no path found".to_owned(),
                 |path| format!("path of {} edge(s)", path.len().saturating_sub(1)),
             );
+            HttpOk::with_response(title, response, &ctx).into_response()
+        }
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
+    }
+}
+pub(crate) async fn graph_verify_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    let command = if body.trim().is_empty() {
+        GraphVerifyCommand::default()
+    } else {
+        match GraphVerifyCommand::parse(&body, ctx.format) {
+            Ok(command) => command,
+            Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+        }
+    };
+    // checking only reads; repairing rewrites the graph
+    let permission = if command.repair { Permission::Upsert } else { Permission::Lookup };
+    if let Err(e) = check_permission(&state, &principal, &permission) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let (handle, _gate) = match state.db_read(&db_name).await {
+        Ok(x) => x,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    if !handle.all_running() {
+        return HttpError::from_corelamo(
+            &CorelamoError::DatabaseNotRunning(format!("database {db_name} is not running")),
+            &ctx,
+        )
+        .into_response();
+    }
+    match handle.graph_verify(command.repair).await {
+        Ok(response) => {
+            let difference_count = response.embedded.missing_from_graph
+                + response.embedded.extra_in_graph
+                + response.explicit.missing_from_graph
+                + response.explicit.extra_in_graph;
+            let title = match (difference_count, response.repaired) {
+                (0, _) => "graph is consistent".to_owned(),
+                (count, true) => format!("{count} difference(s) found, graph rebuilt"),
+                (count, false) => format!("{count} difference(s) found"),
+            };
             HttpOk::with_response(title, response, &ctx).into_response()
         }
         Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),

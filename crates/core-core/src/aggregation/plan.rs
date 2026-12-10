@@ -42,6 +42,14 @@ pub(crate) struct PlannedRelation {
     /// path passes these. `None`: no filter through this path.
     pub(crate) target_filters: Option<Filters>,
 }
+pub(crate) enum MeasureSource {
+    /// count of documents ("*")
+    Documents,
+    /// values of a number or date field
+    Values(XPathId),
+    /// rows of a struct array field (count_rows / count_missing only)
+    ArrayRows(XPathId),
+}
 
 pub(crate) enum PlannedLevel {
     /// Follow edges of `relations[relation]`, then group by `field` of the documents reached.
@@ -82,7 +90,7 @@ pub struct AggregatePlan {
     pub(crate) relations: Vec<PlannedRelation>,
     /// One per group_by entry, in request order.
     pub(crate) groups: Vec<PlannedLevel>,
-    pub(crate) measures: Vec<(MeasureSpec, Option<XPathId>)>,
+    pub(crate) measures: Vec<(MeasureSpec, MeasureSource)>,
     /// A name per group_by entry, used as the key in the response.
     pub(crate) group_by: Vec<String>,
     /// The measure names, in request order.
@@ -280,23 +288,45 @@ impl AggregatePlan {
 
         let mut measures = Vec::with_capacity(cmd.measures.len());
         for (name, spec) in &cmd.measures {
-            let xpath = match spec {
-                MeasureSpec::Count(field) if field == "*" => None,
-                MeasureSpec::Count(field) | MeasureSpec::Sum(field) | MeasureSpec::Avg(field) => {
-                    Some(
-                        policy
-                            .field_by_path(field)
-                            .filter(|field_policy| {
-                                field_policy.kind.is_numeric() || field_policy.kind.is_date()
-                            })
-                            .ok_or_else(|| {
-                                bad(format!("measure '{name}': '{field}' is not a number field"))
-                            })?
-                            .xpath(policy),
-                    )
+            let source = match spec {
+                MeasureSpec::Count(field) if field == "*" => MeasureSource::Documents,
+                // a struct array: count its rows (must come before the number-field arm)
+                MeasureSpec::CountRows(field) | MeasureSpec::CountMissing(field)
+                    if policy.field_by_path(field).is_some_and(|field_policy| {
+                        field_policy.kind == FieldKind::Struct && field_policy.repeated
+                    }) =>
+                {
+                    let field_policy = policy
+                        .field_by_path(field)
+                        .ok_or_else(|| bad(format!("measure '{name}': no field '{field}'")))?;
+                    MeasureSource::ArrayRows(field_policy.xpath(policy))
+                }
+                MeasureSpec::Count(field)
+                | MeasureSpec::Sum(field)
+                | MeasureSpec::Avg(field)
+                | MeasureSpec::Min(field)
+                | MeasureSpec::Max(field)
+                | MeasureSpec::CountRows(field)
+                | MeasureSpec::CountMissing(field) => MeasureSource::Values(
+                    policy
+                        .field_by_path(field)
+                        .filter(|field_policy| {
+                            field_policy.kind.is_numeric() || field_policy.kind.is_date()
+                        })
+                        .ok_or_else(|| {
+                            bad(format!("measure '{name}': '{field}' is not a number field"))
+                        })?
+                        .xpath(policy),
+                ),
+                MeasureSpec::DistinctCount(_)
+                | MeasureSpec::Median(_)
+                | MeasureSpec::Percentile(_)
+                | MeasureSpec::First(_)
+                | MeasureSpec::Last(_) => {
+                    return Err(bad(format!("measure '{name}': not supported yet")));
                 }
             };
-            measures.push((spec.clone(), xpath));
+            measures.push((spec.clone(), source));
         }
 
         let group_by = cmd.group_by.iter().map(level_name).collect();
@@ -389,11 +419,14 @@ fn range_label(from: Option<f64>, to: Option<f64>) -> String {
     format!("{}-{}", side(from), side(to))
 }
 /// The xpath a text field's whole values are stored under: its exact copy.
-/// The xpath a text field's whole values are stored under: its exact copy.
-fn exact_text_xpath(policy: &IndexPolicy, field: &str, context: &str) -> Result<XPathId, CorelamoError> {
-    let field_policy = policy.field_by_path(field).ok_or_else(|| {
-        CorelamoError::InvalidData(format!("{context}: no field '{field}'"))
-    })?;
+fn exact_text_xpath(
+    policy: &IndexPolicy,
+    field: &str,
+    context: &str,
+) -> Result<XPathId, CorelamoError> {
+    let field_policy = policy
+        .field_by_path(field)
+        .ok_or_else(|| CorelamoError::InvalidData(format!("{context}: no field '{field}'")))?;
     let is_text_kind = matches!(
         field_policy.kind,
         FieldKind::Text | FieldKind::Id | FieldKind::IdAuto

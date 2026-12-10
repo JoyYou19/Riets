@@ -14,11 +14,33 @@ use memmap2::Mmap;
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::{ArrayRowIndex, NO_PARENT_ROW}, bkd::{Bkd, Slots}, disk::{
-        SegmentBytes, block_cursor::BlockCursor, codec::{DecodedBlock, decode_block, read_var_u32}, format::{
-            FOOTER_LEN, HEADER_LEN, MAGIC, NUMERIC_DENSE, NUMERIC_FIELD_HEADER_LENGTH, NUMERIC_NARROW_SLOTS, SKIP_ENTRY_LEN, SegmentFooter, SkipEntry, TEXT_DENSE, TEXT_FIELD_HEADER_LENGTH, VERSION, array_at,
-        }, writer::MergeSource,
-    }, document::indexed::BoolField, document_values::{DocValues, presence_word_count, sparse_block_count}, fuzzy::{FuzzyExpansion, FuzzyOptions, rank_candidates}, numeric_column::{Column, SlotMap, Word}, numeric_values::{NumericBound, NumericField, NumericFields, NumericKind, NumericValue}, posting::{Positions, Posting, PostingList, cursor::TermCursor, item::Offsets}, search::{AggregationValues, SearchIndex, SearchNumeric, SearchStats, TermCursorInfo, TermPostings}, segment::build_field_stats, term_dict::{TERM_META_LEN, TermDict, TermDictionary, TermMeta}, text_values::{TextField, TextFields, TextValues}, types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId}, wildcard::MAX_PATTERN_TERMS,
+    array_rows::{ArrayRowIndex, NO_PARENT_ROW},
+    bkd::{Bkd, Slots},
+    disk::{
+        SegmentBytes,
+        block_cursor::BlockCursor,
+        codec::{DecodedBlock, decode_block, read_var_u32},
+        format::{
+            FOOTER_LEN, HEADER_LEN, MAGIC, NUMERIC_DENSE, NUMERIC_FIELD_HEADER_LENGTH,
+            NUMERIC_NARROW_SLOTS, SKIP_ENTRY_LEN, SegmentFooter, SkipEntry, TEXT_DENSE,
+            TEXT_FIELD_HEADER_LENGTH, VERSION, array_at,
+        },
+        writer::MergeSource,
+    },
+    document::indexed::BoolField,
+    document_values::{DocValues, presence_word_count, sparse_block_count},
+    fuzzy::{FuzzyExpansion, FuzzyOptions, rank_candidates},
+    numeric_column::{Column, SlotMap, Word},
+    numeric_values::{NumericBound, NumericField, NumericFields, NumericKind, NumericValue},
+    posting::{Positions, Posting, PostingList, cursor::TermCursor, item::Offsets},
+    search::{
+        AggregationValues, SearchIndex, SearchNumeric, SearchStats, TermCursorInfo, TermPostings,
+    },
+    segment::build_field_stats,
+    term_dict::{TERM_META_LEN, TermDict, TermDictionary, TermMeta},
+    text_values::{TextField, TextFields, TextValues},
+    types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId},
+    wildcard::MAX_PATTERN_TERMS,
 };
 
 // Read only disk segment.
@@ -105,14 +127,15 @@ impl DiskSegment {
 
         let dictionary = read_term_dictionary(&mmap, &footer)?;
         let numeric_fields = read_numeric_fields(&mmap, &footer)?;
-        let text_fields=read_text_fields(&mmap, &footer)?;
+        let text_fields = read_text_fields(&mmap, &footer)?;
         let bool_fields = read_bool_points(&mmap, &footer)?;
 
-        let doc_id_range = if footer.term_count == 0 && numeric_fields.is_empty()&& text_fields.is_empty() {
-            None
-        } else {
-            Some((footer.min_doc_id, footer.max_doc_id))
-        };
+        let doc_id_range =
+            if footer.term_count == 0 && numeric_fields.is_empty() && text_fields.is_empty() {
+                None
+            } else {
+                Some((footer.min_doc_id, footer.max_doc_id))
+            };
         let array_row_index = read_array_row_index(&mmap, &footer)?;
         Ok(Self {
             mmap,
@@ -140,7 +163,16 @@ impl DiskSegment {
     pub const fn array_row_index(&self) -> &ArrayRowIndex {
         &self.array_row_index
     }
-
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
+        for (&document, &array_xpath) in self
+            .array_row_index
+            .row_to_doc()
+            .iter()
+            .zip(self.array_row_index.array_xpath())
+        {
+            visit(document, array_xpath);
+        }
+    }
     #[must_use]
     pub const fn numeric_fields(&self) -> &NumericFields {
         &self.numeric_fields
@@ -512,8 +544,8 @@ fn validate_footer(bytes: &[u8], footer: &SegmentFooter) -> io::Result<()> {
         bytes,
         footer.text_fields_offset,
         footer.text_fields_len,
-         "text fields",
-        )?;
+        "text fields",
+    )?;
     section(
         bytes,
         footer.bool_fields_offset,
@@ -708,17 +740,20 @@ fn read_array_row_index(bytes: &[u8], footer: &SegmentFooter) -> io::Result<Arra
     let base = ArrayRowId::from_raw(cursor.read_u64()?);
     let count = cursor.read_u32()? as usize;
     let mut idx = ArrayRowIndex::new(base);
+
     for i in 0..count {
-        let doc = cursor.read_u64()?;
-        let parent = cursor.read_u64()?;
-        let element = cursor.read_u32()?;
-        idx.push_row(
-            ArrayRowId::from_raw(base.raw() + (i as u64)),
-            doc,
-            (parent != NO_PARENT_ROW.raw()).then_some(ArrayRowId::from_raw(parent)),
-            element,
-        );
-    }
+    let doc = cursor.read_u64()?;
+    let parent = cursor.read_u64()?;
+    let element = cursor.read_u32()?;
+    let array_xpath = cursor.read_u32()?;
+    idx.push_row(
+        ArrayRowId::from_raw(base.raw() + (i as u64)),
+        array_xpath,
+        doc,
+        (parent != NO_PARENT_ROW.raw()).then_some(ArrayRowId::from_raw(parent)),
+        element,
+    );
+}
     Ok(idx)
 }
 
@@ -871,7 +906,12 @@ fn read_numeric_fields(map: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<Nu
 }
 /// The text section. Doc value columns are views into the mmap; the dictionary is copied.
 fn read_text_fields(map: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<TextFields> {
-    let section_bytes = section(map, footer.text_fields_offset, footer.text_fields_len, "text fields")?;
+    let section_bytes = section(
+        map,
+        footer.text_fields_offset,
+        footer.text_fields_len,
+        "text fields",
+    )?;
     let field_count = read_u32_at(section_bytes, 0)?;
     let mut columns = ColumnReader {
         map,
@@ -919,7 +959,8 @@ fn read_text_fields(map: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<TextF
                 return Err(invalid("dense text field larger than its points"));
             }
             DocValues::Dense {
-                presence_bits: columns.take::<u64>(to_usize(presence_word_count(slot_map.slot_count()))?)?,
+                presence_bits: columns
+                    .take::<u64>(to_usize(presence_word_count(slot_map.slot_count()))?)?,
                 values_by_slot: columns.take::<u64>(slot_count)?,
                 value_count: point_count,
             }
@@ -1045,11 +1086,6 @@ impl<'a> Cursor<'a> {
         Self { bytes, offset: 0 }
     }
 
-    // fn read_u16(&mut self) -> io::Result<u16> {
-    //     let value = u16::from_le_bytes(self.take(2)?.try_into().unwrap());
-    //     Ok(value)
-    // }
-
     fn read_array<const N: usize>(&mut self) -> io::Result<[u8; N]> {
         let array = array_at(self.bytes, self.offset)
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected eof"))?;
@@ -1060,10 +1096,6 @@ impl<'a> Cursor<'a> {
     fn read_u8(&mut self) -> io::Result<u8> {
         self.read_array().map(u8::from_le_bytes)
     }
-
-    // fn read_u16(&mut self) -> io::Result<u16> {
-    //     self.read_array().map(u16::from_le_bytes)
-    // }
 
     fn read_u32(&mut self) -> io::Result<u32> {
         self.read_array().map(u32::from_le_bytes)
@@ -1080,13 +1112,21 @@ impl<'a> Cursor<'a> {
         self.offset = end;
         Ok(slice)
     }
-
-    // const fn remaining(&self) -> usize {
-    //     self.bytes.len().saturating_sub(self.offset)
-    // }
 }
-impl AggregationValues for DiskSegment{
+impl AggregationValues for DiskSegment {
     fn text_values(&self, xpath: XPathId) -> Option<&dyn TextValues> {
-        self.text_fields.field(xpath).map(|field| field as &dyn TextValues)
+        self.text_fields
+            .field(xpath)
+            .map(|field| field as &dyn TextValues)
+    }
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
+        for (&document, &array_xpath) in self
+            .array_row_index
+            .row_to_doc()
+            .iter()
+            .zip(self.array_row_index.array_xpath())
+        {
+            visit(document, array_xpath);
+        }
     }
 }

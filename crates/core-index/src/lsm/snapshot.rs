@@ -6,11 +6,19 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions}, mem::MemIndex, numeric_values::{NumericBound, NumericValue}, posting::{
+    fuzzy::{FuzzyExpansion, FuzzyOptions},
+    mem::MemIndex,
+    numeric_values::{NumericBound, NumericValue},
+    posting::{
         DeleteSet, PostingCursor, PostingList,
         cursor::{TermCursor, UnionCursor},
         ops::union_many,
-    }, search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo}, text_values::TextValues, types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}, vector::{SegmentVectors, VectorFilter, VectorHit, search_segments}, wildcard::WildcardPattern,
+    },
+    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo},
+    text_values::TextValues,
+    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId},
+    vector::{SegmentVectors, VectorFilter, VectorHit, search_segments},
+    wildcard::WildcardPattern,
 };
 
 /*
@@ -256,12 +264,40 @@ impl IndexSnapshot {
     pub fn text_parts(&self, xpath: XPathId) -> Vec<TextPart<'_>> {
         let mem_reader: &dyn SearchReader = &*self.mem;
         std::iter::once(mem_reader)
-            .chain(self.segments.iter().map(|segment| segment.as_ref() as &dyn SearchReader))
+            .chain(
+                self.segments
+                    .iter()
+                    .map(|segment| segment.as_ref() as &dyn SearchReader),
+            )
             .filter_map(|reader| {
                 let values = reader.text_values(xpath)?;
-                Some(TextPart { values, reader, deleted: &self.deleted })
+                Some(TextPart {
+                    values,
+                    reader,
+                    deleted: &self.deleted,
+                })
             })
             .collect()
+    }
+    /// (document, number of rows of the array field `array_xpath`), sorted by document, live
+    /// documents only. Rows of nested arrays count for their root document.
+    #[must_use]
+    pub fn array_row_counts(&self, array_xpath: XPathId) -> Vec<(DocId, u64)> {
+        let mut row_count_of_document: HashMap<DocId, u64> = HashMap::new();
+        let mem_reader: &dyn SearchReader = &*self.mem;
+        for reader in std::iter::once(mem_reader).chain(self.segments.iter().map(|segment| {
+            let reader: &dyn SearchReader = segment.as_ref();
+            reader
+        })) {
+            reader.for_each_array_row(&mut |document, row_xpath| {
+                if row_xpath == array_xpath && !self.deleted.contains(document) {
+                    *row_count_of_document.entry(document).or_default() += 1;
+                }
+            });
+        }
+        let mut row_counts: Vec<(DocId, u64)> = row_count_of_document.into_iter().collect();
+        row_counts.sort_unstable_by_key(|&(document, _)| document);
+        row_counts
     }
 }
 impl SearchNumeric for IndexSnapshot {

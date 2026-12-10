@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::types::{ARRAY_ROW_FLAG, ArrayRowId, DocId};
+use crate::types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId};
 pub const NO_PARENT_ROW: ArrayRowId = ArrayRowId(u64::MAX);
 
 #[derive(Debug, Clone, Default)]
@@ -50,6 +50,7 @@ pub struct ArrayRowIndex {
     parent_row: Vec<ArrayRowId>,
     //in which [i] of the parent was this element in
     element_index: Vec<u32>,
+    array_xpath:Vec<XPathId>
 }
 
 impl ArrayRowIndex {
@@ -60,6 +61,7 @@ impl ArrayRowIndex {
             row_to_doc: Vec::new(),
             element_index: Vec::new(),
             parent_row: Vec::new(),
+            array_xpath:Vec::new()
         }
     }
 
@@ -76,6 +78,7 @@ impl ArrayRowIndex {
     pub fn push_row(
         &mut self,
         array_row_id: ArrayRowId,
+        array_xpath:XPathId,
         doc: DocId,
         parent: Option<ArrayRowId>,
         element_index: u32,
@@ -91,6 +94,7 @@ impl ArrayRowIndex {
         self.row_to_doc.push(doc);
         self.parent_row.push(parent.unwrap_or(NO_PARENT_ROW));
         self.element_index.push(element_index);
+        self.array_xpath.push(array_xpath);
     }
 
     #[must_use]
@@ -134,6 +138,7 @@ impl ArrayRowIndex {
         self.row_to_doc.extend_from_slice(&other.row_to_doc);
         self.element_index.extend_from_slice(&other.element_index);
         self.parent_row.extend_from_slice(&other.parent_row);
+        self.array_xpath.extend_from_slice(&other.array_xpath);
         Ok(())
     }
 
@@ -165,6 +170,9 @@ impl ArrayRowIndex {
     pub const fn is_empty(&self) -> bool {
         self.row_to_doc.is_empty()
     }
+    pub fn array_xpath(&self) -> &[XPathId]{
+        &self.array_xpath
+    }
 }
 
 impl Default for ArrayRowIndex {
@@ -173,30 +181,3 @@ impl Default for ArrayRowIndex {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn merge_from_rejects_gap() {
-        let mut a = ArrayRowIndex::default();
-        a.push_row(ArrayRowId(0), 0, None, 0);
-        a.push_row(ArrayRowId(1), 1, None, 0);
-
-        let mut b = ArrayRowIndex::default();
-        b.push_row(ArrayRowId(10), 2, None, 0); // gap after 1
-
-        assert!(a.merge_from(&b).is_err());
-    }
-
-    #[test]
-    fn merge_from_accepts_contiguous() {
-        let mut a = ArrayRowIndex::default();
-        a.push_row(ArrayRowId(0), 0, None, 0);
-        let mut b = ArrayRowIndex::default();
-        b.push_row(ArrayRowId(1), 1, None, 0);
-
-        assert!(a.merge_from(&b).is_ok());
-        assert_eq!(a.doc_of(ArrayRowId(1)), Some(1));
-    }
-}

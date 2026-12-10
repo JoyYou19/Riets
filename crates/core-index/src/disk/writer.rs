@@ -835,16 +835,14 @@ fn write_doc_lengths(
 fn write_array_row_index(out: &mut impl Write, idx: &ArrayRowIndex) -> io::Result<()> {
     write_u64(out, idx.base().raw())?;
     write_u32(out, to_u32(idx.len(), "array row count exceeds u32")?)?;
-    for ((&doc, &parent), &element) in idx
-        .row_to_doc()
-        .iter()
-        .zip(idx.parent_rows().iter())
-        .zip(idx.element_indices().iter())
-    {
-        write_u64(out, doc)?;
-        write_u64(out, parent.raw())?;
-        write_u32(out, element)?;
-    }
+    for (((&doc, &parent), &element), &array_xpath) in idx.row_to_doc().iter()
+    .zip(idx.parent_rows()).zip(idx.element_indices()).zip(idx.array_xpath())
+{
+    write_u64(out, doc)?;
+    write_u64(out, parent.raw())?;
+    write_u32(out, element)?;
+    write_u32(out, array_xpath)?;
+}
     Ok(())
 }
 

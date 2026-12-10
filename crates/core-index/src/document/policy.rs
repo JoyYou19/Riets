@@ -1024,15 +1024,18 @@ fn stamp_field(
     field.full_path.clone_from(&full);
 
     if field.kind == FieldKind::Struct {
-        //bug fix
-        let d = if field.repeated {
+        let depth_inside = if field.repeated {
             array_depth + 1
         } else {
             array_depth
         };
-        field.depth = d;
-        for sub in &mut field.subfields {
-            stamp_field(sub, &full, d, registry);
+        field.depth = depth_inside;
+        if field.repeated {
+            // array rows of this struct list are tagged with its xpath (count_rows)
+            registry.resolve(&full);
+        }
+        for subfield in &mut field.subfields {
+            stamp_field(subfield, &full, depth_inside, registry);
         }
     } else {
         //INFO: flat repeated TEXT arrays get flattened docID + gap

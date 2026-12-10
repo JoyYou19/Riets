@@ -75,13 +75,36 @@ pub struct AggregateCommand {
 
 impl Command for AggregateCommand {}
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum MeasureSpec {
     Count(String),
     Sum(String),
     Avg(String),
+    Min(String),
+    Max(String),
+    CountRows(String),
+    CountMissing(String),
+    DistinctCount(String),
+    Median(String),
+    Percentile(PercentileSpec),
+    First(OrderedValueSpec),
+    Last(OrderedValueSpec),
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PercentileSpec {
+    pub field: String,
+    /// 0 to 100
+    pub percent: f64,
 }
 
+/// `first` / `last`: the value of `field` at the earliest / latest `by`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderedValueSpec {
+    pub field: String,
+    pub by: String,
+}
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MeasureValue {
     Count(u64),

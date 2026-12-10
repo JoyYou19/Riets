@@ -153,6 +153,7 @@ pub trait AggregationValues {
     fn text_values(&self, _xpath: XPathId) -> Option<&dyn TextValues> {
         None
     }
+   fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId));
 }
 
 pub trait SearchReader: SearchIndex + SearchStats + SearchNumeric + AggregationValues {}

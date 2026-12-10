@@ -11,9 +11,19 @@ use crate::aggregation::bucket_setup::BucketRule;
 use crate::aggregation::calendar;
 use crate::aggregation::docs_or_all;
 use crate::aggregation::edge_projection::EdgeProjection;
+use crate::aggregation::measure_totals::DocumentValues;
 use crate::aggregation::measure_totals::MeasureTotals;
+use crate::aggregation::plan::MeasureSource;
 use crate::aggregation::plan::PlannedLevel;
 
+enum MeasurePairs {
+    Values(Vec<(DocId, f64)>),
+    RowCounts(Vec<(DocId, u64)>),
+}
+enum MeasureCursor<'pairs> {
+    Values(Cursor<'pairs, f64>),
+    RowCounts(Cursor<'pairs, u64>),
+}
 /// One numeric field's values for `documents`, sorted by document.
 fn field_value_pairs(
     snapshot: &IndexSnapshot,
@@ -131,14 +141,33 @@ pub fn fact_part(
         })
         .collect();
 
-    let measure_pair_lists: Vec<Option<Vec<(DocId, f64)>>> = plan
+    let measure_pair_lists: Vec<Option<MeasurePairs>> = plan
         .measures
         .iter()
-        .map(|(_, xpath)| xpath.map(|field| field_value_pairs(snapshot, field, &documents)))
+        .map(|(_, source)| match *source {
+            MeasureSource::Documents => None,
+            MeasureSource::Values(xpath) => Some(MeasurePairs::Values(field_value_pairs(
+                snapshot, xpath, &documents,
+            ))),
+            MeasureSource::ArrayRows(xpath) => Some(MeasurePairs::RowCounts(
+                snapshot
+                    .array_row_counts(xpath)
+                    .into_iter()
+                    .filter(|(document, _)| documents.contains(*document))
+                    .collect(),
+            )),
+        })
         .collect();
-    let mut measure_cursors: Vec<Option<Cursor<'_, f64>>> = measure_pair_lists
+    let mut measure_cursors: Vec<Option<MeasureCursor<'_>>> = measure_pair_lists
         .iter()
-        .map(|pairs| pairs.as_deref().map(Cursor::new))
+        .map(|pairs| {
+            pairs.as_ref().map(|pairs| match pairs {
+                MeasurePairs::Values(values) => MeasureCursor::Values(Cursor::new(values)),
+                MeasurePairs::RowCounts(row_counts) => {
+                    MeasureCursor::RowCounts(Cursor::new(row_counts))
+                }
+            })
+        })
         .collect();
     let terms_pair_lists: Vec<Option<Vec<(DocId, u32)>>> = plan
         .groups
@@ -212,7 +241,8 @@ pub fn fact_part(
             _ => Vec::new(),
         })
         .collect();
-    let mut measure_values: Vec<Option<f64>> = vec![None; plan.measures.len()];
+    let mut document_values: Vec<DocumentValues> =
+        vec![DocumentValues::default(); plan.measures.len()];
     let mut target_numbers_per_relation: Vec<Vec<i64>> = vec![Vec::new(); relation_cursors.len()];
     let mut label_numbers_per_level: Vec<Vec<u32>> = vec![Vec::new(); plan.groups.len()];
     let mut group_codes: Vec<u64> = Vec::new();
@@ -239,12 +269,24 @@ pub fn fact_part(
             }
         }
 
-        for (measure_value, measure_cursor) in measure_values.iter_mut().zip(&mut measure_cursors) {
-            *measure_value = measure_cursor
-                .as_mut()
-                .and_then(|cursor| cursor.take(document).first().map(|pair| pair.1));
+        for (values, measure_cursor) in document_values.iter_mut().zip(&mut measure_cursors) {
+            *values = match measure_cursor {
+                None => DocumentValues::default(),
+                Some(MeasureCursor::Values(cursor)) => {
+                    DocumentValues::of(cursor.take(document).iter().map(|pair| pair.1))
+                }
+                Some(MeasureCursor::RowCounts(cursor)) => {
+                    let rows = cursor.take(document).first().map_or(0, |pair| pair.1);
+                    DocumentValues {
+                        first: (rows > 0).then_some(rows as f64),
+                        minimum: rows as f64,
+                        maximum: rows as f64,
+                        value_count: rows,
+                    }
+                }
+            };
         }
-        fact_part.total.add_document(&measure_values);
+        fact_part.total.add_document(&document_values);
         let mut outside_top_only = false;
         // this document's label numbers per level
         for (
@@ -401,7 +443,7 @@ pub fn fact_part(
                 .groups
                 .entry(*group_code)
                 .or_default()
-                .add_document(&measure_values);
+                .add_document(&document_values);
         }
     }
     fact_part

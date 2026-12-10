@@ -66,6 +66,7 @@ impl SearchIndex for MemIndex {
     fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {
         self.array_row_index.parent_of(row)
     }
+    
 
     fn element_index_of_row(&self, row: ArrayRowId) -> Option<u32> {
         self.array_row_index.element_index_of(row)
@@ -360,6 +361,7 @@ impl MemIndex {
         for row in document.array_rows {
             self.array_row_index.push_row(
                 row.array_row_id,
+                row.array_xpath,
                 document.doc_id,
                 row.parent,
                 row.element_index,
@@ -497,9 +499,24 @@ impl MemIndex {
 
         Ok(())
     }
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
+    for (&document, &array_xpath) in self.array_row_index.row_to_doc().iter().zip(self.array_row_index.array_xpath()) {
+        visit(document, array_xpath);
+    }
+}
 }
 impl AggregationValues for MemIndex {
     fn text_values(&self, xpath: XPathId) -> Option<&dyn TextValues> {
         self.text_points.field(xpath).map(|field| field as &dyn TextValues)
+    }
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
+        for (&document, &array_xpath) in self
+            .array_row_index
+            .row_to_doc()
+            .iter()
+            .zip(self.array_row_index.array_xpath())
+        {
+            visit(document, array_xpath);
+        }
     }
 }
