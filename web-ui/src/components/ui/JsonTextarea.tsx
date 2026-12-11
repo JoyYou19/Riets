@@ -2,6 +2,7 @@ import { useId } from "react";
 
 interface Props {
   label: string;
+  message?: string;
   value: string;
   onChange: (value: string) => void;
   error?: string;
@@ -10,13 +11,16 @@ interface Props {
 }
 
 /** A monospace textarea for JSON. The parent parses the text and passes any error back in. */
-export default function JsonTextarea({ label, value, onChange, error, rows = 10, placeholder }: Props) {
+export default function JsonTextarea({ label, message, value, onChange, error, rows = 10, placeholder }: Props) {
   const id = useId();
   return (
     <div className="space-y-1">
-      <label htmlFor={id} className="block text-sm font-medium text-gray-700">
-        {label}
-      </label>
+      <div className="flex items-center justify-between">
+        <label htmlFor={id} className="block text-sm font-medium text-gray-700">
+          {label}
+        </label>
+        {message && <p className="text-xs font-mono text-gray-500">{message}</p>}
+      </div>
       <textarea
         id={id}
         value={value}

@@ -97,6 +97,7 @@ export interface SearchRequest {
 
 
 export interface SearchHit extends RetrieveDocument {
+  score:number,
   highlights?: Record<string, string[]>;
 }
 

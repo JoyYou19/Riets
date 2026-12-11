@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useDatabasePolicy } from "../../hooks/useDatabases";
-import type { Policy, FieldType, Tokenizer, StemLang, CharFilter } from "../../types/database";
-import { FIELD_TYPES, STEM_LANGS, TOKENIZERS } from "../../types/database";
+import type { Policy, FieldType, Tokenizer, StemLang, CharFilter, FieldPolicy, PolicyNode, DocumentPolicy, DateFormat } from "../../types/database";
+import { EXACT_MODES, FIELD_TYPES, STEM_LANGS, TOKENIZERS, DATE_FORMATS } from "../../types/database";
 import Button from "../ui/Button";
 import ErrorMessage from "../ui/ErrorMessage";
 import SuccessMessage from "../ui/SuccessMessage";
@@ -12,6 +12,9 @@ interface Props {
   db: string;
 }
 
+const inputClass ="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 invalid:border-red-400";
+const labelClass="block text-sm text-gray-700";
+
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 export default function DBPolicy({ db_policy, db }: Props) {
@@ -20,6 +23,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
   const [justSaved, setJustSaved] = useState(false);
 
   const [newField, setNewField]=useState("");
+  const [newFieldKind, setNewFieldKind]=useState<NodeMode>("field");
   const [addFieldResult, setAddFieldResult]=useState<null | string>(null);
   const [addFieldError, setAddFieldError]=useState<null | string>(null);
 
@@ -112,9 +116,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
       return;
     }
     update((draft) => {
-      draft.document[fieldName] = {
-        $type: "none",
-      };
+      draft.document[fieldName] = newNode(newFieldKind, "none");
     });
     setNewField("");
     setAddFieldError(null);
@@ -136,8 +138,6 @@ export default function DBPolicy({ db_policy, db }: Props) {
     setAddAnalyzerResult(`Added analyzer ${analyzerName}.`);
   }
 
-  const inputClass ="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 invalid:border-red-400";
-  const labelClass="block text-sm text-gray-700";
 
     
   return(
@@ -200,96 +200,15 @@ export default function DBPolicy({ db_policy, db }: Props) {
             <p className="mt-1 text-sm text-gray-500">Configure the type and search behavior for each field.</p>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {Object.entries(policy.document).map(([field, pol]) => (
-              <div key={field} className="min-w-0 rounded-xl border border-gray-200 bg-white p-4 ">
-                <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-gray-100 pb-3">
-                  <p className="min-w-0 break-all text-sm font-semibold text-gray-900">{field}</p>
-                  <Button variant="ghost" size="sm" className="shrink-0" onClick={() => update((draft) => { delete draft.document[field]; })}>✕</Button>
-                </div>
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <label className={labelClass}>Type</label>
-                    <select
-                      className={`${inputClass} w-36`}
-                      value={pol.$type}
-                      onChange={(e) => {
-                        const value = e.currentTarget.value as FieldType;
-                        update((draft) => {
-                          draft.document[field].$type = value;
-                        });
-                      }}
-                    >
-                      {FIELD_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
-                    </select>
-                  </div>
-                  <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
-                    <span>Searchable</span>
-                    <input className="size-4 accent-blue-600" type="checkbox" checked={pol.$searchable === undefined ? true : pol.$searchable} onChange={(e) => {
-                      const searchable = e.currentTarget.checked;
-                      update((draft) => { draft.document[field].$searchable = searchable; });
-                    }} />
-                  </label>
-                  <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
-                    <span>List</span>
-                    <input className="size-4 accent-blue-600" type="checkbox" checked={pol.$list === undefined ? true : pol.$list} onChange={(e) => {
-                      const list = e.currentTarget.checked;
-                      update((draft) => { draft.document[field].$list = list; });
-                    }} />
-                  </label>
-                  <div className="flex items-start justify-between gap-3">
-                    <span className={labelClass}>Weight</span>
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <label className="w-8 text-xs text-gray-500">Min</label>
-                        <input className={`${inputClass} w-20`} type="number" min={0} max={pol.$weight === undefined ? 100 : pol.$weight.max} value={pol.$weight === undefined ? 0 : pol.$weight.min} onChange={(e) => {
-                          const min = Number(e.currentTarget.value);
-                          update((draft) => { draft.document[field].$weight = { min, max: pol.$weight === undefined ? 100 : pol.$weight.max }; });
-                        }} />
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <label className="w-8 text-xs text-gray-500">Max</label>
-                        <input className={`${inputClass} w-20`} type="number" min={pol.$weight === undefined ? 0 : pol.$weight.min} max={100} value={pol.$weight === undefined ? 100 : pol.$weight.max} onChange={(e) => {
-                          const max = Number(e.currentTarget.value);
-                          update((draft) => { draft.document[field].$weight = { max, min: pol.$weight === undefined ? 0 : pol.$weight.min }; });
-                        }} />
-                      </div>
-                    </div>
-                  </div>
-                  <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
-                    <span>Exact</span>
-                    <input className="size-4 accent-blue-600" type="checkbox" checked={pol.$exact === undefined ? false : pol.$exact} onChange={(e) => {
-                      const exact = e.currentTarget.checked;
-                      update((draft) => { draft.document[field].$exact = exact; });
-                    }} />
-                  </label>
-                  <div className="flex items-center justify-between gap-3">
-                    <label className={labelClass}>Analyzer</label>
-                    <select
-                      className={`${inputClass} w-36 max-w-full`}
-                      value={pol.$analyzer === undefined ? "$default" : pol.$analyzer}
-                      onChange={(e) => {
-                        const analyzer = e.currentTarget.value;
-                        update((draft) => { draft.document[field].$analyzer = analyzer; });
-                      }}
-                    >
-                      {Object.entries(policy.analyzers).map(([analyzer]) => <option key={analyzer} value={analyzer}>{analyzer}</option>)}
-                    </select>
-                  </div>
-                  <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
-                    <span>Vector</span>
-                    <input className="size-4 accent-blue-600" type="checkbox" checked={pol.$vector === undefined ? false : pol.$vector} onChange={(e) => {
-                      const vector = e.currentTarget.checked;
-                      update((draft) => { draft.document[field].$vector = vector; });
-                    }} />
-                  </label>
-                </div>
-              </div>
+            {Object.entries(policy.document).map(([field, node]) => (
+              <FieldCard key={field} path={[field]} node={node} analyzers={Object.keys(policy.analyzers)} update={update} />
             ))}
           </div>
           <div className="flex-col flex-wrap p-4">
             <label htmlFor="add_field" className={`${labelClass} mb-1`}>Add field</label>
             <div className="flex min-w-0 flex-nowrap items-center gap-3">
               <input id="add_field" value={newField} onChange={(e) => { setNewField(e.target.value); setAddFieldError(null); setAddFieldResult(null); }} type="text" className={`${inputClass} min-w-0 flex-1`} />
+              <KindSelect value={newFieldKind} onChange={setNewFieldKind} label="Kind of new field" />
               <Button variant="primary" className="shrink-0" onClick={() => addField(newField)} disabled={newField.trim() === ""}>Add field</Button>
               {addFieldError && <div className="shrink-0"><ErrorMessage error={addFieldError} prefix="Field already exists" /></div>}
               {addFieldResult && <div className="shrink-0"><SuccessMessage>Field added.</SuccessMessage></div>}
@@ -552,3 +471,246 @@ export default function DBPolicy({ db_policy, db }: Props) {
 //     literal_symbols?: string[],
 //     char_filters?: CharFilter[]
 // }
+type Path = string[];
+type NodeMode = "field" | "list";
+
+function isField(node: PolicyNode): node is FieldPolicy {
+  return !Array.isArray(node);
+}
+
+/** A fresh node of the chosen kind. */
+function newNode(kind: NodeMode, type: FieldType): PolicyNode {
+  return kind === "field" ? { $type: type } : [{}];
+}
+
+function KindSelect({ value, onChange, label }: { value: NodeMode; onChange: (k: NodeMode) => void; label: string }) {
+  return (
+    <select
+      aria-label={label}
+      className={`${inputClass} w-40 shrink-0`}
+      value={value}
+      onChange={(e) => onChange(e.currentTarget.value === "list" ? "list" : "field")}
+    >
+      <option value="field">Field</option>
+      <option value="list">Parent field</option>
+    </select>
+  );
+}
+
+function modeOf(node: PolicyNode): NodeMode {
+  return isField(node) ? "field" : "list";
+}
+
+function subfieldsOf(node: PolicyNode): DocumentPolicy | undefined {
+  return isField(node) ? undefined : node[0];
+}
+
+function parentAt(doc: DocumentPolicy, path: Path): DocumentPolicy | undefined {
+  let current: DocumentPolicy | undefined = doc;
+  for (const key of path.slice(0, -1)) {
+    const node: PolicyNode | undefined = current?.[key];
+    current = node === undefined ? undefined : subfieldsOf(node);
+    if (!current) return undefined;
+  }
+  return current;
+}
+
+interface FieldCardProps {
+  path: Path;
+  node: PolicyNode;
+  analyzers: string[];
+  update: (change: (draft: Policy) => void) => void;
+}
+
+function FieldCard({ path, node, analyzers, update }: FieldCardProps) {
+  const name = path[path.length - 1];
+  const mode = modeOf(node);
+  const nested = path.length > 1;
+  const [newSub, setNewSub] = useState("");
+  const [newSubKind, setNewSubKind] = useState<NodeMode>("field");
+  const [subError, setSubError] = useState<string | null>(null);
+
+  const setNode = (next: PolicyNode | undefined) =>
+    update((draft) => {
+      const parent = parentAt(draft.document, path);
+      if (!parent) return;
+      if (next === undefined) delete parent[name];
+      else parent[name] = next;
+    });
+
+  const editField = (change: (f: FieldPolicy) => void) =>
+    update((draft) => {
+      const target = parentAt(draft.document, path)?.[name];
+      if (target && isField(target)) change(target);
+    });
+
+  const addSubfield = () => {
+    const sub = newSub.trim();
+    if (!sub) return;
+    const subs = subfieldsOf(node);
+    if (subs?.[sub]) {
+      setSubError(`Field ${sub} already exists`);
+      return;
+    }
+    update((draft) => {
+      const target = parentAt(draft.document, path)?.[name];
+      const container = target && subfieldsOf(target);
+      if (container) container[sub] = newNode(newSubKind, "text");
+    });
+    setNewSub("");
+    setSubError(null);
+  };
+
+  const subfields = subfieldsOf(node);
+
+  return (
+    <div
+      className={`min-w-0 rounded-xl border border-gray-200 bg-white p-4 ${
+        mode !== "field" && !nested ? "sm:col-span-2 xl:col-span-3" : ""
+      }`}
+    >
+      <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-gray-100 pb-3">
+        <p className="min-w-0 break-all text-sm font-semibold text-gray-900">
+          {path.length > 1 && <span className="font-normal text-gray-400">{path.slice(0, -1).join("/")}/</span>}
+          {name}
+          {mode === "list" && <span className="ml-1 font-normal text-gray-400">[ ]</span>}
+        </p>
+        <Button variant="ghost" size="sm" className="shrink-0" onClick={() => setNode(undefined)}>✕</Button>
+      </div>
+
+      <div className="space-y-3">
+        {isField(node) && (
+          <>
+            <div className="flex items-center justify-between gap-3">
+              <label className={labelClass}>Type</label>
+              <select
+                className={`${inputClass} w-36`}
+                value={node.$type}
+                onChange={(e) => {
+                  const value = e.currentTarget.value as FieldType;
+                  editField((f) => { f.$type = value; });
+                }}
+              >
+                {FIELD_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
+              </select>
+            </div>
+            {
+              node.$type==="date" &&
+              <div className="flex items-center justify-between gap-3">
+                <label className={labelClass}>Format</label>
+                <select
+                  className={`${inputClass} w-36`}
+                  value={node.$format}
+                  onChange={(e) => {
+                    const value = e.currentTarget.value as DateFormat;
+                    editField((f) => { f.$format = value; });
+                  }}
+                >
+                  {DATE_FORMATS.map((format) => <option key={format} value={format}>{format}</option>)}
+                </select>
+              </div>
+            }
+            <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+              <span>Searchable</span>
+              <input className="size-4 accent-blue-600" type="checkbox" checked={node.$searchable ?? true} onChange={(e) => {
+                const v = e.currentTarget.checked;
+                editField((f) => { f.$searchable = v; });
+              }} />
+            </label>
+            <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+              <span>List</span>
+              <input className="size-4 accent-blue-600" type="checkbox" checked={node.$list ?? true} onChange={(e) => {
+                const v = e.currentTarget.checked;
+                editField((f) => { f.$list = v; });
+              }} />
+            </label>
+            <div className="flex items-start justify-between gap-3">
+              <span className={labelClass}>Weight</span>
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <label className="w-8 text-xs text-gray-500">Min</label>
+                  <input className={`${inputClass} w-20`} type="number" min={0} max={node.$weight?.max ?? 100} value={node.$weight?.min ?? 0} onChange={(e) => {
+                    const min = Number(e.currentTarget.value);
+                    editField((f) => { f.$weight = { min, max: f.$weight?.max ?? 100 }; });
+                  }} />
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="w-8 text-xs text-gray-500">Max</label>
+                  <input className={`${inputClass} w-20`} type="number" min={node.$weight?.min ?? 0} max={100} value={node.$weight?.max ?? 100} onChange={(e) => {
+                    const max = Number(e.currentTarget.value);
+                    editField((f) => { f.$weight = { max, min: f.$weight?.min ?? 0 }; });
+                  }} />
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <label className={labelClass}>Exact</label>
+              <select
+                className={`${inputClass} w-36`}
+                value={node.$exact ?? ""}
+                onChange={(e) => {
+                  const v = EXACT_MODES.find((m) => m === e.currentTarget.value);
+                  editField((f) => {
+                    if (v) f.$exact = v;
+                    else delete f.$exact;
+                  });
+                }}
+              >
+                <option value="">none</option>
+                {EXACT_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <label className={labelClass}>Analyzer</label>
+              <select
+                className={`${inputClass} w-36 max-w-full`}
+                value={node.$analyzer ?? "$default"}
+                onChange={(e) => {
+                  const v = e.currentTarget.value;
+                  editField((f) => { f.$analyzer = v; });
+                }}
+              >
+                {analyzers.map((a) => <option key={a} value={a}>{a}</option>)}
+              </select>
+            </div>
+            <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+              <span>Vector</span>
+              <input className="size-4 accent-blue-600" type="checkbox" checked={node.$vector ?? false} onChange={(e) => {
+                const v = e.currentTarget.checked;
+                editField((f) => { f.$vector = v; });
+              }} />
+            </label>
+          </>
+        )}
+
+        {subfields && (
+          <div className="space-y-3 border-l-2 border-gray-200 pl-3">
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {Object.entries(subfields).map(([sub, child]) => (
+                <FieldCard key={sub} path={[...path, sub]} node={child} analyzers={analyzers} update={update} />
+              ))}
+            </div>
+            {Object.keys(subfields).length === 0 && (
+              <p className="text-xs text-gray-500">No sub-fields yet.</p>
+            )}
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <input
+                aria-label={`Add sub-field to ${path.join("/")}`}
+                placeholder="sub-field name"
+                value={newSub}
+                onChange={(e) => { setNewSub(e.target.value); setSubError(null); }}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addSubfield(); } }}
+                className={`${inputClass} min-w-0 flex-1`}
+              />
+              <KindSelect value={newSubKind} onChange={setNewSubKind} label={`Kind of new sub-field in ${path.join("/")}`} />
+              <Button variant="secondary" size="sm" className="shrink-0" onClick={addSubfield} disabled={newSub.trim() === ""}>
+                Add sub-field
+              </Button>
+            </div>
+            {subError && <ErrorMessage error={subError} prefix="Couldn't add sub-field" />}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

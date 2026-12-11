@@ -1,4 +1,3 @@
-// todo: backup & restore(jauna faila), logs, disk-usage, reindex/abort, info-words, get-policy, set-policy, get-config, set-config, dictionary, set-dictionary, reload-dictionary
 import type { ApiResponse } from "./api"
 export const STATUS =["disabled", "preparing", "waiting", "embedding", "active","failing", "failed", "idle", "complete"] as const;
 export type Status = (typeof STATUS)[number];
@@ -61,7 +60,7 @@ export type DatabaseStatusResponse= ApiResponse<{
 }>;
 
 export type AllFieldsResponse= ApiResponse<{
-    fields: Record<string, unknown>,
+    fields: Record<string, FieldType>,
 }>;
 
 export interface DatabaseSummary { name: string; running: boolean; }
@@ -103,17 +102,30 @@ export const FIELD_TYPES = [
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 
+export const DATE_FORMATS = ["YYYY-MM-DD-HH", "YYYY-MM-DD-HH-mm-ss"] as const;//vajag pievienot te formatus
+export type DateFormat = (typeof DATE_FORMATS)[number];
+
 export interface FieldPolicy {
     $type: FieldType,
+    $format?: DateFormat,
     $searchable?: boolean,
     $list?: boolean,
     $weight?: { min: number, max: number };
-    $exact?: boolean,
+    $exact?: ExactMode,
     $analyzer?: string,
     $vector?: boolean,
 }
 
-export type DocumentPolicy = Record<string, FieldPolicy>;
+export const EXACT_MODES = ["case-sensitive", "case-insensitive"] as const;
+export type ExactMode = (typeof EXACT_MODES)[number];
+
+/**
+ * A node in the document policy:
+ * - FieldPolicy: a leaf field (has `$type`)
+ * - [DocumentPolicy]: a list of nested objects, e.g. `"cast": [{ "name": {...}, "surname": {...} }]`
+ */
+export type PolicyNode = FieldPolicy | [DocumentPolicy];
+export type DocumentPolicy = { [field: string]: PolicyNode };
 export type SyncMode = "SyncEach"|"Manual";
 export type Time = { secs: number, nanos: number };
 export interface DatabaseConfig {

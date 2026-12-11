@@ -1,10 +1,11 @@
 import { useState } from "react";
 import EmptyState from "../ui/EmptyState";
 import Input from "../ui/Input";
+import type { FieldType } from "../../types/database";
 
 const formatPolicy = (v: unknown) => (typeof v === "object" && v !== null ? JSON.stringify(v) : String(v));
 
-export default function FieldsTable({ fields }: { fields: Record<string, unknown> }) {
+export default function FieldsTable({ fields }: { fields: Record<string, FieldType> }) {
   const [filter, setFilter] = useState("");
 
   const all = Object.entries(fields).sort(([a], [b]) => a.localeCompare(b));

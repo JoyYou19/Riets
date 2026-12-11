@@ -1,16 +1,17 @@
 import { useState } from "react";
 import { useDeleteDocuments, useRetrieveDocuments } from "../../hooks/useDocuments";
-import { parseIds, type JsonObject } from "../../utils/json";
+import { parseIds} from "../../utils/json";
 import Button from "../ui/Button";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import ErrorMessage from "../ui/ErrorMessage";
 import Loading from "../ui/Loading";
 import Panel from "../ui/Panel";
 import DocumentCard from "./DocumentCard";
+import type { RetrieveDocument } from "../../types/document";
 
 interface Props {
   db: string;
-  onEdit: (doc: JsonObject) => void;
+  onEdit: (doc: RetrieveDocument) => void;
 }
 
 export default function RetrievePanel({ db, onEdit }: Props) {
@@ -70,7 +71,7 @@ export default function RetrievePanel({ db, onEdit }: Props) {
                 <DocumentCard
                   key={id ?? i}
                   doc={doc}
-                  onEdit={() => onEdit(doc.data)}
+                  onEdit={() => onEdit({ id, data: doc.data })}
                   onDelete={id ? () => setToDelete([id]) : undefined}
                 />
               );

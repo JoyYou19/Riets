@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { FUZZINESS, type QueryNode } from "../../types/search";
+import { FUZZINESS, type Filters, type QueryNode, type Sort, type Highlight } from "../../types/search";
 import {
   childrenOf,
   COMBINATOR_KINDS,
@@ -25,15 +25,30 @@ import {
 import Button from "../ui/Button";
 import { useDebounce } from "../../hooks/useDebounce";
 import { useDidYouMean } from "../../hooks/useSearch";
+import SearchOptions from "./SearchOptions";
+import type { FieldType } from "../../types/database";
 
 interface Props {
+  onReset: () => void;
+  onSubmit: () => void;
+  all_fields: Record<string, FieldType>,
   db_name: string,
   query: QueryNode;
   onQueryChange: (q: QueryNode) => void;
+  filters: Filters;
+  onFiltersChange: (f: Filters) => void;
+  searchFields: string[];
+  onSearchFieldsChange: (f: string[]) => void;
   docs: number;
   onDocsChange: (n: number) => void;
   offset: number;
   onOffsetChange: (n: number) => void;
+  returnFields: Record<string, boolean>;
+  onReturnFieldsChange: (r: Record<string, boolean>) => void;
+  sort: Sort;
+  onSortChange: (s: Sort) => void;
+  highlight: Highlight;
+  onHighlightChange: (h: Highlight) => void;
   wildcardEnabled: boolean,
   onWildcardEnabledChange: (n: boolean) => void;
 }
@@ -41,7 +56,7 @@ interface Props {
 const inputClass =
   "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500";
 
-export default function SearchForm({ db_name, query, onQueryChange, docs, onDocsChange, offset, onOffsetChange, wildcardEnabled, onWildcardEnabledChange }: Props) {
+export default function SearchForm({ onReset, onSubmit, all_fields, db_name, query, onQueryChange, filters, onFiltersChange, searchFields, onSearchFieldsChange, docs, onDocsChange, offset, returnFields, onReturnFieldsChange, sort, onSortChange, highlight, onHighlightChange, onOffsetChange, wildcardEnabled, onWildcardEnabledChange }: Props) {
   const [showOptions, setShowOptions]=useState(false);
   const [boxQuery, setBoxQuery] =useState<QueryNode>(query);
   return (
@@ -51,13 +66,21 @@ export default function SearchForm({ db_name, query, onQueryChange, docs, onDocs
         onSubmit={(e) => {
           e.preventDefault();
           onQueryChange(boxQuery);
+          onSubmit?.();
         }}
       >
         <fieldset className="min-w-0 flex-1 basis-96">
-          <legend className="mb-1 text-sm font-medium text-gray-700">Query</legend>
+          <div className="flex justify-between">
+            <label className="text-sm font-medium text-gray-700">Query</label>
+            <Button id="reset-query" size="sm" variant="ghost" onClick={()=>setBoxQuery("")}>
+              Reset
+            </Button>
+          </div>
           <QueryBox db_name={db_name} query={boxQuery} onQueryChange={setBoxQuery} depth={0} />
         </fieldset>
-        <Button id="search-btn" type="submit" className="mt-6">⌕</Button>
+        <Button id="search-btn" type="submit" className="mt-6">
+          ⌕
+        </Button>
         <div>
           <label htmlFor="search-docs" className="mb-1 block text-sm font-medium text-gray-700">
             Results
@@ -94,29 +117,33 @@ export default function SearchForm({ db_name, query, onQueryChange, docs, onDocs
       <div className="flex flex-col">
         {showOptions ? (
             <>
-              <label className="flex justify-between">
-                <span className="mb-1 text-sm font-medium text-gray-700">Search options</span>
-                <Button size="sm" variant="ghost" title="hide options" onClick={()=>setShowOptions(false)}>
-                  hide
+              <div className="flex justify-between">
+                <span className="cursor-pointer mb-1 text-sm font-medium text-gray-700" onClick={()=>setShowOptions(false)}>
+                  Search options &#11206;
+                  </span>
+                <Button size="sm" variant="ghost" title="reset options" onClick={onReset}>
+                  Reset
                 </Button>
-              </label>
-              <div className="flex flex-col rounded-lg border border-gray-300 bg-white p-4 text-center">
-                <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
-                    <span>Wildcard enabled</span>
-                    <input className="size-4 accent-blue-600" type="checkbox" checked={wildcardEnabled} onChange={(e) => {
-                      const enabled = e.currentTarget.checked;
-                      onWildcardEnabledChange(enabled);
-                    }} />
-                  </label>
               </div>
+              <SearchOptions
+                allFields={all_fields}
+                filters={filters} onFiltersChange={onFiltersChange}
+                searchFields={searchFields} onSearchFieldsChange={onSearchFieldsChange}
+                returnFields={returnFields} onReturnFieldsChange={onReturnFieldsChange}
+                sort={sort} onSortChange={onSortChange}
+                highlight={highlight} onHighlightChange={onHighlightChange}
+                wildcardEnabled={wildcardEnabled} onWildcardEnabledChange={onWildcardEnabledChange}
+              />
             </>
           ):(
-            <label className="flex justify-between">
-              <span className="mb-1 text-sm font-medium text-gray-700">Search options</span>
-              <Button size="sm" variant="ghost" title="show options" onClick={()=>setShowOptions(true)}>
-                show
+            <div className="flex justify-between">
+              <span className="cursor-pointer mb-1 text-sm font-medium text-gray-700" onClick={()=>setShowOptions(true)}>
+                Search options &#11208;
+              </span>
+              <Button size="sm" variant="ghost" title="reset options" onClick={onReset}>
+                Reset
               </Button>
-            </label>
+            </div>
           )
         }
       </div>
@@ -132,7 +159,6 @@ interface QueryBoxProps {
   depth: number;
 }
 
-/** One node of the query. Groups (AND/OR/WAND) render a QueryBox for each item, so it nests. */
 function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxProps) {
   const id = useId();
   const kind = kindOf(query);
@@ -257,13 +283,6 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
   );
 }
 
-/**
- * Builds the dropdown options from a did-you-mean response:
- * 1. the fully corrected string (best suggestion for every word),
- * 2. then, word by word, the corrected string with that word swapped
- *    for each of its alternatives (in the order the server ranked them).
- * Duplicates and the text the user already typed are dropped.
- */
 function buildOptions(
   input: string,
   corrected: string | undefined,

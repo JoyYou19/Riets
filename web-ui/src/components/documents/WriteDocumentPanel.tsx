@@ -8,6 +8,7 @@ import JsonTextarea from "../ui/JsonTextarea";
 import Panel from "../ui/Panel";
 import SegmentedControl from "../ui/SegmentedControl";
 import SuccessMessage from "../ui/SuccessMessage";
+import { useAllFields } from "../../hooks/useDatabases";
 
 export type WriteMode = "insert" | "upsert" | "replace";
 
@@ -62,11 +63,36 @@ interface Props {
   db: string;
   initialMode?: WriteMode;
   initialDoc?: JsonObject;
+  doc_id?: string;
 }
 
-export default function WriteDocumentPanel({ db, initialMode = "insert", initialDoc }: Props) {
+export default function WriteDocumentPanel({ db, initialMode = "insert", initialDoc, doc_id }: Props) {
+
+  const allFields = useAllFields(db);
+
+  const idField =
+    allFields.isPending || allFields.isError
+      ? undefined
+      : Object.keys(allFields.data).find(
+          (field) => allFields.data[field] === "id_auto",
+        );
+
+  const shouldAddId =
+    !!doc_id &&
+    !!idField &&
+    !!initialDoc &&
+    initialDoc[idField] !== doc_id;
+
+  const documentWithId = shouldAddId
+    ? { ...initialDoc, [idField]: doc_id }
+    : initialDoc;
+
+  const docIdAddedMessage = shouldAddId
+    ? `Since auto_id is set, added id field ${idField} with value ${doc_id} to document.`
+    : undefined;
+
   const [mode, setMode] = useState<WriteMode>(initialMode);
-  const [text, setText] = useState(initialDoc ? pretty(initialDoc) : "");
+  const [text, setText] = useState(documentWithId ? pretty(documentWithId) : "");
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
 
@@ -120,6 +146,7 @@ export default function WriteDocumentPanel({ db, initialMode = "insert", initial
       >
         <JsonTextarea
           label="Document (JSON)"
+          message={docIdAddedMessage}
           value={text}
           onChange={(v) => {
             setText(v);
