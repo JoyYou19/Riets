@@ -1,11 +1,34 @@
-use std::hash::Hash;
-
 use ahash::{HashSet, HashSetExt};
 use core_protocol::command_response_definitions::{MeasureSpec, MeasureValue};
 
 use crate::aggregation::plan::MeasureSource;
 
 use super::plan::AggregatePlan;
+
+/// Smaller `by` first; on equal `by`, the smaller value.
+fn is_earlier(candidate: (f64, f64), current: (f64, f64)) -> bool {
+    candidate
+        .0
+        .total_cmp(&current.0)
+        .then(candidate.1.total_cmp(&current.1))
+        .is_lt()
+}
+
+fn keep_earliest(slot: &mut Option<(f64, f64)>, candidate: Option<(f64, f64)>) {
+    if let Some(candidate) = candidate
+        && slot.is_none_or(|current| is_earlier(candidate, current))
+    {
+        *slot = Some(candidate);
+    }
+}
+
+fn keep_latest(slot: &mut Option<(f64, f64)>, candidate: Option<(f64, f64)>) {
+    if let Some(candidate) = candidate
+        && slot.is_none_or(|current| is_earlier(current, candidate))
+    {
+        *slot = Some(candidate);
+    }
+}
 /// A sum that keeps what f64 rounding drops (Kahan–Babuška / Neumaier), so a small value
 /// next to a huge one isn't lost, also when shards are merged.
 #[derive(Clone, Copy, Default)]
@@ -45,6 +68,7 @@ pub(crate) struct DocumentValues {
     pub(crate) minimum: f64,
     pub(crate) maximum: f64,
     pub(crate) value_count: u64,
+    pub(crate) ordered: Option<(f64, f64)>,
 }
 
 impl DocumentValues {
@@ -55,6 +79,7 @@ impl DocumentValues {
             minimum: f64::INFINITY,
             maximum: f64::NEG_INFINITY,
             value_count: 0,
+            ordered: None,
         };
         for value in values {
             summary.first.get_or_insert(value);
@@ -77,6 +102,8 @@ pub struct MeasureTotals {
     /// per measure: every value, array elements included
     row_counts: Vec<u64>,
     distinct_values: Vec<HashSet<u64>>,
+    earliest: Vec<Option<(f64, f64)>>,
+    latest: Vec<Option<(f64, f64)>>,
 }
 
 impl MeasureTotals {
@@ -90,6 +117,8 @@ impl MeasureTotals {
         self.row_counts.resize(measure_count, 0);
         self.distinct_values
             .resize_with(measure_count, HashSet::new);
+        self.earliest.resize(measure_count, None);
+        self.latest.resize(measure_count, None);
     }
     pub(crate) fn add_document(
         &mut self,
@@ -105,6 +134,8 @@ impl MeasureTotals {
             if let Some(document_distinct_values) = distinct_values.get(position) {
                 self.distinct_values[position].extend(document_distinct_values.iter().copied());
             }
+            keep_earliest(&mut self.earliest[position], values.ordered);
+            keep_latest(&mut self.latest[position], values.ordered);
             let Some(first) = values.first else { continue };
             self.value_counts[position] += 1;
             self.value_sums[position].add(first);
@@ -126,6 +157,8 @@ impl MeasureTotals {
             self.document_counts[position] += other.document_counts[position];
             let other_set = std::mem::take(&mut other.distinct_values[position]);
             let own_set = &mut self.distinct_values[position];
+            keep_earliest(&mut self.earliest[position], other.earliest[position]);
+            keep_latest(&mut self.latest[position], other.latest[position]);
             if other_set.len() > own_set.len() {
                 let smaller = std::mem::replace(own_set, other_set);
                 own_set.extend(smaller);
@@ -171,31 +204,51 @@ impl MeasureTotals {
                             .get(measure_position)
                             .map_or(0, |set| set.len() as u64),
                     ),
+                    (MeasureSpec::First(_), _) => self
+                        .earliest
+                        .get(measure_position)
+                        .copied()
+                        .flatten()
+                        .map_or(MeasureValue::Empty, |(_, value)| {
+                            MeasureValue::Number(value)
+                        }),
+                    (MeasureSpec::Last(_), _) => self
+                        .latest
+                        .get(measure_position)
+                        .copied()
+                        .flatten()
+                        .map_or(MeasureValue::Empty, |(_, value)| {
+                            MeasureValue::Number(value)
+                        }),
                     _ if value_count == 0 => MeasureValue::Empty, // min, max, sum, avg of an empty group: null
                     (MeasureSpec::Sum(_), _) => MeasureValue::Number(value_sum),
                     (MeasureSpec::Avg(_), _) => {
                         MeasureValue::Number(value_sum / value_count as f64)
                     }
-                    (MeasureSpec::Min(_), _) => {
-                        MeasureValue::Number(self.minimums[measure_position])
-                    }
-                    (MeasureSpec::Max(_), _) => {
-                        MeasureValue::Number(self.maximums[measure_position])
-                    }
+                    (MeasureSpec::Min(_), _) => self
+                        .minimums
+                        .get(measure_position)
+                        .map_or(MeasureValue::Empty, |minimum| {
+                            MeasureValue::Number(*minimum)
+                        }),
+                    (MeasureSpec::Max(_), _) => self
+                        .maximums
+                        .get(measure_position)
+                        .map_or(MeasureValue::Empty, |maximum| {
+                            MeasureValue::Number(*maximum)
+                        }),
 
-                    (
-                        MeasureSpec::Median(_)
-                        | MeasureSpec::Percentile(_)
-                        | MeasureSpec::First(_)
-                        | MeasureSpec::Last(_),
-                        _,
-                    ) => MeasureValue::Empty,
+                    (MeasureSpec::Median(_) | MeasureSpec::Percentile(_), _) => MeasureValue::Empty,
                 }
             })
             .collect()
     }
     /// The biggest distinct set of any measure.
-pub(crate) fn largest_distinct_set(&self) -> usize {
-    self.distinct_values.iter().map(HashSet::len).max().unwrap_or(0)
-}
+    pub(crate) fn largest_distinct_set(&self) -> usize {
+        self.distinct_values
+            .iter()
+            .map(HashSet::len)
+            .max()
+            .unwrap_or(0)
+    }
 }

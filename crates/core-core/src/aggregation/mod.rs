@@ -1,5 +1,3 @@
-use std::char::MAX;
-
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_index::{
     analyzer::Analyzer,
@@ -24,8 +22,8 @@ use crate::aggregation::{
     measure_totals::MeasureTotals,
     plan::{LevelOrder, PlannedLevel},
 };
-
 pub mod bucket_setup;
+pub mod calculate;
 pub mod calendar;
 pub mod edge_projection;
 pub mod group_scan;
@@ -33,13 +31,14 @@ pub mod measure_totals;
 pub mod plan;
 type Key = Vec<Option<String>>;
 const MAX_GROUPS: usize = 10_000;
-const MAX_DISTINCT_VALUES:usize=1_000_000;
+const MAX_DISTINCT_VALUES: usize = 1_000_000;
 pub fn finish(
     plan: &AggregatePlan,
     dimensions: &Dimensions,
     parts: Vec<FactPart>,
 ) -> Result<AggregateResponse, CorelamoError> {
     let mut totals_by_group: HashMap<u64, MeasureTotals> = HashMap::new();
+    let mut subtotals_by_depth: Vec<HashMap<u64, MeasureTotals>> = Vec::new();
     let mut total = MeasureTotals::default();
     let mut documents_per_label: Vec<Vec<u64>> = Vec::new();
     for part in parts {
@@ -59,6 +58,19 @@ pub fn finish(
                 for (merged_count, part_count) in merged_counts.iter_mut().zip(part_counts) {
                     *merged_count += part_count;
                 }
+            }
+        }
+        subtotals_by_depth.resize_with(
+            part.subtotals.len().max(subtotals_by_depth.len()),
+            HashMap::new,
+        );
+        for (merged_subtotals, part_subtotals) in subtotals_by_depth.iter_mut().zip(part.subtotals)
+        {
+            for (parent_code, parent_totals) in part_subtotals {
+                merged_subtotals
+                    .entry(parent_code)
+                    .or_default()
+                    .merge(parent_totals);
             }
         }
     }
@@ -180,8 +192,10 @@ pub fn finish(
             .or_default()
             .merge(group_totals);
     }
-    if total.largest_distinct_set() > MAX_DISTINCT_VALUES{
-        return Err(CorelamoError::InvalidData(format!("distinct_count would keep more than {MAX_DISTINCT_VALUES} values; narrow the filters")));
+    if total.largest_distinct_set() > MAX_DISTINCT_VALUES {
+        return Err(CorelamoError::InvalidData(format!(
+            "distinct_count would keep more than {MAX_DISTINCT_VALUES} values; narrow the filters"
+        )));
     }
     // fill_empty: every bucket between the first and the last, for each combination of the other
     // levels' labels that has data. Label 0 (blank) is never filled.
@@ -192,6 +206,12 @@ pub fn finish(
                 fill_empty: true,
                 ..
             } | PlannedLevel::DateHistogram {
+                fill_empty: true,
+                ..
+            } | PlannedLevel::AutoHistogram {
+                fill_empty: true,
+                ..
+            } | PlannedLevel::AutoDateHistogram {
                 fill_empty: true,
                 ..
             }
@@ -227,31 +247,59 @@ pub fn finish(
         }
     }
     let mut sorted_groups: Vec<(u64, MeasureTotals)> = kept_groups.into_iter().collect();
-    sorted_groups.sort_by_cached_key(|(group_code, _)| {
-        let mut key = dimensions.sort_key(*group_code);
-        // terms levels sort by exact count rank instead of label number
-        for (level, ranks) in rank_per_level.iter().enumerate() {
-            if let (Some(ranks), Some(level_key)) = (ranks, key.get_mut(level)) {
-                let label_number = dimensions.label_number(*group_code, level);
-                level_key.1 = ranks
-                    .get(label_number as usize)
-                    .copied()
-                    .flatten()
-                    .unwrap_or(u32::MAX);
-            }
+    sorted_groups.sort_by_cached_key(|(group_code, _)| group_sort_key(dimensions, &rank_per_level, *group_code));
+    //calculations
+    let mut calculation_slots: Vec<Option<f64>> = Vec::new();
+    let mut calculation_stack: Vec<Option<f64>> = Vec::new();
+    let mut finish_values = |totals: &MeasureTotals| {
+        let mut values = totals.finish(plan);
+        calculate::add_calcs(
+            &plan.calculations,
+            &mut values,
+            &mut calculation_slots,
+            &mut calculation_stack,
+        );
+        values
+    };
+
+    let groups = sorted_groups
+        .into_iter()
+        .map(|(group_code, group_totals)| {
+            (dimensions.decode(group_code), finish_values(&group_totals))
+        })
+        .collect();
+    let total = finish_values(&total);
+    let mut subtotal_rows: Vec<(Vec<Option<String>>, Vec<MeasureValue>)> = Vec::new();
+    for (depth_index, subtotals) in subtotals_by_depth.into_iter().enumerate() {
+        let depth = depth_index + 1; // how many leading levels the key has
+        let kept = fold_into_kept_labels(plan, dimensions, &rank_per_level, subtotals, depth);
+        let mut sorted: Vec<(u64, MeasureTotals)> = kept.into_iter().collect();
+        sorted.sort_by_cached_key(|(code, _)| {
+            // the same key as for groups (terms ranks included); the levels past `depth` are 0 for every row
+            group_sort_key(dimensions, &rank_per_level, *code)
+        });
+        for (code, totals) in sorted {
+            let mut key = dimensions.decode(code);
+            key.truncate(depth);
+            subtotal_rows.push((key, finish_values(&totals)));
         }
-        key
-    });
+    }
     Ok(AggregateResponse {
         group_by: plan.group_by.clone(),
         measures: plan.names.clone(),
-        groups: sorted_groups
-            .into_iter()
-            .map(|(group_code, group_totals)| {
-                (dimensions.decode(group_code), group_totals.finish(plan))
+        groups,
+        total,
+        intervals: plan
+            .group_by
+            .iter()
+            .zip(&dimensions.chosen_intervals)
+            .filter_map(|(level_key, interval)| {
+                interval
+                    .clone()
+                    .map(|interval| (level_key.clone(), interval))
             })
             .collect(),
-        total: total.finish(plan),
+        subtotals:subtotal_rows
     })
 }
 
@@ -312,4 +360,52 @@ fn other_label_of_level(
         }
         _ => None,
     }
+}
+fn group_sort_key(
+    dimensions: &Dimensions,
+    rank_per_level: &[Option<Vec<Option<u32>>>],
+    code: u64,
+) -> Vec<(bool, u32, Option<String>)> {
+    let mut key = dimensions.sort_key(code);
+    for (level, ranks) in rank_per_level.iter().enumerate() {
+        if let (Some(ranks), Some(level_key)) = (ranks, key.get_mut(level)) {
+            let label_number = dimensions.label_number(code, level);
+            level_key.1 = ranks
+                .get(label_number as usize)
+                .copied()
+                .flatten()
+                .unwrap_or(u32::MAX);
+        }
+    }
+    key
+}
+/// Groups outside a level's kept labels: into that level's "Other" if it has one, otherwise dropped.
+/// Only the first `levels` levels are looked at (all of them for groups, `depth` for subtotals).
+fn fold_into_kept_labels(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+    rank_per_level: &[Option<Vec<Option<u32>>>],
+    totals_by_code: HashMap<u64, MeasureTotals>,
+    levels: usize,
+) -> HashMap<u64, MeasureTotals> {
+    let mut kept: HashMap<u64, MeasureTotals> = HashMap::with_capacity(totals_by_code.len());
+    'codes: for (code, totals) in totals_by_code {
+        let mut folded_code = code;
+        for (level, ranks) in rank_per_level.iter().enumerate().take(levels) {
+            let Some(ranks) = ranks else { continue };
+            let label_number = dimensions.label_number(code, level);
+            let label_is_kept = label_number == 0
+                || ranks.get(label_number as usize).copied().flatten().is_some();
+            if label_is_kept {
+                continue;
+            }
+            let Some(other_label) = other_label_of_level(plan, dimensions, level) else {
+                continue 'codes; // no "Other" on this level: the code is dropped
+            };
+            let stride = dimensions.strides[level];
+            folded_code = folded_code - u64::from(label_number) * stride + u64::from(other_label) * stride;
+        }
+        kept.entry(folded_code).or_default().merge(totals);
+    }
+    kept
 }

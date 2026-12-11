@@ -2,20 +2,23 @@ use ahash::{HashMap, HashMapExt};
 use chrono_tz::Tz;
 use core_index::{
     analyzer::AnalyzerSet,
+    datetimes,
     document::{IndexPolicy, policy::FieldKind},
     types::XPathId,
 };
 use core_protocol::{
     command_response_definitions::{
-        AggregateCommand, DistinctCountSpec, EdgeDirection, EdgeStep, GroupLevel, Measure, MeasureSpec, OrderSpec, SortDirection,
-    }, errors::CorelamoError,
+        AggregateCommand, DistinctCountSpec, EdgeDirection, EdgeStep, GroupLevel, Measure,
+        MeasureSpec, OrderSpec, SortDirection,
+    },
+    errors::CorelamoError,
 };
 use core_query::resolver::{FieldQuery, resolve_filters};
 use indexmap::IndexMap;
 use simd_json::{OwnedValue, base::ValueAsObject};
 use std::collections::HashMap as StdHashMap;
 
-use crate::aggregation::calendar::CalendarUnit;
+use crate::aggregation::{calculate, calendar::CalendarUnit};
 //max steps in edge path, each step can multipyly the docs reached
 const MAX_PATH_STEPS: usize = 3;
 /// Groups when the request gives no `size`.
@@ -23,7 +26,8 @@ const DEFAULT_TERMS_SIZE: usize = 10;
 /// Largest `size` a request may ask for.
 const MAX_TERMS_SIZE: usize = 100_000;
 pub(super) type Filters = StdHashMap<String, FieldQuery>;
-
+const DEFAULT_AUTO_BUCKETS: usize = 10;
+const MAX_AUTO_BUCKETS: usize = 10_000;
 pub(crate) struct PlannedRange {
     pub(crate) from: Option<f64>,
     pub(crate) to: Option<f64>,
@@ -56,6 +60,10 @@ pub(crate) enum MeasureSource {
     DistinctNumbers(XPathId),
     //relations
     DistinctTargets(usize),
+    Ordered {
+        value: XPathId,
+        by: XPathId,
+    },
 }
 /// A measure's own `filter` / `edge_filters`, compiled once and shared by every measure that
 /// asks for the same filter.
@@ -83,9 +91,20 @@ pub(crate) enum PlannedLevel {
         interval: f64,
         fill_empty: bool,
     },
+    AutoHistogram {
+        field: XPathId,
+        buckets: usize,
+        fill_empty: bool,
+    },
     DateHistogram {
         field: XPathId,
         unit: CalendarUnit,
+        timezone: Tz,
+        fill_empty: bool,
+    },
+    AutoDateHistogram {
+        field: XPathId,
+        buckets: usize,
         timezone: Tz,
         fill_empty: bool,
     },
@@ -132,6 +151,8 @@ pub struct AggregatePlan {
     pub(crate) group_by: Vec<String>,
     /// The measure names, in request order.
     pub(crate) names: Vec<String>,
+    pub(crate) calculations: Vec<calculate::PlannedCalc>,
+    pub(crate) subtotals:bool
 }
 
 impl AggregatePlan {
@@ -141,7 +162,7 @@ impl AggregatePlan {
         analyzers: &AnalyzerSet,
     ) -> Result<Self, CorelamoError> {
         let bad = |message: String| CorelamoError::InvalidData(message);
-
+        let calculations = calculate::compile_calcs(&cmd.calculations, &cmd.measures)?;
         // filters on the documents themselves
         let filters = match &cmd.filters {
             Some(raw_filters) if !raw_filters.is_empty() => {
@@ -223,6 +244,28 @@ impl AggregatePlan {
                         fill_empty: *fill_empty,
                     });
                 }
+                GroupLevel::AutoHistogram {
+                    field,
+                    buckets,
+                    fill_empty,
+                } => {
+                    let xpath = policy
+                        .field_by_path(field)
+                        .filter(|field_policy| {
+                            field_policy.kind.is_numeric() || field_policy.kind.is_date()
+                        })
+                        .ok_or_else(|| {
+                            bad(format!(
+                                "field '{field}' must be number or date to make histogram"
+                            ))
+                        })?
+                        .xpath(policy);
+                    groups.push(PlannedLevel::AutoHistogram {
+                        field: xpath,
+                        buckets: auto_bucket_count(*buckets, "group_by auto_histogram")?,
+                        fill_empty: *fill_empty,
+                    });
+                }
                 GroupLevel::DateHistogram {
                     field,
                     interval,
@@ -250,6 +293,34 @@ impl AggregatePlan {
                     groups.push(PlannedLevel::DateHistogram {
                         field: xpath,
                         unit,
+                        timezone,
+                        fill_empty: *fill_empty,
+                    });
+                }
+                GroupLevel::AutoDateHistogram {
+                    field,
+                    buckets,
+                    timezone,
+                    fill_empty,
+                } => {
+                    let xpath = policy
+                        .field_by_path(field)
+                        .filter(|field_policy| field_policy.kind.is_date())
+                        .ok_or_else(|| {
+                            bad(format!(
+                                "field '{field}' must be a date to make a date histogram"
+                            ))
+                        })?
+                        .xpath(policy);
+                    let time_zone_name = timezone.as_deref().unwrap_or("UTC");
+                    let timezone = time_zone_name.parse::<Tz>().map_err(|_unknown_zone| {
+                        bad(format!(
+                            "time zone '{time_zone_name}' is not known, e.g. 'Europe/Riga'"
+                        ))
+                    })?;
+                    groups.push(PlannedLevel::AutoDateHistogram {
+                        field: xpath,
+                        buckets: auto_bucket_count(*buckets, "group_by auto_date_histogram")?,
                         timezone,
                         fill_empty: *fill_empty,
                     });
@@ -361,6 +432,66 @@ impl AggregatePlan {
                         other: *other,
                     });
                 }
+                GroupLevel::DateRange { field, ranges } => {
+                    let field_policy = policy
+                        .field_by_path(field)
+                        .filter(|field_policy| field_policy.kind.is_date())
+                        .ok_or_else(|| {
+                            bad(format!(
+                                "group_by date_range: '{field}' must be a date field"
+                            ))
+                        })?;
+                    let date_format = field_policy.date_format.as_deref().unwrap_or("YYYY-MM-DD");
+                    if ranges.is_empty() {
+                        return Err(bad(format!(
+                            "group_by date_range on '{field}': needs at least one range"
+                        )));
+                    }
+                    let to_millis = |position: usize,
+                                     raw: &Option<String>|
+                     -> Result<Option<f64>, CorelamoError> {
+                        raw.as_deref()
+                            .map(|date| {
+                                datetimes::parse_date(date, date_format)
+                    .map(|millis| millis as f64)
+                    .map_err(|reason| bad(format!(
+                        "group_by date_range on '{field}': range {position}: {reason}"
+                    )))
+                            })
+                            .transpose()
+                    };
+                    let mut planned_ranges = Vec::with_capacity(ranges.len());
+                    for (position, range) in ranges.iter().enumerate() {
+                        let (from, to) = (
+                            to_millis(position, &range.from)?,
+                            to_millis(position, &range.to)?,
+                        );
+                        if from.is_none() && to.is_none() {
+                            return Err(bad(format!(
+                                "group_by date_range on '{field}': range {position} needs 'from' or 'to'"
+                            )));
+                        }
+                        if let (Some(from), Some(to)) = (from, to)
+                            && from >= to
+                        {
+                            return Err(bad(format!(
+                                "group_by date_range on '{field}': range {position} has 'from' >= 'to'"
+                            )));
+                        }
+                        let label = range.label.clone().unwrap_or_else(|| {
+                            format!(
+                                "{}..{}",
+                                range.from.as_deref().unwrap_or("*"),
+                                range.to.as_deref().unwrap_or("*")
+                            )
+                        });
+                        planned_ranges.push(PlannedRange { from, to, label });
+                    }
+                    groups.push(PlannedLevel::Range {
+                        field: field_policy.xpath(policy),
+                        ranges: planned_ranges,
+                    });
+                }
             }
         }
 
@@ -422,10 +553,14 @@ impl AggregatePlan {
                         )?)
                     }
                 }
-                MeasureSpec::Median(_)
-                | MeasureSpec::Percentile(_)
-                | MeasureSpec::First(_)
-                | MeasureSpec::Last(_) => {
+                MeasureSpec::First(ordered) | MeasureSpec::Last(ordered) => {
+                    let context = format!("measure '{name}'");
+                    MeasureSource::Ordered {
+                        value: number_or_date_xpath(policy, &ordered.field, &context)?,
+                        by: number_or_date_xpath(policy, &ordered.by, &context)?,
+                    }
+                }
+                MeasureSpec::Median(_) | MeasureSpec::Percentile(_) => {
                     return Err(bad(format!("measure '{name}': not supported yet")));
                 }
             };
@@ -456,6 +591,12 @@ impl AggregatePlan {
         }
 
         let group_by = cmd.group_by.iter().map(level_name).collect();
+        let names = cmd
+            .measures
+            .keys()
+            .cloned()
+            .chain(calculations.iter().map(|planned_calc| planned_calc.name.clone()))
+            .collect();
         Ok(Self {
             filters,
             relations,
@@ -463,7 +604,9 @@ impl AggregatePlan {
             measures,
             measure_filters,
             group_by,
-            names: cmd.measures.keys().cloned().collect(),
+            names,
+            calculations,
+            subtotals:cmd.totals.subtotals
         })
     }
 }
@@ -479,9 +622,12 @@ fn level_name(level: &GroupLevel) -> String {
             format!("{}/{field}", step_names.join("/"))
         }
         GroupLevel::Histogram { field, .. }
+        | GroupLevel::AutoHistogram { field, .. }
         | GroupLevel::DateHistogram { field, .. }
+        | GroupLevel::AutoDateHistogram { field, .. }
         | GroupLevel::Range { field, .. }
-        | GroupLevel::Terms { field, .. } => field.clone(),
+        | GroupLevel::Terms { field, .. }
+        | GroupLevel::DateRange { field, .. } => field.clone(),
         GroupLevel::Segments(_) => "segment".to_owned(),
     }
 }
@@ -660,4 +806,28 @@ fn level_order(
             direction: direction.unwrap_or(SortDirection::Desc),
         },
     })
+}
+fn number_or_date_xpath(
+    policy: &IndexPolicy,
+    field: &str,
+    context: &str,
+) -> Result<XPathId, CorelamoError> {
+    Ok(policy
+        .field_by_path(field)
+        .filter(|field_policy| field_policy.kind.is_numeric() || field_policy.kind.is_date())
+        .ok_or_else(|| {
+            CorelamoError::InvalidData(format!(
+                "{context}: '{field}' is not a number or date field"
+            ))
+        })?
+        .xpath(policy))
+}
+fn auto_bucket_count(buckets: Option<usize>, context: &str) -> Result<usize, CorelamoError> {
+    let buckets = buckets.unwrap_or(DEFAULT_AUTO_BUCKETS);
+    if buckets == 0 || buckets > MAX_AUTO_BUCKETS {
+        return Err(CorelamoError::InvalidData(format!(
+            "{context}: buckets must be 1 to {MAX_AUTO_BUCKETS}"
+        )));
+    }
+    Ok(buckets)
 }

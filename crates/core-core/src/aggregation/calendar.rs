@@ -26,6 +26,15 @@ impl CalendarUnit {
             _ => None,
         }
     }
+    pub(crate) const fn to_json(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Week => "week",
+            Self::Month => "month",
+            Self::Quarter => "quarter",
+            Self::Year => "year",
+        }
+    }
 }
 
 /// Which bucket a date falls into: consecutive buckets have consecutive indexes.
