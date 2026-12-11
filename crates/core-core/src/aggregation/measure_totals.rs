@@ -36,17 +36,18 @@ impl CompensatedSum {
 /// One document's values of one measure's field, summed up so a group can take them in.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DocumentValues {
-    /// the first value: what sum and avg use (one number per document)
+    /// does this measure take in the document at all (false when the measure's filter rejects it)
+    pub(crate) counted: bool,
     pub(crate) first: Option<f64>,
     pub(crate) minimum: f64,
     pub(crate) maximum: f64,
-    /// how many values the document has (array elements)
     pub(crate) value_count: u64,
 }
 
 impl DocumentValues {
     pub(crate) fn of(values: impl Iterator<Item = f64>) -> Self {
         let mut summary = Self {
+            counted: true,
             first: None,
             minimum: f64::INFINITY,
             maximum: f64::NEG_INFINITY,
@@ -64,7 +65,8 @@ impl DocumentValues {
 /// Round 2, per shard: partial measures for one group (sums and counts, so shards add up).
 #[derive(Clone, Default)]
 pub struct MeasureTotals {
-    documents: u64,
+    /// per measure: documents it took in (all of the group's, or only those passing its filter)
+    document_counts: Vec<u64>,
     value_counts: Vec<u64>,
     value_sums: Vec<CompensatedSum>,
     minimums: Vec<f64>,
@@ -75,6 +77,7 @@ pub struct MeasureTotals {
 
 impl MeasureTotals {
     fn grow_to(&mut self, measure_count: usize) {
+        self.document_counts.resize(measure_count, 0);
         self.value_counts.resize(measure_count, 0);
         self.value_sums
             .resize(measure_count, CompensatedSum::default());
@@ -84,8 +87,11 @@ impl MeasureTotals {
     }
     pub(crate) fn add_document(&mut self, document_values: &[DocumentValues]) {
         self.grow_to(document_values.len());
-        self.documents += 1;
         for (position, values) in document_values.iter().enumerate() {
+            if !values.counted {
+                continue;
+            }
+            self.document_counts[position] += 1;
             let Some(first) = values.first else { continue };
             self.value_counts[position] += 1;
             self.value_sums[position].add(first);
@@ -97,13 +103,14 @@ impl MeasureTotals {
 
     pub(crate) fn merge(&mut self, other: Self) {
         self.grow_to(other.value_counts.len().max(self.value_counts.len()));
-        self.documents += other.documents;
+
         for position in 0..other.value_counts.len() {
             self.value_counts[position] += other.value_counts[position];
             self.value_sums[position].merge(other.value_sums[position]);
             self.minimums[position] = self.minimums[position].min(other.minimums[position]);
             self.maximums[position] = self.maximums[position].max(other.maximums[position]);
             self.row_counts[position] += other.row_counts[position];
+            self.document_counts[position] += other.document_counts[position];
         }
     }
 
@@ -112,7 +119,7 @@ impl MeasureTotals {
         plan.measures
             .iter()
             .enumerate()
-            .map(|(measure_position, (spec, source))| {
+            .map(|(measure_position, planned_measure)| {
                 let value_count = self
                     .value_counts
                     .get(measure_position)
@@ -122,16 +129,21 @@ impl MeasureTotals {
                     .value_sums
                     .get(measure_position)
                     .map_or(0.0, |sum| sum.value());
-                match (spec, source) {
+                let document_count = self
+                    .document_counts
+                    .get(measure_position)
+                    .copied()
+                    .unwrap_or(0);
+                match (&planned_measure.spec, &planned_measure.source) {
                     (MeasureSpec::Count(_), MeasureSource::Documents) => {
-                        MeasureValue::Count(self.documents)
+                        MeasureValue::Count(document_count)
                     }
                     (MeasureSpec::Count(_), _) => MeasureValue::Count(value_count),
                     (MeasureSpec::CountRows(_), _) => MeasureValue::Count(
                         self.row_counts.get(measure_position).copied().unwrap_or(0),
                     ),
                     (MeasureSpec::CountMissing(_), _) => {
-                        MeasureValue::Count(self.documents - value_count)
+                        MeasureValue::Count(document_count - value_count)
                     }
                     _ if value_count == 0 => MeasureValue::Empty, // min, max, sum, avg of an empty group: null
                     (MeasureSpec::Sum(_), _) => MeasureValue::Number(value_sum),

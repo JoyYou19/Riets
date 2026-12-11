@@ -1,3 +1,4 @@
+use ahash::{HashMap, HashMapExt};
 use chrono_tz::Tz;
 use core_index::{
     analyzer::AnalyzerSet,
@@ -6,7 +7,7 @@ use core_index::{
 };
 use core_protocol::{
     command_response_definitions::{
-        AggregateCommand, EdgeDirection, EdgeStep, GroupLevel, MeasureSpec,
+        AggregateCommand, EdgeDirection, EdgeStep, GroupLevel, Measure, MeasureSpec,
     },
     errors::CorelamoError,
 };
@@ -38,9 +39,10 @@ pub(crate) struct PlannedStep {
 //edge path the request follows in a group by level or edge filter
 pub(crate) struct PlannedRelation {
     pub(crate) steps: Vec<PlannedStep>,
-    /// From `edge_filters`: keep a document only if one of the documents at the end of this
-    /// path passes these. `None`: no filter through this path.
     pub(crate) target_filters: Option<Filters>,
+    /// Used only by a measure's `edge_filters`: it never removes documents from the request,
+    /// it only decides which documents that measure counts.
+    pub(crate) for_measure: bool,
 }
 pub(crate) enum MeasureSource {
     /// count of documents ("*")
@@ -50,7 +52,20 @@ pub(crate) enum MeasureSource {
     /// rows of a struct array field (count_rows / count_missing only)
     ArrayRows(XPathId),
 }
+/// A measure's own `filter` / `edge_filters`, compiled once and shared by every measure that
+/// asks for the same filter.
+pub(crate) struct MeasureFilter {
+    pub(crate) filters: Option<Filters>,
+    /// Positions in `plan.relations` (each `for_measure`, each with `target_filters`).
+    pub(crate) relations: Vec<usize>,
+}
 
+pub(crate) struct PlannedMeasure {
+    pub(crate) spec: MeasureSpec,
+    pub(crate) source: MeasureSource,
+    /// Position in `plan.measure_filters`. None = the measure counts every document of its group.
+    pub(crate) filter: Option<usize>,
+}
 pub(crate) enum PlannedLevel {
     /// Follow edges of `relations[relation]`, then group by `field` of the documents reached.
     Edges {
@@ -90,7 +105,9 @@ pub struct AggregatePlan {
     pub(crate) relations: Vec<PlannedRelation>,
     /// One per group_by entry, in request order.
     pub(crate) groups: Vec<PlannedLevel>,
-    pub(crate) measures: Vec<(MeasureSpec, MeasureSource)>,
+    pub(crate) measures: Vec<PlannedMeasure>,
+    //distinct measure filters
+    pub(crate) measure_filters: Vec<MeasureFilter>,
     /// A name per group_by entry, used as the key in the response.
     pub(crate) group_by: Vec<String>,
     /// The measure names, in request order.
@@ -287,13 +304,17 @@ impl AggregatePlan {
         }
 
         let mut measures = Vec::with_capacity(cmd.measures.len());
-        for (name, spec) in &cmd.measures {
-            let source = match spec {
+        let mut measure_filters: Vec<MeasureFilter> = Vec::new();
+        // the same filter written twice is compiled once
+        let mut measure_filter_position_by_key: HashMap<String, usize> = HashMap::new();
+        for (name, measure) in &cmd.measures {
+            let source = match &measure.spec {
                 MeasureSpec::Count(field) if field == "*" => MeasureSource::Documents,
                 // a struct array: count its rows (must come before the number-field arm)
                 MeasureSpec::CountRows(field) | MeasureSpec::CountMissing(field)
                     if policy.field_by_path(field).is_some_and(|field_policy| {
-                        field_policy.kind == FieldKind::Struct && field_policy.repeated
+                        field_policy.repeated
+                            && (field_policy.kind == FieldKind::Struct || field_policy.row_keyed)
                     }) =>
                 {
                     let field_policy = policy
@@ -326,7 +347,29 @@ impl AggregatePlan {
                     return Err(bad(format!("measure '{name}': not supported yet")));
                 }
             };
-            measures.push((spec.clone(), source));
+            let filter = match measure_filter_key(measure) {
+                None => None,
+                Some(key) => Some(match measure_filter_position_by_key.get(&key) {
+                    Some(&position) => position,
+                    None => {
+                        let compiled = compile_measure_filter(
+                            name,
+                            measure,
+                            &mut relations,
+                            policy,
+                            analyzers,
+                        )?;
+                        measure_filters.push(compiled);
+                        measure_filter_position_by_key.insert(key, measure_filters.len() - 1);
+                        measure_filters.len() - 1
+                    }
+                }),
+            };
+            measures.push(PlannedMeasure {
+                spec: measure.spec.clone(),
+                source,
+                filter,
+            });
         }
 
         let group_by = cmd.group_by.iter().map(level_name).collect();
@@ -335,6 +378,7 @@ impl AggregatePlan {
             relations,
             groups,
             measures,
+            measure_filters,
             group_by,
             names: cmd.measures.keys().cloned().collect(),
         })
@@ -402,12 +446,16 @@ fn path_name(steps: &[PlannedStep]) -> String {
 
 /// Position of the path `steps` in `relations`, adding it the first time it's used.
 fn relation_index(relations: &mut Vec<PlannedRelation>, steps: Vec<PlannedStep>) -> usize {
-    if let Some(existing) = relations.iter().position(|planned| planned.steps == steps) {
+    if let Some(existing) = relations
+        .iter()
+        .position(|planned| !planned.for_measure && planned.steps == steps)
+    {
         return existing;
     }
     relations.push(PlannedRelation {
         steps,
         target_filters: None,
+        for_measure: false,
     });
     relations.len() - 1
 }
@@ -439,4 +487,70 @@ fn exact_text_xpath(
                 "{context} on '{field}': the field needs $exact (add it to the policy and reindex)"
             ))
         })
+}
+/// Text that is the same for two equal measure filters. None = the measure has no filter.
+fn measure_filter_key(measure: &Measure) -> Option<String> {
+    if measure.filter.is_none() && measure.edge_filters.is_empty() {
+        return None;
+    }
+    let mut key = measure
+        .filter
+        .as_ref()
+        .map(|filter| simd_json::to_string(filter).unwrap_or_default())
+        .unwrap_or_default();
+    for edge_filter in &measure.edge_filters {
+        for step in &edge_filter.path {
+            key.push('|');
+            key.push_str(&step_name(&step.relation, step.direction));
+        }
+        key.push('=');
+        key.push_str(&simd_json::to_string(&edge_filter.where_filters).unwrap_or_default());
+    }
+    Some(key)
+}
+
+fn compile_measure_filter(
+    measure_name: &str,
+    measure: &Measure,
+    relations: &mut Vec<PlannedRelation>,
+    policy: &IndexPolicy,
+    analyzers: &AnalyzerSet,
+) -> Result<MeasureFilter, CorelamoError> {
+    let context = format!("measure '{measure_name}'");
+    let filters = match &measure.filter {
+        Some(raw_filters) if raw_filters.is_empty() => {
+            return Err(CorelamoError::InvalidData(format!(
+                "{context}: filter is empty"
+            )));
+        }
+        Some(raw_filters) => Some(resolve_filters(raw_filters, analyzers, policy, true)?),
+        None => None,
+    };
+    let mut measure_relations = Vec::with_capacity(measure.edge_filters.len());
+    let mut filtered_paths: Vec<Vec<PlannedStep>> = Vec::new();
+    for edge_filter in &measure.edge_filters {
+        let steps = planned_steps(&edge_filter.path, &format!("{context} edge_filters"))?;
+        if filtered_paths.contains(&steps) {
+            return Err(CorelamoError::InvalidData(format!(
+                "{context}: '{}' is filtered twice; put both conditions in one 'where'",
+                path_name(&steps)
+            )));
+        }
+        filtered_paths.push(steps.clone());
+        relations.push(PlannedRelation {
+            steps,
+            target_filters: Some(resolve_filters(
+                &edge_filter.where_filters,
+                analyzers,
+                policy,
+                true,
+            )?),
+            for_measure: true,
+        });
+        measure_relations.push(relations.len() - 1);
+    }
+    Ok(MeasureFilter {
+        filters,
+        relations: measure_relations,
+    })
 }

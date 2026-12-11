@@ -144,7 +144,7 @@ pub fn fact_part(
     let measure_pair_lists: Vec<Option<MeasurePairs>> = plan
         .measures
         .iter()
-        .map(|(_, source)| match *source {
+        .map(|planned_measure| match planned_measure.source {
             MeasureSource::Documents => None,
             MeasureSource::Values(xpath) => Some(MeasurePairs::Values(field_value_pairs(
                 snapshot, xpath, &documents,
@@ -229,7 +229,20 @@ pub fn fact_part(
             _ => None,
         })
         .collect();
-
+    // per measure filter: this shard's documents that pass its `filter` (None = it has no `filter`,
+    // only edge_filters). Evaluated once per shard, shared by every measure using that filter.
+    let measure_filter_documents: Vec<Option<RoaringTreemap>> = plan
+        .measure_filters
+        .iter()
+        .map(|measure_filter| {
+            measure_filter
+                .filters
+                .as_ref()
+                .map(|filters| docs_or_all(snapshot, analyzer, Some(filters)))
+        })
+        .collect();
+    // per measure filter: does the current document pass it (reused for every document)
+    let mut measure_filter_passes: Vec<bool> = vec![true; plan.measure_filters.len()];
     // buffers reused for every document: no allocation per document
     let mut fact_part = FactPart::default();
     fact_part.documents_per_label = plan
@@ -257,9 +270,14 @@ pub fn fact_part(
         }
 
         // edge filter: at least one edge of that type must reach an allowed target
-        for (target_numbers, allowed_targets) in
-            target_numbers_per_relation.iter().zip(&dimensions.allowed)
+        for ((target_numbers, allowed_targets), planned_relation) in target_numbers_per_relation
+            .iter()
+            .zip(&dimensions.allowed)
+            .zip(&plan.relations)
         {
+            if planned_relation.for_measure {
+                continue; // a measure's own edge filter: handled per measure below
+            }
             if let Some(allowed_targets) = allowed_targets
                 && !target_numbers
                     .iter()
@@ -268,16 +286,50 @@ pub fn fact_part(
                 continue 'documents;
             }
         }
+        // measure filters: never drop the document, only decide which measures count it
+        for ((passes, measure_filter), filter_documents) in measure_filter_passes
+            .iter_mut()
+            .zip(&plan.measure_filters)
+            .zip(&measure_filter_documents)
+        {
+            let passes_own_filter = filter_documents
+                .as_ref()
+                .is_none_or(|passing_documents| passing_documents.contains(document));
+            // every edge filter of the measure: at least one edge reaches an allowed target
+            let passes_edge_filters = measure_filter.relations.iter().all(|&relation| {
+                let Some(allowed_targets) =
+                    dimensions.allowed.get(relation).and_then(Option::as_ref)
+                else {
+                    return true;
+                };
+                target_numbers_per_relation
+                    .get(relation)
+                    .is_some_and(|target_numbers| {
+                        target_numbers
+                            .iter()
+                            .any(|target_number| allowed_targets.contains(target_number))
+                    })
+            });
+            *passes = passes_own_filter && passes_edge_filters;
+        }
 
-        for (values, measure_cursor) in document_values.iter_mut().zip(&mut measure_cursors) {
+        for ((values, measure_cursor), planned_measure) in document_values
+            .iter_mut()
+            .zip(&mut measure_cursors)
+            .zip(&plan.measures)
+        {
             *values = match measure_cursor {
-                None => DocumentValues::default(),
+                None => DocumentValues {
+                    counted: true,
+                    ..DocumentValues::default()
+                },
                 Some(MeasureCursor::Values(cursor)) => {
                     DocumentValues::of(cursor.take(document).iter().map(|pair| pair.1))
                 }
                 Some(MeasureCursor::RowCounts(cursor)) => {
                     let rows = cursor.take(document).first().map_or(0, |pair| pair.1);
                     DocumentValues {
+                        counted: true,
                         first: (rows > 0).then_some(rows as f64),
                         minimum: rows as f64,
                         maximum: rows as f64,
@@ -285,6 +337,13 @@ pub fn fact_part(
                     }
                 }
             };
+            // read the cursor first either way, so it stays in step with the documents
+            if planned_measure
+                .filter
+                .is_some_and(|filter_position| !measure_filter_passes[filter_position])
+            {
+                *values = DocumentValues::default();
+            }
         }
         fact_part.total.add_document(&document_values);
         let mut outside_top_only = false;

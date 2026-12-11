@@ -143,12 +143,12 @@ fn index_arrays(
             flatten_scalar_array(array_field, field, parts, policy);
             continue;
         }
-        let array_xpath=field.xpath(policy);
+        let array_xpath = field.xpath(policy);
         // struct (or repeated numeric/bool) -> row-keyed
         for (element_index, element) in array_field.elements.iter().enumerate() {
             let row_id = allocator.alloc();
             let position = u32::try_from(element_index).unwrap_or(u32::MAX);
-            let mut row = ArrayRow::new(row_id, array_xpath,parent_row, position);
+            let mut row = ArrayRow::new(row_id, array_xpath, parent_row, position);
             index_leaves(
                 &element.leaves,
                 &mut row.parts,
@@ -156,15 +156,18 @@ fn index_arrays(
                 &mut row.bool_points,
                 policy,
             );
+            // rows of lists inside this row: allocated after it, so they go in after it
+            let mut nested_rows = Vec::new();
             index_arrays(
                 &element.arrays,
                 Some(row_id),
                 &mut row.parts,
-                rows,
+                &mut nested_rows,
                 policy,
                 allocator,
             );
             rows.push(row);
+            rows.extend(nested_rows);
         }
     }
 }
