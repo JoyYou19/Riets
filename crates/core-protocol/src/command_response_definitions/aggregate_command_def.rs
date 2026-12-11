@@ -23,6 +23,12 @@ pub enum GroupLevel {
         #[serde(default)]
         fill_empty: bool,
     },
+    AutoHistogram {
+        field: String,
+        buckets: Option<usize>,
+        #[serde(default)]
+        fill_empty: bool,
+    },
     DateHistogram {
         field: String,
         interval: String,
@@ -30,6 +36,14 @@ pub enum GroupLevel {
         #[serde(default)]
         fill_empty: bool,
     },
+    AutoDateHistogram {
+        field: String,
+        buckets: Option<usize>,
+        timezone: Option<String>,
+        #[serde(default)]
+        fill_empty: bool,
+    },
+
     Range {
         field: String,
         ranges: Vec<RangeSpec>,
@@ -40,6 +54,10 @@ pub enum GroupLevel {
         field: String,
         order: Option<OrderSpec>,
         min_count: Option<u64>,
+    },
+    DateRange {
+        field: String,
+        ranges: Vec<DateRangeSpec>,
     },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -70,6 +88,53 @@ pub struct RangeSpec {
     pub label: Option<String>, // name in the response; None = make one like "5–7"
 }
 /// One step of an edge path: the relationship type to follow.
+///
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DateRangeSpec {
+    /// included; in the field's $format, e.g. "2025-01-01"
+    pub from: Option<String>,
+    /// not included
+    pub to: Option<String>,
+    pub label: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasureSpec {
+    Count(String),
+    Sum(String),
+    Avg(String),
+    Min(String),
+    Max(String),
+    CountRows(String),
+    CountMissing(String),
+    DistinctCount(DistinctCountSpec),
+    Median(String),
+    Percentile(PercentileSpec),
+    First(OrderedValueSpec),
+    Last(OrderedValueSpec),
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PercentileSpec {
+    pub field: String,
+    /// 0 to 100
+    pub percent: f64,
+}
+/// `first` / `last`: the value of `field` at the earliest / latest `by`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderedValueSpec {
+    pub field: String,
+    pub by: String,
+}
+/// `distinct_count`: a field's name, or a path whose end documents are counted.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum DistinctCountSpec {
+    Field(String),
+    Connected(ConnectedDocuments),
+}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EdgeStep {
@@ -100,25 +165,7 @@ pub struct AggregateCommand {
     pub measures: IndexMap<String, Measure>,
     pub restrict: Option<GraphWalkSpec>,
 }
-
 impl Command for AggregateCommand {}
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MeasureSpec {
-    Count(String),
-    Sum(String),
-    Avg(String),
-    Min(String),
-    Max(String),
-    CountRows(String),
-    CountMissing(String),
-    DistinctCount(DistinctCountSpec),
-    Median(String),
-    Percentile(PercentileSpec),
-    First(OrderedValueSpec),
-    Last(OrderedValueSpec),
-    
-}
 #[derive(Debug, Clone)]
 pub struct Measure {
     pub spec: MeasureSpec,
@@ -178,47 +225,30 @@ impl<'de> Deserialize<'de> for Measure {
         })
     }
 }
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PercentileSpec {
-    pub field: String,
-    /// 0 to 100
-    pub percent: f64,
-}
-
-/// `first` / `last`: the value of `field` at the earliest / latest `by`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrderedValueSpec {
-    pub field: String,
-    pub by: String,
-}
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MeasureValue {
     Count(u64),
     Number(f64),
     Empty,
 }
-
-/// `distinct_count`: a field's name, or a path whose end documents are counted.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-pub enum DistinctCountSpec{
-    Field(String),
-    Connected(ConnectedDocuments)
-}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectedDocuments {
     pub path: Vec<EdgeStep>,
+}
+//interval for auto
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChosenInterval {
+    Number(f64),
+    Calendar(String),
 }
 pub struct AggregateResponse {
     pub group_by: Vec<String>,
     pub measures: Vec<String>,
     pub groups: Vec<(Vec<Option<String>>, Vec<MeasureValue>)>,
     pub total: Vec<MeasureValue>,
+    pub intervals: Vec<(String, ChosenInterval)>,
 }
-
 impl AggregateResponse {
     fn values(&self, values: &[MeasureValue]) -> OwnedValue {
         let mut o = Object::new();
@@ -258,6 +288,17 @@ impl ResponseData for AggregateResponse {
             })
             .collect();
         let mut out = Object::new();
+        if !self.intervals.is_empty() {
+            let mut intervals = Object::new();
+            for (level_key, interval) in &self.intervals {
+                let value = match interval {
+                    ChosenInterval::Number(number) => OwnedValue::from(*number),
+                    ChosenInterval::Calendar(unit) => OwnedValue::from(unit.clone()),
+                };
+                intervals.insert(level_key.clone().into(), value);
+            }
+            out.insert("intervals".into(), OwnedValue::from(intervals));
+        }
         out.insert("groups".into(), OwnedValue::from(groups));
         out.insert("total".into(), self.values(&self.total));
         Ok(OwnedValue::from(out))

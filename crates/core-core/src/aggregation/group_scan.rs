@@ -22,14 +22,22 @@ enum MeasurePairs {
     RowCounts(Vec<(DocId, u64)>),
     Distinct(Vec<(DocId, u64)>),
     Targets(usize),
+    Ordered {
+        values: Vec<(DocId, f64)>,
+        by: Vec<(DocId, f64)>,
+    },
 }
 enum MeasureCursor<'pairs> {
     Values(Cursor<'pairs, f64>),
     RowCounts(Cursor<'pairs, u64>),
     Distinct(Cursor<'pairs, u64>),
     Targets(usize),
+    Ordered {
+        values: Cursor<'pairs, f64>,
+        by: Cursor<'pairs, f64>,
+    },
 }
-fn text_ahasher() -> ahash::RandomState {
+const fn text_ahasher() -> ahash::RandomState {
     ahash::RandomState::with_seeds(0x5eed_0001, 0x5eed_0002, 0x5eed_0003, 0x5eed_0004)
 }
 /// distinct_count of a text field: (document, hash of each exact value), sorted, repeats removed.
@@ -228,6 +236,10 @@ pub fn fact_part(
                 distinct_text_pairs(snapshot, xpath, &documents),
             )),
             MeasureSource::DistinctTargets(relation) => Some(MeasurePairs::Targets(relation)),
+            MeasureSource::Ordered { value, by } => Some(MeasurePairs::Ordered {
+                values: field_value_pairs(snapshot, value, &documents),
+                by: field_value_pairs(snapshot, by, &documents),
+            }),
         })
         .collect();
     let mut measure_cursors: Vec<Option<MeasureCursor<'_>>> = measure_pair_lists
@@ -240,6 +252,10 @@ pub fn fact_part(
                 }
                 MeasurePairs::Distinct(pairs) => MeasureCursor::Distinct(Cursor::new(pairs)),
                 MeasurePairs::Targets(relation) => MeasureCursor::Targets(*relation),
+                MeasurePairs::Ordered { values, by } => MeasureCursor::Ordered {
+                    values: Cursor::new(values),
+                    by: Cursor::new(by),
+                },
             })
         })
         .collect();
@@ -275,6 +291,8 @@ pub fn fact_part(
         .map(|planned_level| match planned_level {
             PlannedLevel::Histogram { field, .. }
             | PlannedLevel::DateHistogram { field, .. }
+            | PlannedLevel::AutoHistogram { field, .. }
+            | PlannedLevel::AutoDateHistogram { field, .. }
             | PlannedLevel::Range { field, .. } => {
                 Some(field_value_pairs(snapshot, *field, &documents))
             }
@@ -414,6 +432,7 @@ pub fn fact_part(
                         minimum: rows as f64,
                         maximum: rows as f64,
                         value_count: rows,
+                        ordered: None,
                     }
                 }
                 Some(MeasureCursor::Distinct(cursor)) => {
@@ -440,6 +459,15 @@ pub fn fact_part(
                         ..DocumentValues::default()
                     }
                 }
+                Some(MeasureCursor::Ordered { values, by }) => {
+                    let document_value = values.take(document).first().map(|pair| pair.1);
+                    let document_by = by.take(document).first().map(|pair| pair.1);
+                    DocumentValues {
+                        counted: true,
+                        ordered: document_by.zip(document_value),
+                        ..DocumentValues::default()
+                    }
+                }
             };
             // read the cursor first either way, so it stays in step with the documents
             if planned_measure
@@ -450,7 +478,9 @@ pub fn fact_part(
                 document_distinct_values.clear();
             }
         }
-        fact_part.total.add_document(&document_values,&distinct_values);
+        fact_part
+            .total
+            .add_document(&document_values, &distinct_values);
         let mut outside_top_only = false;
         // this document's label numbers per level
         for (
@@ -491,7 +521,7 @@ pub fn fact_part(
                     }
                 }
                 (
-                    PlannedLevel::Histogram { .. },
+                    PlannedLevel::Histogram { .. } | PlannedLevel::AutoHistogram { .. },
                     BucketRule::Histogram {
                         first_bucket,
                         interval,
@@ -508,7 +538,7 @@ pub fn fact_part(
                     }
                 }
                 (
-                    PlannedLevel::DateHistogram { .. },
+                    PlannedLevel::DateHistogram { .. } | PlannedLevel::AutoDateHistogram { .. },
                     BucketRule::DateHistogram {
                         first_bucket,
                         unit,
@@ -607,7 +637,7 @@ pub fn fact_part(
                 .groups
                 .entry(*group_code)
                 .or_default()
-                .add_document(&document_values,&distinct_values);
+                .add_document(&document_values, &distinct_values);
         }
     }
     fact_part

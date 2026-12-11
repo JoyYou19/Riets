@@ -1,5 +1,3 @@
-use std::char::MAX;
-
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_index::{
     analyzer::Analyzer,
@@ -33,7 +31,7 @@ pub mod measure_totals;
 pub mod plan;
 type Key = Vec<Option<String>>;
 const MAX_GROUPS: usize = 10_000;
-const MAX_DISTINCT_VALUES:usize=1_000_000;
+const MAX_DISTINCT_VALUES: usize = 1_000_000;
 pub fn finish(
     plan: &AggregatePlan,
     dimensions: &Dimensions,
@@ -180,8 +178,10 @@ pub fn finish(
             .or_default()
             .merge(group_totals);
     }
-    if total.largest_distinct_set() > MAX_DISTINCT_VALUES{
-        return Err(CorelamoError::InvalidData(format!("distinct_count would keep more than {MAX_DISTINCT_VALUES} values; narrow the filters")));
+    if total.largest_distinct_set() > MAX_DISTINCT_VALUES {
+        return Err(CorelamoError::InvalidData(format!(
+            "distinct_count would keep more than {MAX_DISTINCT_VALUES} values; narrow the filters"
+        )));
     }
     // fill_empty: every bucket between the first and the last, for each combination of the other
     // levels' labels that has data. Label 0 (blank) is never filled.
@@ -192,6 +192,12 @@ pub fn finish(
                 fill_empty: true,
                 ..
             } | PlannedLevel::DateHistogram {
+                fill_empty: true,
+                ..
+            } | PlannedLevel::AutoHistogram {
+                fill_empty: true,
+                ..
+            } | PlannedLevel::AutoDateHistogram {
                 fill_empty: true,
                 ..
             }
@@ -252,6 +258,16 @@ pub fn finish(
             })
             .collect(),
         total: total.finish(plan),
+        intervals: plan
+            .group_by
+            .iter()
+            .zip(&dimensions.chosen_intervals)
+            .filter_map(|(level_key, interval)| {
+                interval
+                    .clone()
+                    .map(|interval| (level_key.clone(), interval))
+            })
+            .collect(),
     })
 }
 

@@ -13,8 +13,8 @@ use core_index::{
     lsm::IndexSnapshot,
     types::{DocId, XPathId},
 };
+use core_protocol::command_response_definitions::ChosenInterval;
 use core_protocol::errors::CorelamoError;
-
 use roaring::RoaringTreemap;
 use simd_json::prelude::*;
 
@@ -135,6 +135,8 @@ pub struct Dimensions {
     /// per level: what its label number is multiplied by in a group code
     pub(crate) strides: Vec<u64>,
     too_many: bool,
+    /// per level: the interval an auto level picked (None for the others)
+    pub(crate) chosen_intervals: Vec<Option<ChosenInterval>>,
 }
 
 impl Dimensions {
@@ -235,34 +237,39 @@ impl Dimensions {
                         interval: *interval,
                     });
                 }
+                (PlannedLevel::AutoHistogram { buckets, .. }, ShardBucketInput::Bounds(bounds)) => {
+                    let interval = bounds.map_or(1.0, |(min_value, max_value)| {
+                        nice_interval(min_value, max_value, *buckets)
+                    });
+                    let (label_texts, rule) = histogram_rule(bounds, interval)?;
+                    out.names.push(label_texts);
+                    out.lookups.push(rule);
+                    out.chosen_intervals
+                        .push(Some(ChosenInterval::Number(interval)));
+                }
                 (
                     PlannedLevel::DateHistogram { unit, timezone, .. },
                     ShardBucketInput::Bounds(bounds),
                 ) => {
-                    let mut label_texts: Vec<Option<String>> = vec![None];
-                    let mut first_bucket: i64 = 0;
-                    if let Some((min_value, max_value)) = bounds
-                        && let (Some(first), Some(last)) = (
-                            calendar::bucket_index(min_value as i64, *unit, *timezone),
-                            calendar::bucket_index(max_value as i64, *unit, *timezone),
-                        )
-                    {
-                        if last - first + 1 > MAX_BUCKETS {
-                            return Err(CorelamoError::InvalidData(format!(
-                                "date histogram would have more than {MAX_BUCKETS} buckets; use a bigger interval"
-                            )));
-                        }
-                        first_bucket = first;
-                        for bucket in first..=last {
-                            label_texts.push(Some(calendar::bucket_label(bucket, *unit)));
-                        }
-                    }
+                    let (label_texts, rule) = date_histogram_rule(bounds, *unit, *timezone)?;
                     out.names.push(label_texts);
-                    out.lookups.push(BucketRule::DateHistogram {
-                        first_bucket,
-                        unit: *unit,
-                        timezone: *timezone,
+                    out.lookups.push(rule);
+                    out.chosen_intervals.push(None);
+                }
+                (
+                    PlannedLevel::AutoDateHistogram {
+                        buckets, timezone, ..
+                    },
+                    ShardBucketInput::Bounds(bounds),
+                ) => {
+                    let unit = bounds.map_or(CalendarUnit::Day, |(min_value, max_value)| {
+                        calendar_unit_for(min_value as i64, max_value as i64, *buckets, *timezone)
                     });
+                    let (label_texts, rule) = date_histogram_rule(bounds, unit, *timezone)?;
+                    out.names.push(label_texts);
+                    out.lookups.push(rule);
+                    out.chosen_intervals
+                        .push(Some(ChosenInterval::Calendar(unit.to_json().to_owned())));
                 }
                 (PlannedLevel::Segments { segments }, ShardBucketInput::Predefined) => {
                     let mut label_texts: Vec<Option<String>> = vec![None];
@@ -464,7 +471,10 @@ pub fn dimension_part(
                     .levels
                     .push(ShardBucketInput::Labels(labels_by_target));
             }
-            PlannedLevel::Histogram { field, .. } | PlannedLevel::DateHistogram { field, .. } => {
+            PlannedLevel::Histogram { field, .. }
+            | PlannedLevel::DateHistogram { field, .. }
+            | PlannedLevel::AutoDateHistogram { field, .. }
+            | PlannedLevel::AutoHistogram { field, .. } => {
                 let mut bounds: Option<(f64, f64)> = None;
                 snapshot.for_each_doc_value(*field, &mut |document, value| {
                     if filtered_documents
@@ -501,4 +511,105 @@ pub fn dimension_part(
         }
     }
     Ok(dimensions)
+}
+fn histogram_rule(
+    bounds: Option<(f64, f64)>,
+    interval: f64,
+) -> Result<(Vec<Option<String>>, BucketRule), CorelamoError> {
+    let mut label_texts: Vec<Option<String>> = vec![None];
+    let mut first_bucket: i64 = 0;
+    if let Some((min_value, max_value)) = bounds {
+        first_bucket = (min_value / interval).floor() as i64;
+        let last_bucket = (max_value / interval).floor() as i64;
+        if last_bucket - first_bucket + 1 > MAX_BUCKETS {
+            return Err(CorelamoError::InvalidData(format!(
+                "histogram would have more than {MAX_BUCKETS} buckets; use a bigger interval"
+            )));
+        }
+        for bucket in first_bucket..=last_bucket {
+            label_texts.push(Some((bucket as f64 * interval).to_string()));
+        }
+    }
+    Ok((
+        label_texts,
+        BucketRule::Histogram {
+            first_bucket,
+            interval,
+        },
+    ))
+}
+fn date_histogram_rule(
+    bounds: Option<(f64, f64)>,
+    unit: CalendarUnit,
+    timezone: Tz,
+) -> Result<(Vec<Option<String>>, BucketRule), CorelamoError> {
+    let mut label_texts: Vec<Option<String>> = vec![None];
+    let mut first_bucket: i64 = 0;
+    if let Some((min_value, max_value)) = bounds
+        && let (Some(first), Some(last)) = (
+            calendar::bucket_index(min_value as i64, unit, timezone),
+            calendar::bucket_index(max_value as i64, unit, timezone),
+        )
+    {
+        if last - first + 1 > MAX_BUCKETS {
+            return Err(CorelamoError::InvalidData(format!(
+                "date histogram would have more than {MAX_BUCKETS} buckets; use a bigger interval"
+            )));
+        }
+        first_bucket = first;
+        for bucket in first..=last {
+            label_texts.push(Some(calendar::bucket_label(bucket, unit)));
+        }
+    }
+    Ok((
+        label_texts,
+        BucketRule::DateHistogram {
+            first_bucket,
+            unit,
+            timezone,
+        },
+    ))
+}
+/// The smallest "nice" interval (1, 2 or 5 × a power of ten) that gives at most `buckets` buckets.
+/// hihi
+fn nice_interval(min_value: f64, max_value: f64, buckets: usize) -> f64 {
+    let span = max_value - min_value;
+    if !span.is_finite() || span <= 0.0 {
+        return 1.0; // one value, or every value the same: one bucket
+    }
+    let magnitude = 10f64.powf((span / buckets as f64).log10().floor());
+    let bucket_count =
+        |interval: f64| (max_value / interval).floor() - (min_value / interval).floor() + 1.0;
+    [1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
+        .into_iter()
+        .map(|multiplier| multiplier * magnitude)
+        .find(|&interval| bucket_count(interval) <= buckets as f64)
+        .unwrap_or(100.0 * magnitude)
+}
+
+/// The smallest calendar unit that gives at most `buckets` buckets; year if none does.
+fn calendar_unit_for(
+    first_millis: i64,
+    last_millis: i64,
+    buckets: usize,
+    timezone: Tz,
+) -> CalendarUnit {
+    [
+        CalendarUnit::Day,
+        CalendarUnit::Week,
+        CalendarUnit::Month,
+        CalendarUnit::Quarter,
+        CalendarUnit::Year,
+    ]
+    .into_iter()
+    .find(|&unit| {
+        match (
+            calendar::bucket_index(first_millis, unit, timezone),
+            calendar::bucket_index(last_millis, unit, timezone),
+        ) {
+            (Some(first), Some(last)) => last - first + 1 <= buckets as i64,
+            _ => false,
+        }
+    })
+    .unwrap_or(CalendarUnit::Year)
 }
