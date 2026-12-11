@@ -1,7 +1,7 @@
-//busu godigs sito izpipet palidzeja daudz AI viss diezgan saprotami bet basically samazina ram daudzumu 
-use std::{fmt, sync::Arc};
+//busu godigs sito izpipet palidzeja daudz AI viss diezgan saprotami bet basically samazina ram daudzumu
 use crate::types::{ARRAY_ROW_FLAG, DocId};
 use memmap2::Mmap;
+use std::{fmt, sync::Arc};
 mod sealed {
     pub trait Sealed {}
     impl Sealed for u32 {}
@@ -33,12 +33,11 @@ impl Word for u64 {
 #[cfg(target_endian = "big")]
 compile_error!("numeric columns are read in place from little-endian files");
 
-
 /// no heap: the OS pages it in on first use and can drop those pages under memory pressure.
 pub enum Column<T: Word> {
     /// in-memory segments
     Owned(Arc<[T]>),
-  
+
     Mapped {
         map: Arc<Mmap>,
         offset: usize,
@@ -161,15 +160,15 @@ impl<T: Word> fmt::Debug for Column<T> {
     }
 }
 
-#[derive(Debug,Default,Clone,Copy,PartialEq, Eq)]
-pub struct SlotMap{
-    pub first_doc_id:DocId,
-    pub doc_id_span:u64,
-    pub first_row_id:DocId,
-    pub row_id_span:u64 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SlotMap {
+    pub first_doc_id: DocId,
+    pub doc_id_span: u64,
+    pub first_row_id: DocId,
+    pub row_id_span: u64,
 }
-impl SlotMap{
-    pub fn covering_every_id(ids:impl IntoIterator<Item= DocId>) -> Self{
+impl SlotMap {
+    pub fn covering_every_id(ids: impl IntoIterator<Item = DocId>) -> Self {
         let mut doc_id_range: Option<(DocId, DocId)> = None;
         let mut row_id_range: Option<(DocId, DocId)> = None;
         for id in ids {
@@ -192,32 +191,30 @@ impl SlotMap{
             first_row_id,
             row_id_span,
         }
-
     }
     /// Number of slots: plain docs, then array rows.
-    pub const fn slot_count(&self) -> u64{
-         self.doc_id_span+self.row_id_span
+    pub const fn slot_count(&self) -> u64 {
+        self.doc_id_span + self.row_id_span
     }
     /// Whether every slot fits a u32 column.
-    pub const fn fits_in_u32(&self) -> bool{
-        self.slot_count() <=1 <<32
+    pub const fn fits_in_u32(&self) -> bool {
+        self.slot_count() <= 1 << 32
     }
-     /// The slot of `id`, or `None` when `id` is outside the field's ranges.
-    pub const fn slot_of(&self, id:DocId) -> Option<u64>{
-        if id &ARRAY_ROW_FLAG ==0{
-            match id.checked_sub(self.first_doc_id){
+    /// The slot of `id`, or `None` when `id` is outside the field's ranges.
+    pub const fn slot_of(&self, id: DocId) -> Option<u64> {
+        if id & ARRAY_ROW_FLAG == 0 {
+            match id.checked_sub(self.first_doc_id) {
                 Some(offset) if offset < self.doc_id_span => Some(offset),
-                _=> None
+                _ => None,
             }
-
-        }else {
+        } else {
             match id.checked_sub(self.first_row_id) {
-                Some(offset) if offset < self.row_id_span => Some(self.doc_id_span+offset),
-                _=> None
+                Some(offset) if offset < self.row_id_span => Some(self.doc_id_span + offset),
+                _ => None,
             }
         }
     }
-     /// The id of `slot`. Monotonic: a larger slot always gives a larger id.
+    /// The id of `slot`. Monotonic: a larger slot always gives a larger id.
     #[inline]
     #[must_use]
     pub const fn id_of(&self, slot: u64) -> DocId {
@@ -250,9 +247,10 @@ impl SlotMap{
                 });
         let rows_valid = self.row_id_span == 0
             || (self.first_row_id & ARRAY_ROW_FLAG != 0
-                && self.first_row_id.checked_add(self.row_id_span - 1).is_some());
+                && self
+                    .first_row_id
+                    .checked_add(self.row_id_span - 1)
+                    .is_some());
         docs_valid && rows_valid && self.doc_id_span.checked_add(self.row_id_span).is_some()
     }
 }
-
-

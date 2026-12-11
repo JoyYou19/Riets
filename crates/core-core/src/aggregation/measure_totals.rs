@@ -1,3 +1,6 @@
+use std::hash::Hash;
+
+use ahash::{HashSet, HashSetExt};
 use core_protocol::command_response_definitions::{MeasureSpec, MeasureValue};
 
 use crate::aggregation::plan::MeasureSource;
@@ -73,6 +76,7 @@ pub struct MeasureTotals {
     maximums: Vec<f64>,
     /// per measure: every value, array elements included
     row_counts: Vec<u64>,
+    distinct_values: Vec<HashSet<u64>>,
 }
 
 impl MeasureTotals {
@@ -84,14 +88,23 @@ impl MeasureTotals {
         self.minimums.resize(measure_count, f64::INFINITY);
         self.maximums.resize(measure_count, f64::NEG_INFINITY);
         self.row_counts.resize(measure_count, 0);
+        self.distinct_values
+            .resize_with(measure_count, HashSet::new);
     }
-    pub(crate) fn add_document(&mut self, document_values: &[DocumentValues]) {
+    pub(crate) fn add_document(
+        &mut self,
+        document_values: &[DocumentValues],
+        distinct_values: &[Vec<u64>],
+    ) {
         self.grow_to(document_values.len());
         for (position, values) in document_values.iter().enumerate() {
             if !values.counted {
                 continue;
             }
             self.document_counts[position] += 1;
+            if let Some(document_distinct_values) = distinct_values.get(position) {
+                self.distinct_values[position].extend(document_distinct_values.iter().copied());
+            }
             let Some(first) = values.first else { continue };
             self.value_counts[position] += 1;
             self.value_sums[position].add(first);
@@ -101,7 +114,7 @@ impl MeasureTotals {
         }
     }
 
-    pub(crate) fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, mut other: Self) {
         self.grow_to(other.value_counts.len().max(self.value_counts.len()));
 
         for position in 0..other.value_counts.len() {
@@ -111,6 +124,14 @@ impl MeasureTotals {
             self.maximums[position] = self.maximums[position].max(other.maximums[position]);
             self.row_counts[position] += other.row_counts[position];
             self.document_counts[position] += other.document_counts[position];
+            let other_set = std::mem::take(&mut other.distinct_values[position]);
+            let own_set = &mut self.distinct_values[position];
+            if other_set.len() > own_set.len() {
+                let smaller = std::mem::replace(own_set, other_set);
+                own_set.extend(smaller);
+            } else {
+                own_set.extend(other_set);
+            }
         }
     }
 
@@ -145,6 +166,11 @@ impl MeasureTotals {
                     (MeasureSpec::CountMissing(_), _) => {
                         MeasureValue::Count(document_count - value_count)
                     }
+                    (MeasureSpec::DistinctCount(_), _) => MeasureValue::Count(
+                        self.distinct_values
+                            .get(measure_position)
+                            .map_or(0, |set| set.len() as u64),
+                    ),
                     _ if value_count == 0 => MeasureValue::Empty, // min, max, sum, avg of an empty group: null
                     (MeasureSpec::Sum(_), _) => MeasureValue::Number(value_sum),
                     (MeasureSpec::Avg(_), _) => {
@@ -156,9 +182,9 @@ impl MeasureTotals {
                     (MeasureSpec::Max(_), _) => {
                         MeasureValue::Number(self.maximums[measure_position])
                     }
+
                     (
-                        MeasureSpec::DistinctCount(_)
-                        | MeasureSpec::Median(_)
+                        MeasureSpec::Median(_)
                         | MeasureSpec::Percentile(_)
                         | MeasureSpec::First(_)
                         | MeasureSpec::Last(_),
@@ -168,4 +194,8 @@ impl MeasureTotals {
             })
             .collect()
     }
+    /// The biggest distinct set of any measure.
+pub(crate) fn largest_distinct_set(&self) -> usize {
+    self.distinct_values.iter().map(HashSet::len).max().unwrap_or(0)
+}
 }

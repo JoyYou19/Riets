@@ -1,8 +1,18 @@
 use crate::{
-    array_rows::ArrayRowIndex, background::background_pool, disk::{
+    array_rows::ArrayRowIndex,
+    background::background_pool,
+    disk::{
         reader::DiskSegment,
         writer::{MergeSource, write_merged_segment},
-    }, document::indexed::BoolField, lsm::index_worker::IndexCommand, numeric_values::{NumericFields, NumericPoints, unpack}, posting::DeleteSet, segment::{ImmutableSegment, SegmentHandle}, text_values::{TextField, TextFields}, types::{DocId, TermKey, XPathId}, vector::{SegmentVectors, VectorFile, merge_vector_files, vector_file_path},
+    },
+    document::indexed::BoolField,
+    lsm::index_worker::IndexCommand,
+    numeric_values::{NumericFields, NumericPoints, unpack},
+    posting::DeleteSet,
+    segment::{ImmutableSegment, SegmentHandle},
+    text_values::{TextField, TextFields},
+    types::{DocId, TermKey, XPathId},
+    vector::{SegmentVectors, VectorFile, merge_vector_files, vector_file_path},
 };
 use core_timing::timed;
 use serde::{Deserialize, Serialize};

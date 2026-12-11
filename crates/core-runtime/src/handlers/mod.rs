@@ -36,8 +36,8 @@ pub(crate) use documents_handle::{
     upsert_document_handler,
 };
 pub(crate) use graph_handle::{
-    graph_edges_handler, graph_shortest_path_handler, graph_traverse_handler, link_handler,
-    unlink_handler, graph_verify_handler
+    graph_edges_handler, graph_shortest_path_handler, graph_traverse_handler, graph_verify_handler,
+    link_handler, unlink_handler,
 };
 pub(crate) use monitoring_handle::{
     clear_logs_handler, disk_usage_handler, get_logs_handler, prometheus_metrics_handler,

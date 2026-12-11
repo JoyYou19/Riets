@@ -26,7 +26,7 @@ use core_index::{
 };
 use core_protocol::errors::CorelamoError;
 use core_storage::binary_store::run_segment_compaction;
-use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, after, bounded, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, bounded, unbounded};
 use slog::{Logger, error, info, warn};
 
 use crate::{
@@ -195,7 +195,7 @@ impl BackgroundLoop {
                 return;
             }
 
-             thread::sleep(STOP_POLL.min(left));
+            thread::sleep(STOP_POLL.min(left));
         }
     }
 

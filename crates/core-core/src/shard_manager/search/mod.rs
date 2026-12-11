@@ -15,14 +15,15 @@ use core_index::document::IndexPolicy;
 use core_index::numeric_values::NumericValue;
 use core_index::types::XPathId;
 use core_index::vector::VectorHit;
-use core_protocol::command_response_definitions::{BoostSpec, MatchMode, SearchCommand, SortMode, TotalHits};
+use core_protocol::command_response_definitions::{
+    BoostSpec, MatchMode, SearchCommand, SortMode, TotalHits,
+};
 use core_protocol::errors::CorelamoError;
 use core_query::planner::{RankPlan, TierKind};
 use core_query::resolver::{FieldQuery, QueryGroup, compile_query};
 use core_query::{CorpusStats, Query, SearchHit, rank_order};
 use core_storage::search_database::{SearchDocumentHit, WordStats};
 use core_timing::timed;
-use moka::ops::compute::Op;
 use roaring::RoaringTreemap;
 use simd_json::OwnedValue;
 use tokio::task::JoinSet;
@@ -231,7 +232,9 @@ impl ShardManager {
 
         let sorts = resolve_sorts(command, &policy)?;
         if has_boosts && sorts.is_some() {
-            return Err(CorelamoError::InvalidData("boost: can't be used with sort".to_owned()));
+            return Err(CorelamoError::InvalidData(
+                "boost: can't be used with sort".to_owned(),
+            ));
         }
         let sort_only = sorts.is_some()
             && groups
@@ -244,7 +247,7 @@ impl ShardManager {
 
         let semantic = self.semantic_fields(&command.query, command, &policy, strict_sort);
 
-         let word_fetch = if semantic.is_some() || has_boosts {
+        let word_fetch = if semantic.is_some() || has_boosts {
             page.fetch.max(FUSION_DEPTH)
         } else {
             page.fetch
@@ -336,7 +339,7 @@ impl ShardManager {
                 &search.plans_no_fuzzy,
                 search.filters.clone(),
                 None,
-                search.graph_allowed.clone()
+                search.graph_allowed.clone(),
             )
             .await?;
         let words = typed_words(typed, &search.groups, &corpus);
@@ -359,7 +362,7 @@ impl ShardManager {
                 &search.plans_full,
                 search.filters.clone(),
                 Some(shards),
-                search.graph_allowed.clone()
+                search.graph_allowed.clone(),
             )
             .await?;
         Ok(ShardStatistics {
@@ -392,7 +395,9 @@ impl ShardManager {
             let base = previous.get_mut(index).and_then(Option::take);
             let allowed = allowed.clone();
             set.spawn_blocking(move || {
-                let shard_allowed = allowed.as_deref().and_then(|per_shard| per_shard.get(index));
+                let shard_allowed = allowed
+                    .as_deref()
+                    .and_then(|per_shard| per_shard.get(index));
                 (
                     index,
                     handle.prepare_search(&groups, &plans, filters.as_deref(), shard_allowed, base),

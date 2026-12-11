@@ -1,11 +1,9 @@
 //doc-id > numeric_value FAST
-use crate::{
-    numeric_column::Column, numeric_values::{NumericKind, NumericValue, pack, unpack}, types::DocId,
-};
+use crate::numeric_column::Column;
 /// A field is dense when values × this ≥ slots, i.e. at least half its slots hold a value.
 pub const DENSE_MINIMUM_DENOMINATOR: u64 = 2;
 //recors per sparce block.
-pub const SPARSE_BLOCK_LENGTH:usize =256;
+pub const SPARSE_BLOCK_LENGTH: usize = 256;
 const BLOCK_SIZE: usize = 256;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocValues {
@@ -26,7 +24,10 @@ pub enum DocValues {
 }
 impl Default for DocValues {
     fn default() -> Self {
-        Self::Sparse { records: Column::default(), block_first_slots: Column::default() }
+        Self::Sparse {
+            records: Column::default(),
+            block_first_slots: Column::default(),
+        }
     }
 }
 /// Words in the presence bitmap of a dense field with `slot_count` slots.
@@ -48,9 +49,7 @@ pub const fn sparse_block_count(record_count: usize) -> usize {
 // }
 impl DocValues {
     #[must_use]
-    pub fn build(
-        points_by_slot:&[(u64,u64)], slot_count: u64
-    ) -> Self {
+    pub fn build(points_by_slot: &[(u64, u64)], slot_count: u64) -> Self {
         let single_valued = points_by_slot
             .windows(2)
             .all(|pair| matches!(pair, [first, second] if first.0 < second.0));
@@ -95,8 +94,6 @@ impl DocValues {
             block_first_slots: Column::owned(block_first_slots),
         }
     }
-    
-
 
     #[must_use]
     pub fn len(&self) -> usize {
@@ -108,7 +105,7 @@ impl DocValues {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len()==0
+        self.len() == 0
     }
     #[must_use]
     pub const fn is_dense(&self) -> bool {
@@ -169,7 +166,10 @@ impl DocValues {
                 let (mut low, mut high) = (search_start, search_end);
                 while low < high {
                     let middle = low + (high - low) / 2;
-                    if records.get(middle * 2).is_some_and(|&record_slot| record_slot < slot) {
+                    if records
+                        .get(middle * 2)
+                        .is_some_and(|&record_slot| record_slot < slot)
+                    {
                         low = middle + 1;
                     } else {
                         high = middle;
@@ -207,15 +207,16 @@ impl DocValues {
                             .map(|&packed_value| (slot_index as u64, packed_value))
                     }),
             ),
-            Self::Sparse { records, .. } => Box::new(
-                records
-                    .as_slice()
-                    .chunks_exact(2)
-                    .filter_map(|record| match *record {
-                        [slot, packed_value] => Some((slot, packed_value)),
-                        _ => None,
-                    }),
-            ),
+            Self::Sparse { records, .. } => {
+                Box::new(
+                    records.as_slice().as_chunks::<2>().0.iter().filter_map(
+                        |record| match *record {
+                            [slot, packed_value] => Some((slot, packed_value)),
+                            _ => None,
+                        },
+                    ),
+                )
+            }
         }
     }
 
@@ -249,7 +250,8 @@ impl DocValues {
                     let mut in_range_bits = 0u64;
                     for (bit, &packed_value) in values_chunk.iter().enumerate() {
                         in_range_bits |=
-                            u64::from(packed_value.wrapping_sub(lowest_value) <= value_width) << bit;
+                            u64::from(packed_value.wrapping_sub(lowest_value) <= value_width)
+                                << bit;
                     }
                     let matches = SetBits {
                         remaining_bits: present_word & in_range_bits,
@@ -259,7 +261,7 @@ impl DocValues {
                 }
             }
             Self::Sparse { records, .. } => {
-                for record in records.as_slice().chunks_exact(2) {
+                for record in records.as_slice().as_chunks::<2>().0 {
                     if let [slot, packed_value] = *record
                         && (lowest_value..=highest_value).contains(&packed_value)
                         && matching_slots.last() != Some(&slot)
@@ -292,7 +294,3 @@ impl Iterator for SetBits {
         Some(self.first_position + bit)
     }
 }
-    
-
-    
-

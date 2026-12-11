@@ -39,7 +39,7 @@ pub struct AnalyzedTarget {
 
 pub struct AnalyzedArrayRow {
     pub array_row_id: ArrayRowId,
-    pub array_xpath:XPathId,
+    pub array_xpath: XPathId,
     pub parent: Option<ArrayRowId>,
     pub target: AnalyzedTarget,
     pub element_index: u32,
@@ -70,7 +70,7 @@ impl IndexedDocument {
                 .iter()
                 .map(|row| AnalyzedArrayRow {
                     array_row_id: row.array_row_id,
-                    array_xpath:row.array_xpath,
+                    array_xpath: row.array_xpath,
                     parent: row.parent,
                     element_index: row.element_index,
                     target: analyze_target(
@@ -119,7 +119,7 @@ fn analyze_target(
             .collect(),
         numeric_points: numeric_points.to_vec(),
         bool_points: bool_points.to_vec(),
-        text_points
+        text_points,
     }
 }
 
@@ -243,17 +243,17 @@ fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool
         terms,
     }
 }
-fn normalize_whole_value(text:&str,exact_mode:ExactMode) -> Option<Box<str>>{
-    let mut normalized_value= String::with_capacity(text.len());
-    for token in text.split_whitespace(){
-        if !normalized_value.is_empty(){
+fn normalize_whole_value(text: &str, exact_mode: ExactMode) -> Option<Box<str>> {
+    let mut normalized_value = String::with_capacity(text.len());
+    for token in text.split_whitespace() {
+        if !normalized_value.is_empty() {
             normalized_value.push(' ');
         }
-        if exact_mode.lowercases(){
+        if exact_mode.lowercases() {
             normalized_value.extend(token.chars().flat_map(char::to_lowercase));
-        }else{
+        } else {
             normalized_value.push_str(token);
         }
     }
-    (!normalized_value.is_empty()).then(||normalized_value.into_boxed_str())
+    (!normalized_value.is_empty()).then(|| normalized_value.into_boxed_str())
 }

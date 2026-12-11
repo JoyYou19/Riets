@@ -53,7 +53,10 @@ impl ResolvedBoost {
 
 impl ShardManager {
     /// Reads the boosts: `where` filters resolved now, graph walks run now (before ranking).
-    pub(super) async fn plan_boosts(&self, boosts: Option<&[BoostSpec]>) -> Result<Vec<PlannedBoost>, CorelamoError> {
+    pub(super) async fn plan_boosts(
+        &self,
+        boosts: Option<&[BoostSpec]>,
+    ) -> Result<Vec<PlannedBoost>, CorelamoError> {
         let Some(boosts) = boosts else {
             return Ok(Vec::new());
         };
@@ -62,13 +65,23 @@ impl ShardManager {
             let source = match (&boost.where_filters, &boost.graph) {
                 (Some(where_filters), _) => {
                     let policy = self.policy.read().clone();
-                    let filters = core_query::resolver::resolve_filters(where_filters, &self.analyzer_set.read(), &policy, true)?;
+                    let filters = core_query::resolver::resolve_filters(
+                        where_filters,
+                        &self.analyzer_set.read(),
+                        &policy,
+                        true,
+                    )?;
                     PlannedBoostSource::Where(Arc::new(filters))
                 }
-                (None, Some(graph_walk)) => PlannedBoostSource::Graph(Arc::new(self.graph_boost_ranks(graph_walk).await?)),
+                (None, Some(graph_walk)) => {
+                    PlannedBoostSource::Graph(Arc::new(self.graph_boost_ranks(graph_walk).await?))
+                }
                 (None, None) => continue, // check_all rejects this before
             };
-            planned.push(PlannedBoost { source, weight: boost.weight() });
+            planned.push(PlannedBoost {
+                source,
+                weight: boost.weight(),
+            });
         }
         Ok(planned)
     }
@@ -84,22 +97,34 @@ impl ShardManager {
             let ranks = match &boost.source {
                 PlannedBoostSource::Graph(ranks) => BoostRanks::Graph(Arc::clone(ranks)),
                 PlannedBoostSource::Where(filters) => {
-                    let (filters, shards, prepared_shards) =
-                        (Arc::clone(filters), self.shards.clone(), prepared_shards.to_vec());
+                    let (filters, shards, prepared_shards) = (
+                        Arc::clone(filters),
+                        self.shards.clone(),
+                        prepared_shards.to_vec(),
+                    );
                     let matching = tokio::task::spawn_blocking(move || {
                         // DocIds carry their shard, so one set holds every shard's matches
                         let mut matching = RoaringTreemap::new();
                         for (shard, prepared) in shards.iter().zip(&prepared_shards) {
-                            matching |= docs_or_all(&prepared.snapshot, shard.query_analyzer(), Some(&filters));
+                            matching |= docs_or_all(
+                                &prepared.snapshot,
+                                shard.query_analyzer(),
+                                Some(&filters),
+                            );
                         }
                         matching
                     })
                     .await
-                    .map_err(|error| CorelamoError::Internal(format!("boost filter panicked: {error}")))?;
+                    .map_err(|error| {
+                        CorelamoError::Internal(format!("boost filter panicked: {error}"))
+                    })?;
                     BoostRanks::Matching(matching)
                 }
             };
-            resolved.push(ResolvedBoost { ranks, weight: boost.weight });
+            resolved.push(ResolvedBoost {
+                ranks,
+                weight: boost.weight,
+            });
         }
         Ok(resolved)
     }
@@ -118,14 +143,23 @@ pub(super) fn apply_boosts(
         .map(|(word_rank, (hit, keys))| {
             let boost_part: f32 = boosts
                 .iter()
-                .filter_map(|boost| boost.rank_of(hit.doc_id).map(|rank| boost.weight * contribution(rank)))
+                .filter_map(|boost| {
+                    boost
+                        .rank_of(hit.doc_id)
+                        .map(|rank| boost.weight * contribution(rank))
+                })
                 .sum();
             (hit, keys, contribution(word_rank) + boost_part)
         })
         .collect();
-    let best = fused.iter().map(|(_, _, score)| *score).fold(0.0f32, f32::max);
+    let best = fused
+        .iter()
+        .map(|(_, _, score)| *score)
+        .fold(0.0f32, f32::max);
     fused.sort_unstable_by(|(left, _, left_score), (right, _, right_score)| {
-        right_score.total_cmp(left_score).then(left.doc_id.cmp(&right.doc_id))
+        right_score
+            .total_cmp(left_score)
+            .then(left.doc_id.cmp(&right.doc_id))
     });
     fused
         .into_iter()

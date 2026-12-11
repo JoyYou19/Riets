@@ -53,9 +53,8 @@ pub struct ArrayField {
     pub elements: Vec<ParsedNode>,
 }
 
-
 pub fn collect_raw_field_paths(value: &OwnedValue, prefix: &str, out: &mut BTreeSet<String>) {
-   match value {
+    match value {
         OwnedValue::Object(object) => {
             for (name, child) in object.iter() {
                 let path = if prefix.is_empty() {

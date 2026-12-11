@@ -7,20 +7,28 @@ use simd_json::owned::Object;
 
 //this is for what are the levels of aggregation
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GroupLevel {
     Terms {
         field: String,
         size: Option<usize>,
+        order: Option<OrderSpec>,
+        min_count: Option<u64>,
+        #[serde(default)]
+        other: bool,
     },
     Histogram {
         field: String,
         interval: f64,
+        #[serde(default)]
+        fill_empty: bool,
     },
     DateHistogram {
         field: String,
         interval: String,
         timezone: Option<String>,
+        #[serde(default)]
+        fill_empty: bool,
     },
     Range {
         field: String,
@@ -30,6 +38,27 @@ pub enum GroupLevel {
     Edges {
         path: Vec<EdgeStep>,
         field: String,
+        order: Option<OrderSpec>,
+        min_count: Option<u64>,
+    },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OrderSpec {
+    /// by document count; default direction desc
+    Count { direction: Option<SortDirection> },
+    /// by label (text order); default direction asc
+    Key { direction: Option<SortDirection> },
+    /// by one measure's value for the label; default direction desc
+    Measure {
+        measure: String,
+        direction: Option<SortDirection>,
     },
 }
 //this is for the Range aggregation
@@ -40,14 +69,13 @@ pub struct RangeSpec {
     pub to: Option<f64>,       // not included; None = no upper limit
     pub label: Option<String>, // name in the response; None = make one like "5–7"
 }
-
 /// One step of an edge path: the relationship type to follow.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EdgeStep {
     #[serde(rename = "type")]
     pub relation: String,
- 
+
     #[serde(default)]
     pub direction: EdgeDirection,
 }
@@ -70,7 +98,7 @@ pub struct AggregateCommand {
     #[serde(default)]
     pub group_by: Vec<GroupLevel>,
     pub measures: IndexMap<String, Measure>,
-    pub restrict: Option<GraphWalkSpec>
+    pub restrict: Option<GraphWalkSpec>,
 }
 
 impl Command for AggregateCommand {}
@@ -84,20 +112,21 @@ pub enum MeasureSpec {
     Max(String),
     CountRows(String),
     CountMissing(String),
-    DistinctCount(String),
+    DistinctCount(DistinctCountSpec),
     Median(String),
     Percentile(PercentileSpec),
     First(OrderedValueSpec),
     Last(OrderedValueSpec),
+    
 }
-#[derive(Debug,Clone)]
-pub struct Measure{
-    pub spec:MeasureSpec,
-     /// Only documents that also pass these count for this measure. ANDed with the request's
+#[derive(Debug, Clone)]
+pub struct Measure {
+    pub spec: MeasureSpec,
+    /// Only documents that also pass these count for this measure. ANDed with the request's
     /// `filters`, never wider.
-    pub filter:Option<IndexMap<String,OwnedValue>>,
-      /// Like the request's `edge_filters`, for this measure only.
-    pub edge_filters:Vec<EdgeFilter>
+    pub filter: Option<IndexMap<String, OwnedValue>>,
+    /// Like the request's `edge_filters`, for this measure only.
+    pub edge_filters: Vec<EdgeFilter>,
 }
 impl<'de> Deserialize<'de> for Measure {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -109,7 +138,9 @@ impl<'de> Deserialize<'de> for Measure {
             .shift_remove("filter")
             .map(|filter_value| {
                 simd_json::serde::from_owned_value::<IndexMap<String, OwnedValue>>(filter_value)
-                    .map_err(|error| D::Error::custom(format!("filter must be an object of filters: {error}")))
+                    .map_err(|error| {
+                        D::Error::custom(format!("filter must be an object of filters: {error}"))
+                    })
             })
             .transpose()?;
 
@@ -129,13 +160,22 @@ impl<'de> Deserialize<'de> for Measure {
                  'filter' and 'edge_filters', got {kinds:?}"
             )));
         }
-        let (kind, argument) = entries.into_iter().next().expect("checked: exactly one entry");
+        let (kind, argument) = entries
+            .into_iter()
+            .next()
+            .expect("checked: exactly one entry");
         let mut kind_object = Object::new();
         kind_object.insert(kind, argument);
-        let spec = simd_json::serde::from_owned_value::<MeasureSpec>(OwnedValue::Object(Box::new(kind_object)))
-            .map_err(D::Error::custom)?;
+        let spec = simd_json::serde::from_owned_value::<MeasureSpec>(OwnedValue::Object(Box::new(
+            kind_object,
+        )))
+        .map_err(D::Error::custom)?;
 
-        Ok(Self { spec, filter, edge_filters })
+        Ok(Self {
+            spec,
+            filter,
+            edge_filters,
+        })
     }
 }
 #[derive(Debug, Clone, Deserialize)]
@@ -160,6 +200,18 @@ pub enum MeasureValue {
     Empty,
 }
 
+/// `distinct_count`: a field's name, or a path whose end documents are counted.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum DistinctCountSpec{
+    Field(String),
+    Connected(ConnectedDocuments)
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectedDocuments {
+    pub path: Vec<EdgeStep>,
+}
 pub struct AggregateResponse {
     pub group_by: Vec<String>,
     pub measures: Vec<String>,

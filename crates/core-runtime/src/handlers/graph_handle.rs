@@ -6,7 +6,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
 use core_protocol::command_response_definitions::{
-    Command, GraphEdgesCommand, GraphShortestPathCommand, GraphTraverseCommand, GraphVerifyCommand, LinkCommand, UnlinkCommand,
+    Command, GraphEdgesCommand, GraphShortestPathCommand, GraphTraverseCommand, GraphVerifyCommand,
+    LinkCommand, UnlinkCommand,
 };
 use core_protocol::errors::CorelamoError;
 use core_timing::timed;
@@ -246,7 +247,11 @@ pub(crate) async fn graph_verify_handler(
         }
     };
     // checking only reads; repairing rewrites the graph
-    let permission = if command.repair { Permission::Upsert } else { Permission::Lookup };
+    let permission = if command.repair {
+        Permission::Upsert
+    } else {
+        Permission::Lookup
+    };
     if let Err(e) = check_permission(&state, &principal, &permission) {
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }

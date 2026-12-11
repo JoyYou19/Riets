@@ -5,13 +5,17 @@ use std::sync::Arc;
 
 use ahash::{HashMap, HashMapExt};
 use core_index::types::DocId;
-use core_protocol::command_response_definitions::{GraphExpandSpec, GraphWalkSpec, SearchGraph, TraversedNode};
+use core_protocol::command_response_definitions::{
+    GraphExpandSpec, GraphWalkSpec, SearchGraph, TraversedNode,
+};
 use core_protocol::document_out::DocumentOut;
 use core_protocol::errors::CorelamoError;
 use roaring::RoaringTreemap;
 
 use crate::shard_manager::ShardManager;
-use crate::shard_manager::graph_reads::{Walk, document_location, unique_in_request_order, walk_breadth_first};
+use crate::shard_manager::graph_reads::{
+    Walk, document_location, unique_in_request_order, walk_breadth_first,
+};
 
 /// What a search's `graph` block adds before ranking.
 pub(super) struct SearchGraphParts {
@@ -23,7 +27,10 @@ pub(super) struct SearchGraphParts {
 
 impl ShardManager {
     /// Runs one walk for a search. Start documents are included, at depth 0.
-    pub async fn walk_for_search(&self, spec: &GraphWalkSpec) -> Result<(Vec<TraversedNode>, bool), CorelamoError> {
+    pub async fn walk_for_search(
+        &self,
+        spec: &GraphWalkSpec,
+    ) -> Result<(Vec<TraversedNode>, bool), CorelamoError> {
         for shard in &self.shards {
             shard.ensure_readable()?;
         }
@@ -36,9 +43,11 @@ impl ShardManager {
         };
         let graph = Arc::clone(&self.graph);
         let shards = self.shards.clone();
-        tokio::task::spawn_blocking(move || walk_breadth_first(&graph.read(), &shards, &start_ids, &walk, None))
-            .await
-            .map_err(|error| CorelamoError::Internal(format!("search graph walk panicked: {error}")))
+        tokio::task::spawn_blocking(move || {
+            walk_breadth_first(&graph.read(), &shards, &start_ids, &walk, None)
+        })
+        .await
+        .map_err(|error| CorelamoError::Internal(format!("search graph walk panicked: {error}")))
     }
 
     /// `graph.restrict`: the documents the walk reached (not the start), per shard.
@@ -46,16 +55,26 @@ impl ShardManager {
         &self,
         search_graph: Option<&SearchGraph>,
     ) -> Result<SearchGraphParts, CorelamoError> {
-        let Some(restrict) = search_graph.and_then(|search_graph| search_graph.restrict.as_ref()) else {
-            return Ok(SearchGraphParts { allowed: None, truncated: false });
+        let Some(restrict) = search_graph.and_then(|search_graph| search_graph.restrict.as_ref())
+        else {
+            return Ok(SearchGraphParts {
+                allowed: None,
+                truncated: false,
+            });
         };
         let (allowed, truncated) = self.allowed_by_walk(restrict).await?;
-        Ok(SearchGraphParts { allowed: Some(Arc::new(allowed)), truncated })
+        Ok(SearchGraphParts {
+            allowed: Some(Arc::new(allowed)),
+            truncated,
+        })
     }
 
     /// A graph boost's ranks: documents at the same depth share a rank, the number of
     /// documents nearer than them. Start documents rank 0.
-    pub(super) async fn graph_boost_ranks(&self, spec: &GraphWalkSpec) -> Result<HashMap<DocId, usize>, CorelamoError> {
+    pub(super) async fn graph_boost_ranks(
+        &self,
+        spec: &GraphWalkSpec,
+    ) -> Result<HashMap<DocId, usize>, CorelamoError> {
         let (reached, _) = self.walk_for_search(spec).await?;
         let mut boost_ranks = HashMap::with_capacity(reached.len());
         let (mut current_depth, mut rank_of_depth) = (0, 0);
@@ -90,8 +109,17 @@ impl ShardManager {
             hit_ids
                 .iter()
                 .map(|hit_id| {
-                    let (reached, _) = walk_breadth_first(&graph, &shards, std::slice::from_ref(hit_id), &walk, None);
-                    reached.into_iter().filter(|node| node.depth > 0).collect::<Vec<_>>()
+                    let (reached, _) = walk_breadth_first(
+                        &graph,
+                        &shards,
+                        std::slice::from_ref(hit_id),
+                        &walk,
+                        None,
+                    );
+                    reached
+                        .into_iter()
+                        .filter(|node| node.depth > 0)
+                        .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>()
         })
@@ -99,8 +127,10 @@ impl ShardManager {
         .map_err(|error| CorelamoError::Internal(format!("search expand panicked: {error}")))?;
 
         let nodes = if spec.with_documents {
-            let connected_ids = unique_in_request_order(expansions.iter().flatten().map(|node| &node.id));
-            self.graph_documents(connected_ids, spec.return_fields.as_ref()).await?
+            let connected_ids =
+                unique_in_request_order(expansions.iter().flatten().map(|node| &node.id));
+            self.graph_documents(connected_ids, spec.return_fields.as_ref())
+                .await?
         } else {
             Vec::new()
         };

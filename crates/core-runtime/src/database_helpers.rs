@@ -184,7 +184,10 @@ fn format_size_opt(bytes: Option<u64>) -> OwnedValue {
     }
 }
 
-pub(crate) fn compute_disk_usage(db_root: &Path, db_name: &str) -> Result<OwnedValue, CorelamoError> {
+pub(crate) fn compute_disk_usage(
+    db_root: &Path,
+    db_name: &str,
+) -> Result<OwnedValue, CorelamoError> {
     if !db_root.exists() {
         return Err(CorelamoError::NotFound(format!(
             "database '{db_name}' not found on disk"

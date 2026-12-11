@@ -19,7 +19,7 @@ pub struct IndexedDocument {
 #[derive(Debug, Clone)]
 pub struct ArrayRow {
     pub array_row_id: ArrayRowId,
-     /// xpath of the array field this row is an element of (`cast`, not `cast/role`)
+    /// xpath of the array field this row is an element of (`cast`, not `cast/role`)
     pub array_xpath: XPathId,
     pub parent: Option<ArrayRowId>,
     pub parts: Vec<DocumentPart>,
@@ -32,7 +32,7 @@ impl ArrayRow {
     #[must_use]
     pub const fn new(
         array_row_id: ArrayRowId,
-        array_xpath:XPathId,
+        array_xpath: XPathId,
         parent: Option<ArrayRowId>,
         element_index: u32,
     ) -> Self {

@@ -7,9 +7,8 @@ use core_index::{
 };
 use core_protocol::{
     command_response_definitions::{
-        AggregateCommand, EdgeDirection, EdgeStep, GroupLevel, Measure, MeasureSpec,
-    },
-    errors::CorelamoError,
+        AggregateCommand, DistinctCountSpec, EdgeDirection, EdgeStep, GroupLevel, Measure, MeasureSpec, OrderSpec, SortDirection,
+    }, errors::CorelamoError,
 };
 use core_query::resolver::{FieldQuery, resolve_filters};
 use indexmap::IndexMap;
@@ -51,6 +50,12 @@ pub(crate) enum MeasureSource {
     Values(XPathId),
     /// rows of a struct array field (count_rows / count_missing only)
     ArrayRows(XPathId),
+    //exact values
+    DistinctTexts(XPathId),
+    //values
+    DistinctNumbers(XPathId),
+    //relations
+    DistinctTargets(usize),
 }
 /// A measure's own `filter` / `edge_filters`, compiled once and shared by every measure that
 /// asks for the same filter.
@@ -59,7 +64,6 @@ pub(crate) struct MeasureFilter {
     /// Positions in `plan.relations` (each `for_measure`, each with `target_filters`).
     pub(crate) relations: Vec<usize>,
 }
-
 pub(crate) struct PlannedMeasure {
     pub(crate) spec: MeasureSpec,
     pub(crate) source: MeasureSource,
@@ -71,20 +75,22 @@ pub(crate) enum PlannedLevel {
     Edges {
         relation: usize,
         field: XPathId,
+        order: LevelOrder,
+        min_count: u64,
     },
     Histogram {
         field: XPathId,
         interval: f64,
+        fill_empty: bool,
     },
     DateHistogram {
         field: XPathId,
         unit: CalendarUnit,
         timezone: Tz,
+        fill_empty: bool,
     },
     /// Named filters: a document goes into every segment whose filter it matches.
-    Segments {
-        segments: Vec<(String, Filters)>,
-    },
+    Segments { segments: Vec<(String, Filters)> },
     Range {
         field: XPathId,
         ranges: Vec<PlannedRange>,
@@ -95,9 +101,23 @@ pub(crate) enum PlannedLevel {
         /// groups each shard sends in round 1; more than `size`, so a value that is small
         /// on one shard but large overall still makes it into the merge
         shard_size: usize,
+        order: LevelOrder,
+        min_count: u64,
+        other: bool,
     },
 }
-
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LevelOrder {
+    //doc count
+    Count(SortDirection),
+    //label
+    Key(SortDirection),
+    //Measured value
+    Measure {
+        position: usize,
+        direction: SortDirection,
+    },
+}
 pub struct AggregatePlan {
     /// Filters on the documents themselves.
     pub(crate) filters: Option<Filters>,
@@ -150,7 +170,12 @@ impl AggregatePlan {
         let mut groups = Vec::with_capacity(cmd.group_by.len());
         for level in &cmd.group_by {
             match level {
-                GroupLevel::Edges { path, field } => {
+                GroupLevel::Edges {
+                    path,
+                    field,
+                    order,
+                    min_count,
+                } => {
                     let steps = planned_steps(path, "group_by edges")?;
                     if field.is_empty() {
                         return Err(bad(
@@ -162,9 +187,20 @@ impl AggregatePlan {
                     groups.push(PlannedLevel::Edges {
                         relation: position,
                         field: field_xpath,
+                        order: level_order(
+                            order.as_ref(),
+                            &cmd.measures,
+                            LevelOrder::Key(SortDirection::Asc),
+                            "group_by edges",
+                        )?,
+                        min_count: min_count.unwrap_or(0),
                     });
                 }
-                GroupLevel::Histogram { field, interval } => {
+                GroupLevel::Histogram {
+                    field,
+                    interval,
+                    fill_empty,
+                } => {
                     let xpath = policy
                         .field_by_path(field)
                         .filter(|field_policy| {
@@ -184,12 +220,14 @@ impl AggregatePlan {
                     groups.push(PlannedLevel::Histogram {
                         field: xpath,
                         interval: *interval,
+                        fill_empty: *fill_empty,
                     });
                 }
                 GroupLevel::DateHistogram {
                     field,
                     interval,
                     timezone,
+                    fill_empty,
                 } => {
                     let xpath = policy
                         .field_by_path(field)
@@ -213,6 +251,7 @@ impl AggregatePlan {
                         field: xpath,
                         unit,
                         timezone,
+                        fill_empty: *fill_empty,
                     });
                 }
                 GroupLevel::Segments(named_filters) => {
@@ -285,7 +324,13 @@ impl AggregatePlan {
                         ranges: planned_ranges,
                     });
                 }
-                GroupLevel::Terms { field, size } => {
+                GroupLevel::Terms {
+                    field,
+                    size,
+                    order,
+                    min_count,
+                    other,
+                } => {
                     // values are stored under the exact copy's xpath, not the stemmed one
                     let exact_xpath = exact_text_xpath(policy, field, "group_by terms")?;
                     let size = size.unwrap_or(DEFAULT_TERMS_SIZE);
@@ -294,10 +339,26 @@ impl AggregatePlan {
                             "group_by terms on '{field}': size must be 1 to {MAX_TERMS_SIZE}"
                         )));
                     }
+                    let order = level_order(
+                        order.as_ref(),
+                        &cmd.measures,
+                        LevelOrder::Count(SortDirection::Desc),
+                        "group_by terms",
+                    )?;
+                    // the top N by anything but count, or an "Other" group, needs every value as a candidate
+                    let needs_every_label =
+                        *other || !matches!(order, LevelOrder::Count(SortDirection::Desc));
                     groups.push(PlannedLevel::Terms {
                         field: exact_xpath,
                         size,
-                        shard_size: size.saturating_mul(3).div_ceil(2).saturating_add(10),
+                        shard_size: if needs_every_label {
+                            usize::MAX
+                        } else {
+                            size.saturating_mul(3).div_ceil(2).saturating_add(10)
+                        },
+                        order,
+                        min_count: min_count.unwrap_or(0),
+                        other: *other,
                     });
                 }
             }
@@ -339,8 +400,29 @@ impl AggregatePlan {
                         })?
                         .xpath(policy),
                 ),
-                MeasureSpec::DistinctCount(_)
-                | MeasureSpec::Median(_)
+                MeasureSpec::DistinctCount(DistinctCountSpec::Connected(connected)) => {
+                    let steps = planned_steps(
+                        &connected.path,
+                        &format!("measure '{name}' distinct_count"),
+                    )?;
+                    MeasureSource::DistinctTargets(relation_index(&mut relations, steps))
+                }
+                MeasureSpec::DistinctCount(DistinctCountSpec::Field(field)) => {
+                    let field_policy = policy
+                        .field_by_path(field)
+                        .ok_or_else(|| bad(format!("measure '{name}': no field '{field}'")))?;
+                    if field_policy.kind.is_numeric() || field_policy.kind.is_date() {
+                        MeasureSource::DistinctNumbers(field_policy.xpath(policy))
+                    } else {
+                        // text: needs $exact, like terms; values are stored under the exact xpath
+                        MeasureSource::DistinctTexts(exact_text_xpath(
+                            policy,
+                            field,
+                            &format!("measure '{name}' distinct_count"),
+                        )?)
+                    }
+                }
+                MeasureSpec::Median(_)
                 | MeasureSpec::Percentile(_)
                 | MeasureSpec::First(_)
                 | MeasureSpec::Last(_) => {
@@ -349,9 +431,10 @@ impl AggregatePlan {
             };
             let filter = match measure_filter_key(measure) {
                 None => None,
-                Some(key) => Some(match measure_filter_position_by_key.get(&key) {
-                    Some(&position) => position,
-                    None => {
+                Some(key) => Some(
+                    if let Some(&position) = measure_filter_position_by_key.get(&key) {
+                        position
+                    } else {
                         let compiled = compile_measure_filter(
                             name,
                             measure,
@@ -362,8 +445,8 @@ impl AggregatePlan {
                         measure_filters.push(compiled);
                         measure_filter_position_by_key.insert(key, measure_filters.len() - 1);
                         measure_filters.len() - 1
-                    }
-                }),
+                    },
+                ),
             };
             measures.push(PlannedMeasure {
                 spec: measure.spec.clone(),
@@ -388,7 +471,7 @@ impl AggregatePlan {
 /// The key a group_by entry gets in the response.
 fn level_name(level: &GroupLevel) -> String {
     match level {
-        GroupLevel::Edges { path, field } => {
+        GroupLevel::Edges { path, field, .. } => {
             let step_names: Vec<String> = path
                 .iter()
                 .map(|step| step_name(&step.relation, step.direction))
@@ -552,5 +635,29 @@ fn compile_measure_filter(
     Ok(MeasureFilter {
         filters,
         relations: measure_relations,
+    })
+}
+fn level_order(
+    order: Option<&OrderSpec>,
+    measure_names: &IndexMap<String, Measure>,
+    default_order: LevelOrder,
+    context: &str,
+) -> Result<LevelOrder, CorelamoError> {
+    Ok(match order {
+        None => default_order,
+        Some(OrderSpec::Count { direction }) => {
+            LevelOrder::Count(direction.unwrap_or(SortDirection::Desc))
+        }
+        Some(OrderSpec::Key { direction }) => {
+            LevelOrder::Key(direction.unwrap_or(SortDirection::Asc))
+        }
+        Some(OrderSpec::Measure { measure, direction }) => LevelOrder::Measure {
+            position: measure_names.get_index_of(measure.as_str()).ok_or_else(|| {
+                CorelamoError::InvalidData(format!(
+                    "{context}: order by measure '{measure}', but there is no measure with that name"
+                ))
+            })?,
+            direction: direction.unwrap_or(SortDirection::Desc),
+        },
     })
 }

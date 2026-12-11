@@ -14,7 +14,7 @@ use crate::disk::format::{NUMERIC_DENSE, NUMERIC_NARROW_SLOTS, TEXT_DENSE};
 use crate::document::indexed::BoolField;
 use crate::document_values::DocValues;
 use crate::numeric_column::Word;
-use crate::text_values::{TextField, TextFields};
+use crate::text_values::TextFields;
 use crate::tmp_path_for;
 use crate::{
     array_rows::ArrayRowIndex,
@@ -564,10 +564,7 @@ fn write_dictionary(out: &mut impl Write, fields: &[(XPathId, TermDict)]) -> io:
 
 /// Writes the numeric section and returns its file offset. The section starts on an 8-byte
 /// boundary and every column in it stays on one, so the reader uses the columns in place.
-fn write_numeric_fields(
-    out: &mut (impl Write + Seek),
-    fields: &NumericFields,
-) -> io::Result<u64> {
+fn write_numeric_fields(out: &mut (impl Write + Seek), fields: &NumericFields) -> io::Result<u64> {
     pad_to_eight_bytes(out)?;
     let section_offset = out.stream_position()?;
 
@@ -631,16 +628,23 @@ fn write_numeric_fields(
 
     Ok(section_offset)
 }
-fn write_text_fields(out:&mut (impl Write+Seek), fields:&TextFields)->io::Result<u64>{
+fn write_text_fields(out: &mut (impl Write + Seek), fields: &TextFields) -> io::Result<u64> {
     pad_to_eight_bytes(out)?;
     let section_offset = out.stream_position()?;
-    write_u32(out, to_u32(fields.iter().count(), "text fields exceed u32")?)?;
+    write_u32(
+        out,
+        to_u32(fields.iter().count(), "text fields exceed u32")?,
+    )?;
     write_u32(out, 0)?; // reserved
 
     let mut buffer = Vec::with_capacity(COLUMN_CHUNK_WORDS * 8);
     for (xpath, field) in fields.iter() {
         let slot_map = field.slot_map();
-        let flags = if field.doc_values().is_dense() { TEXT_DENSE } else { 0 };
+        let flags = if field.doc_values().is_dense() {
+            TEXT_DENSE
+        } else {
+            0
+        };
 
         write_u32(out, xpath)?;
         write_u8(out, flags)?;
@@ -668,11 +672,18 @@ fn write_text_fields(out:&mut (impl Write+Seek), fields:&TextFields)->io::Result
         pad_to_eight_bytes(out)?;
 
         match field.doc_values() {
-            DocValues::Dense { presence_bits, values_by_slot, .. } => {
+            DocValues::Dense {
+                presence_bits,
+                values_by_slot,
+                ..
+            } => {
                 write_column(out, presence_bits.as_slice(), &mut buffer)?;
                 write_column(out, values_by_slot.as_slice(), &mut buffer)?;
             }
-            DocValues::Sparse { records, block_first_slots } => {
+            DocValues::Sparse {
+                records,
+                block_first_slots,
+            } => {
                 write_column(out, records.as_slice(), &mut buffer)?;
                 write_column(out, block_first_slots.as_slice(), &mut buffer)?;
             }
@@ -778,7 +789,7 @@ pub fn write_segment_to<W: Write + Seek>(
     let numeric_fields_offset = write_numeric_fields(out, segment.numeric_fields())?;
     let numeric_fields_end = out.stream_position()?;
     let doc_id_range = segment.doc_range().unwrap_or((0, 0));
-    
+
     let text_fields_offset = write_text_fields(out, segment.text_fields())?;
     let text_fields_end = out.stream_position()?;
 
@@ -798,7 +809,7 @@ pub fn write_segment_to<W: Write + Seek>(
         numeric_fields_offset,
         numeric_fields_len: numeric_fields_end - numeric_fields_offset,
         text_fields_offset,
-        text_fields_len: text_fields_end- text_fields_offset,
+        text_fields_len: text_fields_end - text_fields_offset,
         array_row_index_offset,
         array_row_index_len: array_row_index_end - array_row_index_offset,
         bool_fields_offset,
@@ -835,14 +846,18 @@ fn write_doc_lengths(
 fn write_array_row_index(out: &mut impl Write, idx: &ArrayRowIndex) -> io::Result<()> {
     write_u64(out, idx.base().raw())?;
     write_u32(out, to_u32(idx.len(), "array row count exceeds u32")?)?;
-    for (((&doc, &parent), &element), &array_xpath) in idx.row_to_doc().iter()
-    .zip(idx.parent_rows()).zip(idx.element_indices()).zip(idx.array_xpath())
-{
-    write_u64(out, doc)?;
-    write_u64(out, parent.raw())?;
-    write_u32(out, element)?;
-    write_u32(out, array_xpath)?;
-}
+    for (((&doc, &parent), &element), &array_xpath) in idx
+        .row_to_doc()
+        .iter()
+        .zip(idx.parent_rows())
+        .zip(idx.element_indices())
+        .zip(idx.array_xpath())
+    {
+        write_u64(out, doc)?;
+        write_u64(out, parent.raw())?;
+        write_u32(out, element)?;
+        write_u32(out, array_xpath)?;
+    }
     Ok(())
 }
 
@@ -853,7 +868,7 @@ pub(crate) fn write_merged_segment<'s>(
     deleted: &DeleteSet,
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
-    text_fields:&TextFields,
+    text_fields: &TextFields,
     array_row_index: &ArrayRowIndex,
     bool_fields: &BTreeMap<XPathId, BoolField>,
 ) -> io::Result<()> {
@@ -885,7 +900,7 @@ pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
     deleted: &DeleteSet,
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
-    text_fields:&TextFields,
+    text_fields: &TextFields,
     array_row_index: &ArrayRowIndex,
     bool_fields: &BTreeMap<XPathId, BoolField>,
 ) -> io::Result<()> {
@@ -910,13 +925,14 @@ pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
     write_dictionary(out, &fields)?;
     let dictionary_end = out.stream_position()?;
 
-    let numeric_fields_offset = write_numeric_fields(out,numeric_fields)?;
+    let numeric_fields_offset = write_numeric_fields(out, numeric_fields)?;
     let numeric_fields_end = out.stream_position()?;
 
     let text_fields_offset = write_text_fields(out, text_fields)?;
     let text_fields_end = out.stream_position()?;
 
-    let doc_id_range = compute_doc_id_range(doc_lengths, numeric_fields,text_fields).unwrap_or((0, 0));
+    let doc_id_range =
+        compute_doc_id_range(doc_lengths, numeric_fields, text_fields).unwrap_or((0, 0));
     let array_row_index_offset = out.stream_position()?;
     write_array_row_index(out, array_row_index)?;
     let array_row_index_end = out.stream_position()?;

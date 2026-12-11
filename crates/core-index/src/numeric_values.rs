@@ -256,7 +256,12 @@ impl NumericFields {
     }
 
     #[must_use]
-    pub fn top(&self, xpath: XPathId, count: usize, descending: bool) -> Vec<(DocId, NumericValue)> {
+    pub fn top(
+        &self,
+        xpath: XPathId,
+        count: usize,
+        descending: bool,
+    ) -> Vec<(DocId, NumericValue)> {
         self.field(xpath)
             .map(|field| field.top(count, descending))
             .unwrap_or_default()

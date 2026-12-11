@@ -386,4 +386,3 @@ impl<'bytes> RecordReader<'bytes> {
         }
     }
 }
-
