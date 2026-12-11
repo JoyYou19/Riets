@@ -126,7 +126,7 @@ impl ShardManager {
         while let Some(joined) = round_two.join_next().await {
             fact_parts.push(joined.map_err(err)?);
         }
-        Ok(aggregation::finish(&plan, &dimensions, fact_parts))
+       aggregation::finish(&plan, &dimensions, fact_parts)
     }
 
  

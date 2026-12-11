@@ -246,14 +246,16 @@ pub fn fact_part(
     // buffers reused for every document: no allocation per document
     let mut fact_part = FactPart::default();
     fact_part.documents_per_label = plan
-        .groups
-        .iter()
-        .enumerate()
-        .map(|(level, planned_level)| match planned_level {
-            PlannedLevel::Terms { .. } => vec![0; dimensions.label_count(level)],
-            _ => Vec::new(),
-        })
-        .collect();
+    .groups
+    .iter()
+    .enumerate()
+    .map(|(level, planned_level)| match planned_level {
+        PlannedLevel::Terms { .. } | PlannedLevel::Edges { .. } => {
+            vec![0; dimensions.label_count(level)]
+        }
+        _ => Vec::new(),
+    })
+    .collect();
     let mut document_values: Vec<DocumentValues> =
         vec![DocumentValues::default(); plan.measures.len()];
     let mut target_numbers_per_relation: Vec<Vec<i64>> = vec![Vec::new(); relation_cursors.len()];

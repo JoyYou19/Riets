@@ -14,7 +14,7 @@ mod search_command_def;
 
 pub use aggregate_command_def::{
     AggregateCommand, AggregateResponse, EdgeFilter, EdgeStep, GroupLevel, MeasureSpec,
-    MeasureValue, RangeSpec,Measure
+    MeasureValue, RangeSpec,Measure,SortDirection,OrderSpec
 };
 pub use database_command_def::{
     CreateDatabaseRequest, GetLogsRequest, LoginResponse, RenameDatabaseRequest, TimingsRequest,

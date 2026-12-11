@@ -2,25 +2,34 @@ use crate::command_response_definitions::{Command, EdgeDirection, GraphWalkSpec,
 use crate::errors::CorelamoError;
 use indexmap::IndexMap;
 use serde::Deserialize;
+use serde_json::value::Index;
 use simd_json::OwnedValue;
 use simd_json::owned::Object;
 
 //this is for what are the levels of aggregation
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case",deny_unknown_fields)]
 pub enum GroupLevel {
     Terms {
         field: String,
         size: Option<usize>,
+        order:Option<OrderSpec>,
+        min_count:Option<u64>,
+        #[serde(default)]
+        other:bool
     },
     Histogram {
         field: String,
         interval: f64,
+        #[serde(default)]
+        fill_empty:bool
     },
     DateHistogram {
         field: String,
         interval: String,
         timezone: Option<String>,
+        #[serde(default)]
+        fill_empty:bool
     },
     Range {
         field: String,
@@ -30,7 +39,25 @@ pub enum GroupLevel {
     Edges {
         path: Vec<EdgeStep>,
         field: String,
+        order:Option<OrderSpec>,
+        min_count:Option<u64>
     },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OrderSpec {
+    /// by document count; default direction desc
+    Count { direction: Option<SortDirection> },
+    /// by label (text order); default direction asc
+    Key { direction: Option<SortDirection> },
+    /// by one measure's value for the label; default direction desc
+    Measure { measure: String, direction: Option<SortDirection> },
 }
 //this is for the Range aggregation
 #[derive(Debug, Clone, Deserialize)]
