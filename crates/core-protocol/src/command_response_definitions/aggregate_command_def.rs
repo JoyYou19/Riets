@@ -69,7 +69,6 @@ pub struct RangeSpec {
     pub to: Option<f64>,       // not included; None = no upper limit
     pub label: Option<String>, // name in the response; None = make one like "5–7"
 }
-
 /// One step of an edge path: the relationship type to follow.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,11 +112,12 @@ pub enum MeasureSpec {
     Max(String),
     CountRows(String),
     CountMissing(String),
-    DistinctCount(String),
+    DistinctCount(DistinctCountSpec),
     Median(String),
     Percentile(PercentileSpec),
     First(OrderedValueSpec),
     Last(OrderedValueSpec),
+    
 }
 #[derive(Debug, Clone)]
 pub struct Measure {
@@ -200,6 +200,18 @@ pub enum MeasureValue {
     Empty,
 }
 
+/// `distinct_count`: a field's name, or a path whose end documents are counted.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum DistinctCountSpec{
+    Field(String),
+    Connected(ConnectedDocuments)
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectedDocuments {
+    pub path: Vec<EdgeStep>,
+}
 pub struct AggregateResponse {
     pub group_by: Vec<String>,
     pub measures: Vec<String>,

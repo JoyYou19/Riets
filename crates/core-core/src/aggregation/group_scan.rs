@@ -1,4 +1,5 @@
 use ahash::HashMap;
+use ahash::HashSet;
 use core_index::analyzer::Analyzer;
 use core_index::lsm::IndexSnapshot;
 use core_index::types::DocId;
@@ -19,10 +20,59 @@ use crate::aggregation::plan::PlannedLevel;
 enum MeasurePairs {
     Values(Vec<(DocId, f64)>),
     RowCounts(Vec<(DocId, u64)>),
+    Distinct(Vec<(DocId, u64)>),
+    Targets(usize),
 }
 enum MeasureCursor<'pairs> {
     Values(Cursor<'pairs, f64>),
     RowCounts(Cursor<'pairs, u64>),
+    Distinct(Cursor<'pairs, u64>),
+    Targets(usize),
+}
+fn text_ahasher() -> ahash::RandomState {
+    ahash::RandomState::with_seeds(0x5eed_0001, 0x5eed_0002, 0x5eed_0003, 0x5eed_0004)
+}
+/// distinct_count of a text field: (document, hash of each exact value), sorted, repeats removed.
+/// Each part's dictionary is hashed once, not once per document.
+fn distinct_text_pairs(
+    snapshot: &IndexSnapshot,
+    field: XPathId,
+    documents: &RoaringTreemap,
+) -> Vec<(DocId, u64)> {
+    let hasher = text_ahasher();
+    let mut pairs = Vec::new();
+    for part in snapshot.text_parts(field) {
+        let hash_by_value_number: Vec<u64> = (0..part.value_count())
+            .map(|value_number| {
+                part.value_of(u32::try_from(value_number).unwrap_or(u32::MAX))
+                    .map_or(0, |value| hasher.hash_one(value))
+            })
+            .collect();
+        part.for_each_document_number(&mut |document, value_number| {
+            if documents.contains(document)
+                && let Some(&hash) = hash_by_value_number.get(value_number as usize)
+            {
+                pairs.push((document, hash));
+            }
+        });
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+}
+
+/// distinct_count of a number or date field: every value's bits; -0.0 and 0.0 are one value.
+fn distinct_number_pairs(
+    snapshot: &IndexSnapshot,
+    xpath: XPathId,
+    documents: &RoaringTreemap,
+) -> Vec<(DocId, u64)> {
+    let mut pairs: Vec<(DocId, u64)> = field_value_pairs(snapshot, xpath, documents)
+        .into_iter()
+        .map(|(document, value)| (document, (value + 0.0).to_bits()))
+        .collect();
+    pairs.dedup(); // already sorted by document; equal values of one document are next to each other only if sorted
+    pairs
 }
 /// One numeric field's values for `documents`, sorted by document.
 fn field_value_pairs(
@@ -140,7 +190,21 @@ pub fn fact_part(
             )
         })
         .collect();
-
+    let existing_targets_per_relation: Vec<Option<HashSet<i64>>> = (0..projections.len())
+    .map(|relation| {
+        let used = plan.measures.iter().any(|planned_measure| {
+            matches!(planned_measure.source, MeasureSource::DistinctTargets(position) if position == relation)
+        });
+        used.then(|| {
+            projections[relation]
+                .targets_by_shard
+                .iter()
+                .flatten()
+                .map(|&(_, target_number)| target_number)
+                .collect()
+        })
+    })
+    .collect();
     let measure_pair_lists: Vec<Option<MeasurePairs>> = plan
         .measures
         .iter()
@@ -156,6 +220,14 @@ pub fn fact_part(
                     .filter(|(document, _)| documents.contains(*document))
                     .collect(),
             )),
+            MeasureSource::DistinctNumbers(xpath) => Some(MeasurePairs::Distinct(
+                distinct_number_pairs(snapshot, xpath, &documents),
+            )),
+
+            MeasureSource::DistinctTexts(xpath) => Some(MeasurePairs::Distinct(
+                distinct_text_pairs(snapshot, xpath, &documents),
+            )),
+            MeasureSource::DistinctTargets(relation) => Some(MeasurePairs::Targets(relation)),
         })
         .collect();
     let mut measure_cursors: Vec<Option<MeasureCursor<'_>>> = measure_pair_lists
@@ -166,6 +238,8 @@ pub fn fact_part(
                 MeasurePairs::RowCounts(row_counts) => {
                     MeasureCursor::RowCounts(Cursor::new(row_counts))
                 }
+                MeasurePairs::Distinct(pairs) => MeasureCursor::Distinct(Cursor::new(pairs)),
+                MeasurePairs::Targets(relation) => MeasureCursor::Targets(*relation),
             })
         })
         .collect();
@@ -258,6 +332,7 @@ pub fn fact_part(
         .collect();
     let mut document_values: Vec<DocumentValues> =
         vec![DocumentValues::default(); plan.measures.len()];
+    let mut distinct_values: Vec<Vec<u64>> = vec![Vec::new(); plan.measures.len()];
     let mut target_numbers_per_relation: Vec<Vec<i64>> = vec![Vec::new(); relation_cursors.len()];
     let mut label_numbers_per_level: Vec<Vec<u32>> = vec![Vec::new(); plan.groups.len()];
     let mut group_codes: Vec<u64> = Vec::new();
@@ -315,11 +390,14 @@ pub fn fact_part(
             *passes = passes_own_filter && passes_edge_filters;
         }
 
-        for ((values, measure_cursor), planned_measure) in document_values
-            .iter_mut()
-            .zip(&mut measure_cursors)
-            .zip(&plan.measures)
+        for (((values, document_distinct_values), measure_cursor), planned_measure) in
+            document_values
+                .iter_mut()
+                .zip(&mut distinct_values)
+                .zip(&mut measure_cursors)
+                .zip(&plan.measures)
         {
+            document_distinct_values.clear();
             *values = match measure_cursor {
                 None => DocumentValues {
                     counted: true,
@@ -338,6 +416,30 @@ pub fn fact_part(
                         value_count: rows,
                     }
                 }
+                Some(MeasureCursor::Distinct(cursor)) => {
+                    document_distinct_values
+                        .extend(cursor.take(document).iter().map(|pair| pair.1));
+                    DocumentValues {
+                        counted: true,
+                        ..DocumentValues::default()
+                    }
+                }
+                Some(MeasureCursor::Targets(relation)) => {
+                    let existing_targets = existing_targets_per_relation[*relation].as_ref();
+                    document_distinct_values.extend(
+                        target_numbers_per_relation[*relation]
+                            .iter()
+                            .filter(|target_number| {
+                                existing_targets
+                                    .is_some_and(|targets| targets.contains(target_number))
+                            })
+                            .map(|&target_number| target_number as u64),
+                    );
+                    DocumentValues {
+                        counted: true,
+                        ..DocumentValues::default()
+                    }
+                }
             };
             // read the cursor first either way, so it stays in step with the documents
             if planned_measure
@@ -345,9 +447,10 @@ pub fn fact_part(
                 .is_some_and(|filter_position| !measure_filter_passes[filter_position])
             {
                 *values = DocumentValues::default();
+                document_distinct_values.clear();
             }
         }
-        fact_part.total.add_document(&document_values);
+        fact_part.total.add_document(&document_values,&distinct_values);
         let mut outside_top_only = false;
         // this document's label numbers per level
         for (
@@ -504,7 +607,7 @@ pub fn fact_part(
                 .groups
                 .entry(*group_code)
                 .or_default()
-                .add_document(&document_values);
+                .add_document(&document_values,&distinct_values);
         }
     }
     fact_part

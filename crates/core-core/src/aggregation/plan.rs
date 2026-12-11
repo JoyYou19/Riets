@@ -7,10 +7,8 @@ use core_index::{
 };
 use core_protocol::{
     command_response_definitions::{
-        AggregateCommand, EdgeDirection, EdgeStep, GroupLevel, Measure, MeasureSpec, OrderSpec,
-        SortDirection,
-    },
-    errors::CorelamoError,
+        AggregateCommand, DistinctCountSpec, EdgeDirection, EdgeStep, GroupLevel, Measure, MeasureSpec, OrderSpec, SortDirection,
+    }, errors::CorelamoError,
 };
 use core_query::resolver::{FieldQuery, resolve_filters};
 use indexmap::IndexMap;
@@ -52,6 +50,12 @@ pub(crate) enum MeasureSource {
     Values(XPathId),
     /// rows of a struct array field (count_rows / count_missing only)
     ArrayRows(XPathId),
+    //exact values
+    DistinctTexts(XPathId),
+    //values
+    DistinctNumbers(XPathId),
+    //relations
+    DistinctTargets(usize),
 }
 /// A measure's own `filter` / `edge_filters`, compiled once and shared by every measure that
 /// asks for the same filter.
@@ -60,7 +64,6 @@ pub(crate) struct MeasureFilter {
     /// Positions in `plan.relations` (each `for_measure`, each with `target_filters`).
     pub(crate) relations: Vec<usize>,
 }
-
 pub(crate) struct PlannedMeasure {
     pub(crate) spec: MeasureSpec,
     pub(crate) source: MeasureSource,
@@ -397,8 +400,29 @@ impl AggregatePlan {
                         })?
                         .xpath(policy),
                 ),
-                MeasureSpec::DistinctCount(_)
-                | MeasureSpec::Median(_)
+                MeasureSpec::DistinctCount(DistinctCountSpec::Connected(connected)) => {
+                    let steps = planned_steps(
+                        &connected.path,
+                        &format!("measure '{name}' distinct_count"),
+                    )?;
+                    MeasureSource::DistinctTargets(relation_index(&mut relations, steps))
+                }
+                MeasureSpec::DistinctCount(DistinctCountSpec::Field(field)) => {
+                    let field_policy = policy
+                        .field_by_path(field)
+                        .ok_or_else(|| bad(format!("measure '{name}': no field '{field}'")))?;
+                    if field_policy.kind.is_numeric() || field_policy.kind.is_date() {
+                        MeasureSource::DistinctNumbers(field_policy.xpath(policy))
+                    } else {
+                        // text: needs $exact, like terms; values are stored under the exact xpath
+                        MeasureSource::DistinctTexts(exact_text_xpath(
+                            policy,
+                            field,
+                            &format!("measure '{name}' distinct_count"),
+                        )?)
+                    }
+                }
+                MeasureSpec::Median(_)
                 | MeasureSpec::Percentile(_)
                 | MeasureSpec::First(_)
                 | MeasureSpec::Last(_) => {

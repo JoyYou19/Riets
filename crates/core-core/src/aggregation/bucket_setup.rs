@@ -466,7 +466,13 @@ pub fn dimension_part(
             }
             PlannedLevel::Histogram { field, .. } | PlannedLevel::DateHistogram { field, .. } => {
                 let mut bounds: Option<(f64, f64)> = None;
-                snapshot.for_each_doc_value(*field, &mut |_, value| {
+                snapshot.for_each_doc_value(*field, &mut |document, value| {
+                    if filtered_documents
+                        .as_ref()
+                        .is_some_and(|passing_documents| !passing_documents.contains(document))
+                    {
+                        return; // outside the request's filters: not part of the axis
+                    }
                     let number = value.as_f64();
                     bounds = Some(match bounds {
                         None => (number, number),
