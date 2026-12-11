@@ -12,7 +12,9 @@ fn edges_json(edges: &[GraphEdgeOut]) -> OwnedValue {
 }
 
 /// `{ id: document }` for the `nodes` part of a graph reply.
-pub(super) fn documents_json(documents: &[(String, DocumentOut)]) -> Result<OwnedValue, CorelamoError> {
+pub(super) fn documents_json(
+    documents: &[(String, DocumentOut)],
+) -> Result<OwnedValue, CorelamoError> {
     let mut nodes = Object::new();
     for (document_id, document) in documents {
         nodes.insert(document_id.clone(), document.value()?.into_owned());
@@ -37,18 +39,27 @@ pub(crate) fn check_graph_read_options(
     }
     Ok(())
 }
-pub(crate)  fn traversed_nodes_json(nodes:&[TraversedNode]) -> OwnedValue{
-    let nodes_json:Vec<OwnedValue> = nodes.iter()
-    .map(|node|{
-        let mut node_object = Object::new();
-        node_object.insert("id".into(), OwnedValue::from(node.id.clone()));
-        node_object.insert("depth".into(),OwnedValue::from(u64::try_from(node.depth).unwrap_or(u64::MAX)));
-        node_object.insert("via".into(), node.via.as_ref().map_or_else(|| OwnedValue::from(()), GraphEdgeOut::to_json),
-    );
-    OwnedValue::from(node_object)
-}).collect();
-OwnedValue::from(nodes_json)
-    }
+pub(crate) fn traversed_nodes_json(nodes: &[TraversedNode]) -> OwnedValue {
+    let nodes_json: Vec<OwnedValue> = nodes
+        .iter()
+        .map(|node| {
+            let mut node_object = Object::new();
+            node_object.insert("id".into(), OwnedValue::from(node.id.clone()));
+            node_object.insert(
+                "depth".into(),
+                OwnedValue::from(u64::try_from(node.depth).unwrap_or(u64::MAX)),
+            );
+            node_object.insert(
+                "via".into(),
+                node.via
+                    .as_ref()
+                    .map_or_else(|| OwnedValue::from(()), GraphEdgeOut::to_json),
+            );
+            OwnedValue::from(node_object)
+        })
+        .collect();
+    OwnedValue::from(nodes_json)
+}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkEdge {
@@ -229,8 +240,6 @@ impl GraphEdgeOut {
     }
 }
 
-
-
 impl ResponseData for GraphEdgesResponse {
     fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
         let mut reply = Object::new();
@@ -353,7 +362,7 @@ pub struct GraphTraverseResponse {
 
 impl ResponseData for GraphTraverseResponse {
     fn to_json(&self) -> Result<OwnedValue, CorelamoError> {
-        let reached: Vec<OwnedValue> = self
+        let _reached: Vec<OwnedValue> = self
             .reached
             .iter()
             .map(|node| {
@@ -478,20 +487,22 @@ impl ResponseData for GraphShortestPathResponse {
     }
 }
 
-#[derive(Debug, Clone,Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SearchGraph{
+pub struct SearchGraph {
     //search only documents walk reaches
     pub restrict: Option<GraphWalkSpec>,
     //Rank documents closer to these documents higher
     // pub boost: Option<GraphWalk>,
-    pub expand: Option<GraphExpandSpec>
+    pub expand: Option<GraphExpandSpec>,
 }
 
 impl SearchGraph {
     pub fn check(&self) -> Result<(), CorelamoError> {
         if self.restrict.is_none() && self.expand.is_none() {
-            return Err(CorelamoError::InvalidData("graph: give restrict or expand".to_owned()));
+            return Err(CorelamoError::InvalidData(
+                "graph: give restrict or expand".to_owned(),
+            ));
         }
         if let Some(restrict) = &self.restrict {
             restrict.check("graph.restrict")?;
@@ -538,13 +549,22 @@ impl GraphWalkSpec {
             return invalid(format!("{name}: from must list at least one non-empty id"));
         }
         if self.from.len() > Self::MAX_START_IDS {
-            return invalid(format!("{name}: from takes at most {} ids", Self::MAX_START_IDS));
+            return invalid(format!(
+                "{name}: from takes at most {} ids",
+                Self::MAX_START_IDS
+            ));
         }
         if self.max_depth() == 0 || self.max_depth() > Self::MAX_DEPTH {
-            return invalid(format!("{name}: max_depth must be 1 to {}", Self::MAX_DEPTH));
+            return invalid(format!(
+                "{name}: max_depth must be 1 to {}",
+                Self::MAX_DEPTH
+            ));
         }
         if self.max_nodes() == 0 || self.max_nodes() > Self::MAX_NODES {
-            return invalid(format!("{name}: max_nodes must be 1 to {}", Self::MAX_NODES));
+            return invalid(format!(
+                "{name}: max_nodes must be 1 to {}",
+                Self::MAX_NODES
+            ));
         }
         check_graph_read_options(name, self.types.as_ref(), None, false)
     }
@@ -626,7 +646,10 @@ impl BoostSpec {
 
     pub fn check_all(boosts: &[Self]) -> Result<(), CorelamoError> {
         if boosts.len() > Self::MAX_BOOSTS {
-            return Err(CorelamoError::InvalidData(format!("boost: at most {} entries", Self::MAX_BOOSTS)));
+            return Err(CorelamoError::InvalidData(format!(
+                "boost: at most {} entries",
+                Self::MAX_BOOSTS
+            )));
         }
         for (position, boost) in boosts.iter().enumerate() {
             let name = format!("boost[{position}]");
@@ -653,9 +676,9 @@ impl BoostSpec {
 //graph verification
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GraphVerifyCommand{
+pub struct GraphVerifyCommand {
     #[serde(default)]
-    pub repair:bool
+    pub repair: bool,
 }
 impl Command for GraphVerifyCommand {}
 /// Differences between the live graph and what it's built from, for one kind of edge.
@@ -683,11 +706,23 @@ pub struct GraphVerifyResponse {
 /// One kind of edge's differences as JSON.
 fn drift_json(drift: &GraphDrift) -> OwnedValue {
     let texts = |examples: &[String]| {
-        OwnedValue::from(examples.iter().cloned().map(OwnedValue::from).collect::<Vec<_>>())
+        OwnedValue::from(
+            examples
+                .iter()
+                .cloned()
+                .map(OwnedValue::from)
+                .collect::<Vec<_>>(),
+        )
     };
     let mut reply = Object::new();
-    reply.insert("missing_from_graph".into(), OwnedValue::from(drift.missing_from_graph as u64));
-    reply.insert("extra_in_graph".into(), OwnedValue::from(drift.extra_in_graph as u64));
+    reply.insert(
+        "missing_from_graph".into(),
+        OwnedValue::from(drift.missing_from_graph as u64),
+    );
+    reply.insert(
+        "extra_in_graph".into(),
+        OwnedValue::from(drift.extra_in_graph as u64),
+    );
     reply.insert("missing".into(), texts(&drift.missing_examples));
     reply.insert("extra".into(), texts(&drift.extra_examples));
     OwnedValue::from(reply)

@@ -84,7 +84,7 @@ impl ShardManager {
         }
 
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
-        
+
         let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         Ok(Self {
             shards,
@@ -214,7 +214,7 @@ impl ShardManager {
             })??;
         }
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
-      
+
         let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         let manager = Self {
             shards,
@@ -229,7 +229,6 @@ impl ShardManager {
             backup_dir,
             synonyms,
             models,
-
 
             graph: Arc::new(RwLock::new(GraphStore::new())),
             graph_journal,
@@ -247,7 +246,6 @@ impl ShardManager {
         let policy = IndexPolicy::load(&self.root)?;
         let options = DatabaseOptions::load_from_file(&self.root)?;
 
-       
         *self.policy.write() = Arc::new(policy.clone());
         *self.options.write() = options.clone();
 
@@ -379,7 +377,6 @@ impl ShardManager {
         all_fields.save(&self.root)?;
         *self.all_fields.write() = all_fields;
 
-      
         {
             let mut graph = self.graph.write();
             self.graph_journal.clear()?;

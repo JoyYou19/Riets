@@ -6,7 +6,7 @@ use core_index::types::DocId;
 use core_protocol::{command_response_definitions::EdgeDirection, errors::CorelamoError};
 
 use crate::aggregation::plan::PlannedStep;
-const MAX_PROJECTED_PAIRS:usize= 20_000_000;
+const MAX_PROJECTED_PAIRS: usize = 20_000_000;
 /// The edges of one relationship type, split by shard, taken from the graph once per query
 /// so both aggregation rounds see the same edges.
 pub struct EdgeProjection {
@@ -35,12 +35,18 @@ impl EdgeProjection {
         let mut step_relations: Vec<(RelationId, EdgeDirection)> = Vec::with_capacity(steps.len());
         for step in steps {
             let Some(relation_id) = graph.relation_id(&step.relation) else {
-                return Ok(Self { pairs_by_shard, targets_by_shard });
+                return Ok(Self {
+                    pairs_by_shard,
+                    targets_by_shard,
+                });
             };
             step_relations.push((relation_id, step.direction));
         }
         let Some(&(first_relation, first_direction)) = step_relations.first() else {
-            return Ok(Self { pairs_by_shard, targets_by_shard });
+            return Ok(Self {
+                pairs_by_shard,
+                targets_by_shard,
+            });
         };
 
         let document_of_node = |node_key: NodeKey| -> Option<(usize, DocId)> {
@@ -81,7 +87,8 @@ impl EdgeProjection {
                     let target_number = match number_of_target.entry(target_node) {
                         Entry::Occupied(existing) => *existing.get(),
                         Entry::Vacant(slot) => {
-                            if let Some((target_shard, target_document)) = document_of_node(target_node)
+                            if let Some((target_shard, target_document)) =
+                                document_of_node(target_node)
                                 && let Some(shard_targets) = targets_by_shard.get_mut(target_shard)
                             {
                                 shard_targets.push((target_document, next_number));
@@ -106,7 +113,10 @@ impl EdgeProjection {
             shard_pairs.sort_unstable();
             shard_pairs.dedup(); // two routes, or parallel edges, to one target count once
         }
-        Ok(Self { pairs_by_shard, targets_by_shard })
+        Ok(Self {
+            pairs_by_shard,
+            targets_by_shard,
+        })
     }
 }
 
@@ -136,12 +146,18 @@ impl<IsDocument: Fn(NodeKey) -> bool> PathWalker<'_, IsDocument> {
         {
             if matches!(direction, EdgeDirection::Out | EdgeDirection::Both) {
                 next_nodes.extend(
-                    node.outgoing.iter().filter(|adjacent| adjacent.relation == relation).map(|adjacent| adjacent.other_node),
+                    node.outgoing
+                        .iter()
+                        .filter(|adjacent| adjacent.relation == relation)
+                        .map(|adjacent| adjacent.other_node),
                 );
             }
             if matches!(direction, EdgeDirection::In | EdgeDirection::Both) {
                 next_nodes.extend(
-                    node.incoming.iter().filter(|adjacent| adjacent.relation == relation).map(|adjacent| adjacent.other_node),
+                    node.incoming
+                        .iter()
+                        .filter(|adjacent| adjacent.relation == relation)
+                        .map(|adjacent| adjacent.other_node),
                 );
             }
         }
@@ -151,7 +167,8 @@ impl<IsDocument: Fn(NodeKey) -> bool> PathWalker<'_, IsDocument> {
         }
         final_nodes.sort_unstable();
         final_nodes.dedup();
-        self.final_nodes_cache.insert((step_index, node_key), final_nodes.clone());
+        self.final_nodes_cache
+            .insert((step_index, node_key), final_nodes.clone());
         final_nodes
     }
 }

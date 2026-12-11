@@ -24,7 +24,12 @@ use core_timing::timed;
 use indexmap::IndexMap;
 use simd_json::OwnedValue;
 use std::{
-    collections::{BTreeSet, VecDeque}, fs::{self, File}, io::{self, Write}, path::{Path, PathBuf}, sync::{Arc, mpsc}, time::{Duration, Instant, SystemTime},
+    collections::{BTreeSet, VecDeque},
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{
@@ -41,10 +46,14 @@ use core_storage::{
     binary_store::{
         BinaryDocumentStore, CompletedSegmentCompaction, DEFAULT_SEGMENT_SIZE,
         SegmentCompactionJob, StoreSnapshot, save_maps,
-    }, document_store::{DocumentStore, StoredDocument}, json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node}, search_database::{
+    },
+    document_store::{DocumentStore, StoredDocument},
+    json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node},
+    search_database::{
         DeleteReport, DocumentInput, FlushTicket, IndexMode, InsertReport, ReplaceReport,
         SearchDatabase,
-    }, wal::{SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
+    },
+    wal::{SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
 };
 
 use crate::embed::EmbeddingJob;
@@ -1827,7 +1836,7 @@ fn documents_from_wal(
     let mut inputs = Vec::with_capacity(docs.len());
     for doc in docs {
         match parse_source_into_node(&doc.source, policy) {
-           Ok(parsed) => inputs.push(DocumentInput {
+            Ok(parsed) => inputs.push(DocumentInput {
                 external_id: doc.external_id,
                 parsed,
                 source: doc.source,

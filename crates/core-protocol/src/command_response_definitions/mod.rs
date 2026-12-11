@@ -13,8 +13,8 @@ mod graph_command_def;
 mod search_command_def;
 
 pub use aggregate_command_def::{
-    AggregateCommand, AggregateResponse, EdgeFilter, EdgeStep, GroupLevel, MeasureSpec,
-    MeasureValue, RangeSpec,Measure,SortDirection,OrderSpec
+    AggregateCommand, AggregateResponse, EdgeFilter, EdgeStep, GroupLevel, Measure, MeasureSpec,
+    MeasureValue, OrderSpec, RangeSpec, SortDirection,
 };
 pub use database_command_def::{
     CreateDatabaseRequest, GetLogsRequest, LoginResponse, RenameDatabaseRequest, TimingsRequest,
@@ -24,10 +24,10 @@ pub use document_command_def::{
     PartialReplaceCommand, PartialReplaceItem, RetrieveResponse,
 };
 pub use graph_command_def::{
-    BoostSpec, EdgeDirection, EdgeList, GraphDrift, GraphEdgeOut, GraphEdgesCommand, GraphEdgesResponse,
-    GraphExpandSpec, GraphShortestPathCommand, GraphShortestPathResponse, GraphTraverseCommand,
-    GraphTraverseResponse, GraphVerifyCommand, GraphVerifyResponse, GraphWalkSpec, LinkCommand, LinkEdge,
-    SearchGraph, TraversedNode, UnlinkCommand, UnlinkEdge,
+    BoostSpec, EdgeDirection, EdgeList, GraphDrift, GraphEdgeOut, GraphEdgesCommand,
+    GraphEdgesResponse, GraphExpandSpec, GraphShortestPathCommand, GraphShortestPathResponse,
+    GraphTraverseCommand, GraphTraverseResponse, GraphVerifyCommand, GraphVerifyResponse,
+    GraphWalkSpec, LinkCommand, LinkEdge, SearchGraph, TraversedNode, UnlinkCommand, UnlinkEdge,
 };
 pub use search_command_def::{
     DidYouMeanRequest, Fuzziness, HighlightCommand, HighlightFieldOptions, InfoWordsRequest,

@@ -382,7 +382,7 @@ impl SearchSide {
 /// Searches from both ends, always growing the smaller frontier by one whole level. Returns
 /// the path (ids and edges) or None, and whether the search was complete: false when it gave
 /// up at `MAX_VISITED_NODES`, so None doesn't prove there is no path.
-type ShortestPath=(Option<(Vec<String>, Vec<FoundEdge>)>, bool);
+type ShortestPath = (Option<(Vec<String>, Vec<FoundEdge>)>, bool);
 fn find_shortest_path(
     graph: &GraphStore,
     shards: &[ShardHandle],
@@ -677,7 +677,9 @@ const fn origin_order(origin: EdgeOrigin) -> u8 {
     }
 }
 
-pub(super) fn unique_in_request_order<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+pub(super) fn unique_in_request_order<'a>(
+    ids: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
     let mut seen = HashSet::new();
     ids.into_iter()
         .filter(|id| seen.insert(id.as_str()))

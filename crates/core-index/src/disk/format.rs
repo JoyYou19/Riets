@@ -287,8 +287,8 @@ pub struct SegmentFooter {
     pub dictionary_len: u64,
     pub numeric_fields_offset: u64,
     pub numeric_fields_len: u64,
-    pub text_fields_offset:u64,
-    pub text_fields_len:u64,
+    pub text_fields_offset: u64,
+    pub text_fields_len: u64,
     pub array_row_index_offset: u64,
     pub array_row_index_len: u64,
     pub term_count: u32,
@@ -296,5 +296,4 @@ pub struct SegmentFooter {
     pub max_doc_id: u64,
     pub bool_fields_offset: u64,
     pub bool_fields_len: u64,
-
 }

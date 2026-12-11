@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use core_protocol::command_response_definitions::{AggregateCommand, AggregateResponse, GraphWalkSpec};
+use core_protocol::command_response_definitions::{
+    AggregateCommand, AggregateResponse, GraphWalkSpec,
+};
 use core_protocol::errors::CorelamoError;
 use roaring::RoaringTreemap;
 use tokio::task::JoinSet;
@@ -17,18 +19,17 @@ impl ShardManager {
         &self,
         cmd: &AggregateCommand,
     ) -> Result<AggregateResponse, CorelamoError> {
-       
         let policy = self.policy.read().clone();
         let plan = Arc::new(AggregatePlan::compile(
             cmd,
             &policy,
             &self.analyzer_set.read(),
         )?);
-        let restrict_allowed:Option<Arc<Vec<RoaringTreemap>>> = match &cmd.restrict{
-            Some(restrict) =>{
+        let restrict_allowed: Option<Arc<Vec<RoaringTreemap>>> = match &cmd.restrict {
+            Some(restrict) => {
                 restrict.check("restrict")?;
                 let (allowed, truncated) = self.allowed_by_walk(restrict).await?;
-                if truncated{
+                if truncated {
                     return Err(CorelamoError::InvalidData(format!(
                         "restrict: the walk reaches more than max_nodes ({}) documents, so the
                          counts would be too low; raise max_nodes or narrow the walk",
@@ -37,7 +38,7 @@ impl ShardManager {
                 }
                 Some(Arc::new(allowed))
             }
-            None => None
+            None => None,
         };
         let err = |e: tokio::task::JoinError| CorelamoError::Internal(e.to_string());
 
@@ -69,15 +70,10 @@ impl ShardManager {
 
         // round 1: pin snapshots, read bounds, labels and allowed targets
         let mut round_one = JoinSet::new();
-        for (shard_index, shard) in self.shards.iter().enumerate() 
-        {
+        for (shard_index, shard) in self.shards.iter().enumerate() {
             shard.ensure_readable()?;
-            let (shard, plan, projections) = (
-                shard.clone(),
-                Arc::clone(&plan),
-                Arc::clone(&projections),
-               
-            );
+            let (shard, plan, projections) =
+                (shard.clone(), Arc::clone(&plan), Arc::clone(&projections));
             round_one.spawn_blocking(move || {
                 let snapshot = shard.shared().snapshot.get();
                 let part = aggregation::dimension_part(
@@ -86,7 +82,6 @@ impl ShardManager {
                     shard.query_analyzer(),
                     &projections,
                     shard_index,
-                   
                 );
                 (shard_index, shard, snapshot, part)
             });
@@ -108,7 +103,7 @@ impl ShardManager {
                 Arc::clone(&plan),
                 Arc::clone(&dimensions),
                 Arc::clone(&projections),
-                 restrict_allowed.clone()
+                restrict_allowed.clone(),
             );
             round_two.spawn_blocking(move || {
                 aggregation::fact_part(
@@ -118,7 +113,9 @@ impl ShardManager {
                     shard.query_analyzer(),
                     &projections,
                     shard_index,
-                     restrict_allowed.as_deref().and_then(|per_shard| per_shard.get(shard_index))
+                    restrict_allowed
+                        .as_deref()
+                        .and_then(|per_shard| per_shard.get(shard_index)),
                 )
             });
         }
@@ -126,12 +123,11 @@ impl ShardManager {
         while let Some(joined) = round_two.join_next().await {
             fact_parts.push(joined.map_err(err)?);
         }
-       aggregation::finish(&plan, &dimensions, fact_parts)
+        aggregation::finish(&plan, &dimensions, fact_parts)
     }
 
- 
     //restrict max nodes so the walk is not massive for search
-     pub(in crate::shard_manager) async fn allowed_by_walk(
+    pub(in crate::shard_manager) async fn allowed_by_walk(
         &self,
         spec: &GraphWalkSpec,
     ) -> Result<(Vec<RoaringTreemap>, bool), CorelamoError> {

@@ -742,18 +742,18 @@ fn read_array_row_index(bytes: &[u8], footer: &SegmentFooter) -> io::Result<Arra
     let mut idx = ArrayRowIndex::new(base);
 
     for i in 0..count {
-    let doc = cursor.read_u64()?;
-    let parent = cursor.read_u64()?;
-    let element = cursor.read_u32()?;
-    let array_xpath = cursor.read_u32()?;
-    idx.push_row(
-        ArrayRowId::from_raw(base.raw() + (i as u64)),
-        array_xpath,
-        doc,
-        (parent != NO_PARENT_ROW.raw()).then_some(ArrayRowId::from_raw(parent)),
-        element,
-    );
-}
+        let doc = cursor.read_u64()?;
+        let parent = cursor.read_u64()?;
+        let element = cursor.read_u32()?;
+        let array_xpath = cursor.read_u32()?;
+        idx.push_row(
+            ArrayRowId::from_raw(base.raw() + (i as u64)),
+            array_xpath,
+            doc,
+            (parent != NO_PARENT_ROW.raw()).then_some(ArrayRowId::from_raw(parent)),
+            element,
+        );
+    }
     Ok(idx)
 }
 

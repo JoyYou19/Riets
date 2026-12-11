@@ -623,7 +623,10 @@ async fn run() -> io::Result<()> {
             "/api/databases/{db_name}/graph/shortest_path",
             post(handlers::graph_shortest_path_handler),
         )
-        .route("/api/databases/{db_name}/graph/verify", post(handlers::graph_verify_handler));
+        .route(
+            "/api/databases/{db_name}/graph/verify",
+            post(handlers::graph_verify_handler),
+        );
     let protected_routes = if enable_auth {
         protected_routes.layer(from_fn_with_state(
             state.clone(),

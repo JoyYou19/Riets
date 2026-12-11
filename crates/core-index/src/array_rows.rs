@@ -50,7 +50,7 @@ pub struct ArrayRowIndex {
     parent_row: Vec<ArrayRowId>,
     //in which [i] of the parent was this element in
     element_index: Vec<u32>,
-    array_xpath:Vec<XPathId>
+    array_xpath: Vec<XPathId>,
 }
 
 impl ArrayRowIndex {
@@ -61,7 +61,7 @@ impl ArrayRowIndex {
             row_to_doc: Vec::new(),
             element_index: Vec::new(),
             parent_row: Vec::new(),
-            array_xpath:Vec::new()
+            array_xpath: Vec::new(),
         }
     }
 
@@ -78,7 +78,7 @@ impl ArrayRowIndex {
     pub fn push_row(
         &mut self,
         array_row_id: ArrayRowId,
-        array_xpath:XPathId,
+        array_xpath: XPathId,
         doc: DocId,
         parent: Option<ArrayRowId>,
         element_index: u32,
@@ -170,7 +170,7 @@ impl ArrayRowIndex {
     pub const fn is_empty(&self) -> bool {
         self.row_to_doc.is_empty()
     }
-    pub fn array_xpath(&self) -> &[XPathId]{
+    pub fn array_xpath(&self) -> &[XPathId] {
         &self.array_xpath
     }
 }
@@ -180,4 +180,3 @@ impl Default for ArrayRowIndex {
         Self::new(ArrayRowId(0))
     }
 }
-

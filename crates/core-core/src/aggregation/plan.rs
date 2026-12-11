@@ -103,7 +103,7 @@ pub(crate) enum PlannedLevel {
         other: bool,
     },
 }
-#[derive(Clone,Copy,PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LevelOrder {
     //doc count
     Count(SortDirection),
@@ -447,11 +447,7 @@ impl AggregatePlan {
 /// The key a group_by entry gets in the response.
 fn level_name(level: &GroupLevel) -> String {
     match level {
-        GroupLevel::Edges {
-            path,
-            field,
-            ..
-        } => {
+        GroupLevel::Edges { path, field, .. } => {
             let step_names: Vec<String> = path
                 .iter()
                 .map(|step| step_name(&step.relation, step.direction))

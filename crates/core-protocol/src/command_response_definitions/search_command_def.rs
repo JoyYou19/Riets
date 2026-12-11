@@ -3,12 +3,14 @@ use core_index::fuzzy::default_max_edits;
 use simd_json::base::ValueAsScalar;
 use simd_json::{OwnedValue, json};
 //from abstract http text to our commands, useful for complex commands like search, retrieve....
+use super::graph_command_def::{
+    BoostSpec, SearchGraph, TraversedNode, documents_json, traversed_nodes_json,
+};
 use crate::command_response_helpers::escape_json_text;
 use crate::document_out::DocumentOut;
 use crate::errors::CorelamoError;
 use indexmap::IndexMap;
 use serde::Deserialize;
-use super::graph_command_def::{BoostSpec, SearchGraph, TraversedNode, documents_json, traversed_nodes_json};
 const fn wildcard_default() -> bool {
     true
 }
@@ -35,7 +37,7 @@ pub struct SearchCommand {
     pub match_mode: MatchMode,
     #[serde(default)]
     pub semantic: Option<bool>,
-   /// Use the relationships graph: restrict what is searched, or expand the hits.
+    /// Use the relationships graph: restrict what is searched, or expand the hits.
     pub graph: Option<SearchGraph>,
     /// Rank documents matching these higher: filters or graph walks, each with a weight.
     pub boost: Option<Vec<BoostSpec>>,
@@ -200,16 +202,22 @@ pub struct SearchResponse {
     docs: Docs,
     strip_id: Option<String>,
     total_hits: TotalHits,
-    //graph expantion per hit in hit order 
-    expanded:Option<Vec<Vec<TraversedNode>>>,
+    //graph expantion per hit in hit order
+    expanded: Option<Vec<Vec<TraversedNode>>>,
     //graph with connected documents
-    graph_nodes:Option<Vec<(String,DocumentOut)>>
+    graph_nodes: Option<Vec<(String, DocumentOut)>>,
 }
 
 impl SearchResponse {
     #[must_use]
     pub const fn new(docs: Docs, strip_id: Option<String>, total_hits: TotalHits) -> Self {
-        Self { docs, strip_id, total_hits, expanded: None, graph_nodes: None }
+        Self {
+            docs,
+            strip_id,
+            total_hits,
+            expanded: None,
+            graph_nodes: None,
+        }
     }
 
     #[must_use]
@@ -248,7 +256,7 @@ impl ResponseData for SearchResponse {
         if self.strip_id.is_some() {
             return None;
         }
-         if self.expanded.is_some() {
+        if self.expanded.is_some() {
             return None; // the raw fast path has no place for "expanded"
         }
         let mut out = Vec::with_capacity(self.docs.len().saturating_mul(64) + 32);
@@ -288,7 +296,7 @@ impl ResponseData for SearchResponse {
         Some(out)
     }
 
-     fn extra_fields(&self) -> Vec<(String, OwnedValue)> {
+    fn extra_fields(&self) -> Vec<(String, OwnedValue)> {
         let mut fields = vec![(
             "total_hits".to_owned(),
             json!({ "value": self.total_hits.value, "more": self.total_hits.more }),

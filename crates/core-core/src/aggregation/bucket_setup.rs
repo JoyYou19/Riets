@@ -1,13 +1,10 @@
 use super::Key;
 use super::plan::PlannedLevel;
-use crate::{
-    aggregation::{
-        calendar::{self, CalendarUnit},
-        docs_or_all,
-        edge_projection::EdgeProjection,
-        plan::AggregatePlan,
-    },
-
+use crate::aggregation::{
+    calendar::{self, CalendarUnit},
+    docs_or_all,
+    edge_projection::EdgeProjection,
+    plan::AggregatePlan,
 };
 use ahash::{HashMap, HashMapExt, HashSet};
 use chrono_tz::Tz;
@@ -56,8 +53,6 @@ pub(crate) enum BucketRule {
         label_number_of_value: HashMap<Box<str>, u32>,
     },
 }
-
-
 
 /// Documents per value of  text field among `documents` (all live ones when `None`).
 /// A document counts once per value, however many times it holds it.
@@ -285,7 +280,10 @@ impl Dimensions {
                     out.names.push(label_texts);
                     out.lookups.push(BucketRule::Range);
                 }
-                (PlannedLevel::Terms { other,.. }, ShardBucketInput::TermCounts(counts_from_shards)) => {
+                (
+                    PlannedLevel::Terms { other, .. },
+                    ShardBucketInput::TermCounts(counts_from_shards),
+                ) => {
                     let mut count_of_value: HashMap<Box<str>, u64> = HashMap::new();
                     for (value, count) in counts_from_shards {
                         *count_of_value.entry(value).or_default() += count;
@@ -300,7 +298,7 @@ impl Dimensions {
                             u32::try_from(label_texts.len() - 1).unwrap_or(u32::MAX),
                         );
                     }
-                    if *other{
+                    if *other {
                         label_texts.push(Some("Other".to_owned()));
                     }
                     out.names.push(label_texts);
@@ -435,7 +433,9 @@ pub fn dimension_part(
 
     for planned_level in &plan.groups {
         match planned_level {
-            PlannedLevel::Edges { relation, field,.. } => {
+            PlannedLevel::Edges {
+                relation, field, ..
+            } => {
                 let shard_targets = shard_targets_of(*relation);
                 let target_number_of_document: HashMap<DocId, i64> =
                     shard_targets.iter().copied().collect();

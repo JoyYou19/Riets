@@ -1,7 +1,12 @@
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates}, numeric_values::{NumericBound, NumericValue}, posting::{PostingList, cursor::TermCursor}, text_values::TextValues, types::{ArrayRowId, DocId, XPathId}, wildcard::WildcardPattern,
+    fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates},
+    numeric_values::{NumericBound, NumericValue},
+    posting::{PostingList, cursor::TermCursor},
+    text_values::TextValues,
+    types::{ArrayRowId, DocId, XPathId},
+    wildcard::WildcardPattern,
 };
 
 #[derive(Debug, Clone)]
@@ -153,7 +158,7 @@ pub trait AggregationValues {
     fn text_values(&self, _xpath: XPathId) -> Option<&dyn TextValues> {
         None
     }
-   fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId));
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId));
 }
 
 pub trait SearchReader: SearchIndex + SearchStats + SearchNumeric + AggregationValues {}

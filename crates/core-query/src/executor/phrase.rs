@@ -8,7 +8,7 @@ use core_timing::timed;
 pub(super) const OUT_OF_ORDER: f32 = 0.8;
 
 #[timed(search)]
-pub fn phrase_matches(position_lists: &[&[u32]], offsets: &[u32]) -> bool {
+pub(crate) fn phrase_matches(position_lists: &[&[u32]], offsets: &[u32]) -> bool {
     let Some((first, rest)) = position_lists.split_first() else {
         return false;
     };

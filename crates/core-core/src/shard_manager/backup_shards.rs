@@ -402,7 +402,6 @@ impl ShardManager {
     }
 
     pub fn finish_restore(&self, ok: bool) {
-       
         self.db_stats.finish_restore(ok);
     }
 

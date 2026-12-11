@@ -80,7 +80,11 @@ impl Slots {
     pub fn sorted_unique_ids(&self, positions: Range<usize>, slot_map: &SlotMap) -> Vec<DocId> {
         match self {
             Self::Narrow(column) => {
-                let mut slots = column.as_slice().get(positions).unwrap_or_default().to_vec();
+                let mut slots = column
+                    .as_slice()
+                    .get(positions)
+                    .unwrap_or_default()
+                    .to_vec();
                 slots.sort_unstable();
                 slots.dedup();
                 slots
@@ -89,7 +93,11 @@ impl Slots {
                     .collect()
             }
             Self::Wide(column) => {
-                let mut slots = column.as_slice().get(positions).unwrap_or_default().to_vec();
+                let mut slots = column
+                    .as_slice()
+                    .get(positions)
+                    .unwrap_or_default()
+                    .to_vec();
                 slots.sort_unstable();
                 slots.dedup();
                 slots.into_iter().map(|slot| slot_map.id_of(slot)).collect()
@@ -232,7 +240,10 @@ mod tests {
         assert_eq!(bkd.value_run(kind, None, bound(3, false)), 0..1);
         assert_eq!(bkd.value_run(kind, None, None), 0..5);
         assert_eq!(bkd.value_run(kind, bound(8, true), None), 5..5);
-        assert!(bkd.value_run(kind, bound(5, true), bound(2, true)).is_empty());
+        assert!(
+            bkd.value_run(kind, bound(5, true), bound(2, true))
+                .is_empty()
+        );
     }
 
     #[test]
@@ -257,7 +268,10 @@ mod tests {
         let wide = Bkd::build(points, false);
         assert!(narrow.slots().is_narrow() && !wide.slots().is_narrow());
         for bkd in [narrow, wide] {
-            assert_eq!(bkd.slots().sorted_unique_ids(0..4, &slot_map), [100, 103, 107]);
+            assert_eq!(
+                bkd.slots().sorted_unique_ids(0..4, &slot_map),
+                [100, 103, 107]
+            );
         }
     }
 

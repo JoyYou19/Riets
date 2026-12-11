@@ -20,7 +20,7 @@ use super::{check_permission, require_body};
 use crate::AppState;
 use crate::http_response::{HttpError, HttpOk};
 use crate::middleware::RequestContext;
-type Docs=Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)>;
+type Docs = Vec<(String, f32, DocumentOut, IndexMap<String, Vec<String>>)>;
 // //TODO: total_hits: xxx kkadu
 #[timed(search)]
 pub(crate) async fn search_handler(
@@ -99,10 +99,15 @@ pub(crate) async fn search_handler(
     let hit_ids: Vec<String> = docs.iter().map(|(id, _, _, _)| id.clone()).collect();
 
     let mut resp = SearchResponse::new(docs, strip_id, total_hits);
-    if let Some(expand_spec) = command.graph.as_ref().and_then(|search_graph| search_graph.expand.as_ref()) {
+    if let Some(expand_spec) = command
+        .graph
+        .as_ref()
+        .and_then(|search_graph| search_graph.expand.as_ref())
+    {
         match handle.expand_hits(hit_ids, expand_spec).await {
             Ok((expanded, graph_nodes)) => {
-                resp = resp.with_expanded(expanded, expand_spec.with_documents.then_some(graph_nodes));
+                resp =
+                    resp.with_expanded(expanded, expand_spec.with_documents.then_some(graph_nodes));
             }
             Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
         }

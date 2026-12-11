@@ -201,4 +201,3 @@ fn fixed_bytes<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], G
             ))
         })
 }
-

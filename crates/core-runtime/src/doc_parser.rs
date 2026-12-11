@@ -7,7 +7,9 @@ use core_protocol::{
     format::Format,
 };
 use core_storage::{
-    document_store::{ExternalDocId, StoredDocument}, json_parse::{LeafData, ParsedNode, collect_raw_field_paths, parse_into_node}, search_database::DocumentInput,
+    document_store::{ExternalDocId, StoredDocument},
+    json_parse::{LeafData, ParsedNode, collect_raw_field_paths, parse_into_node},
+    search_database::DocumentInput,
 };
 use core_timing::timed;
 use rayon::prelude::*;

@@ -76,7 +76,7 @@ impl ShardManager {
         let empty_groups = Arc::new(Vec::<QueryGroup>::new());
         let empty_plans = Arc::new(Vec::<RankPlan>::new());
         let (_, prepared_shards) = self
-             .collect_statistics_once(&empty_groups, &empty_plans, filters, None, None)
+            .collect_statistics_once(&empty_groups, &empty_plans, filters, None, None)
             .await?;
         let prepared_shards: Vec<Arc<PreparedShardSearch>> =
             prepared_shards.into_iter().map(Arc::new).collect();
