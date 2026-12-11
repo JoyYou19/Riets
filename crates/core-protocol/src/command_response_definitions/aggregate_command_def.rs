@@ -217,6 +217,13 @@ pub enum MeasureValue {
     Number(f64),
     Empty,
 }
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TotalsSpec {
+    /// a row per parent group in a multi-level group_by, with its own accumulators
+    #[serde(default)]
+    pub subtotals: bool,
+}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectedDocuments {
@@ -241,7 +248,9 @@ pub struct AggregateCommand {
     pub measures: IndexMap<String, Measure>,
     pub restrict: Option<GraphWalkSpec>,
     #[serde(default)]
-    pub calculations:IndexMap<String,String>
+    pub calculations: IndexMap<String, String>,
+    #[serde(default)]
+    pub totals: TotalsSpec,
 }
 impl Command for AggregateCommand {}
 
@@ -251,6 +260,7 @@ pub struct AggregateResponse {
     pub groups: Vec<(Vec<Option<String>>, Vec<MeasureValue>)>,
     pub total: Vec<MeasureValue>,
     pub intervals: Vec<(String, ChosenInterval)>,
+    pub subtotals: Vec<(Vec<Option<String>>, Vec<MeasureValue>)>,
 }
 impl AggregateResponse {
     fn values(&self, values: &[MeasureValue]) -> OwnedValue {
@@ -301,6 +311,28 @@ impl ResponseData for AggregateResponse {
                 intervals.insert(level_key.clone().into(), value);
             }
             out.insert("intervals".into(), OwnedValue::from(intervals));
+        }
+        if !self.subtotals.is_empty() {
+            let rows: Vec<OwnedValue> = self
+                .subtotals
+                .iter()
+                .map(|(key, values)| {
+                    let mut key_object = Object::new();
+                    for (level_name, label) in self.group_by.iter().zip(key) {
+                        key_object.insert(
+                            level_name.clone(),
+                            label
+                                .clone()
+                                .map_or_else(|| OwnedValue::from(()), OwnedValue::from),
+                        );
+                    }
+                    let mut row = Object::new();
+                    row.insert("key".into(), OwnedValue::from(key_object));
+                    row.insert("values".into(), self.values(values));
+                    OwnedValue::from(row)
+                })
+                .collect();
+            out.insert("subtotals".into(), OwnedValue::from(rows));
         }
         out.insert("groups".into(), OwnedValue::from(groups));
         out.insert("total".into(), self.values(&self.total));

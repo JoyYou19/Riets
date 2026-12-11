@@ -152,6 +152,7 @@ pub struct AggregatePlan {
     /// The measure names, in request order.
     pub(crate) names: Vec<String>,
     pub(crate) calculations: Vec<calculate::PlannedCalc>,
+    pub(crate) subtotals:bool
 }
 
 impl AggregatePlan {
@@ -605,6 +606,7 @@ impl AggregatePlan {
             group_by,
             names,
             calculations,
+            subtotals:cmd.totals.subtotals
         })
     }
 }

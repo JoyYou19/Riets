@@ -170,6 +170,7 @@ pub struct FactPart {
     pub(crate) total: MeasureTotals,
     /// per level: documents per label number (only `terms` levels; empty otherwise)
     pub(crate) documents_per_label: Vec<Vec<u64>>,
+    pub(crate) subtotals: Vec<HashMap<u64, MeasureTotals>>,
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -337,6 +338,12 @@ pub fn fact_part(
     let mut measure_filter_passes: Vec<bool> = vec![true; plan.measure_filters.len()];
     // buffers reused for every document: no allocation per document
     let mut fact_part = FactPart::default();
+    let subtotal_depths = if plan.subtotals {
+        plan.groups.len().saturating_sub(1)
+    } else {
+        0
+    };
+    fact_part.subtotals = (0..subtotal_depths).map(|_| HashMap::default()).collect();
     fact_part.documents_per_label = plan
         .groups
         .iter()
@@ -481,14 +488,17 @@ pub fn fact_part(
         fact_part
             .total
             .add_document(&document_values, &distinct_values);
-        let mut outside_top_only = false;
+        let mut first_level_outside_top: Option<usize> = None;
         // this document's label numbers per level
         for (
+            level_index,
             (
-                (((planned_level, level_lookup), label_numbers), level_value_cursor),
-                segment_documents,
+                (
+                    (((planned_level, level_lookup), label_numbers), level_value_cursor),
+                    segment_documents,
+                ),
+                terms_cursor,
             ),
-            terms_cursor,
         ) in plan
             .groups
             .iter()
@@ -497,6 +507,7 @@ pub fn fact_part(
             .zip(&mut level_value_cursors)
             .zip(&segment_document_sets)
             .zip(&mut terms_cursors)
+            .enumerate()
         {
             label_numbers.clear();
             match (planned_level, level_lookup) {
@@ -594,7 +605,7 @@ pub fn fact_part(
                         );
                         // has values, none in the top N: no group until CHA-490 adds "Other"
                         if label_numbers.is_empty() && !document_pairs.is_empty() {
-                            outside_top_only = true;
+                            first_level_outside_top.get_or_insert(level_index);
                         }
                     }
                 }
@@ -606,23 +617,41 @@ pub fn fact_part(
                 label_numbers.push(0);
             }
         }
-        if outside_top_only {
-            continue 'documents;
-        }
-        for (label_numbers, documents_per_label) in label_numbers_per_level
-            .iter()
-            .zip(&mut fact_part.documents_per_label)
-        {
-            for &label_number in label_numbers {
-                if let Some(count) = documents_per_label.get_mut(label_number as usize) {
-                    *count += 1;
+        if first_level_outside_top.is_none() {
+            for (label_numbers, documents_per_label) in label_numbers_per_level
+                .iter()
+                .zip(&mut fact_part.documents_per_label)
+            {
+                for &label_number in label_numbers {
+                    if let Some(count) = documents_per_label.get_mut(label_number as usize) {
+                        *count += 1;
+                    }
                 }
             }
         }
         // every combination of one label per level, as one number
         group_codes.clear();
         group_codes.push(0);
-        for (label_numbers, stride) in label_numbers_per_level.iter().zip(&dimensions.strides) {
+        for (level, (label_numbers, stride)) in label_numbers_per_level
+            .iter()
+            .zip(&dimensions.strides)
+            .enumerate()
+        {
+            // group_codes now holds this document's codes for the levels before `level`: its parent groups
+            if let Some(subtotals_at_depth) = level
+                .checked_sub(1)
+                .and_then(|depth| fact_part.subtotals.get_mut(depth))
+            {
+                for parent_code in &group_codes {
+                    subtotals_at_depth
+                        .entry(*parent_code)
+                        .or_default()
+                        .add_document(&document_values, &distinct_values);
+                }
+            }
+            if first_level_outside_top == Some(level) {
+                break; // its parent rows are counted; no group below this level
+            }
             group_codes = group_codes
                 .iter()
                 .flat_map(|group_code| {
@@ -632,12 +661,14 @@ pub fn fact_part(
                 })
                 .collect();
         }
-        for group_code in &group_codes {
-            fact_part
-                .groups
-                .entry(*group_code)
-                .or_default()
-                .add_document(&document_values, &distinct_values);
+        if first_level_outside_top.is_none() {
+            for group_code in &group_codes {
+                fact_part
+                    .groups
+                    .entry(*group_code)
+                    .or_default()
+                    .add_document(&document_values, &distinct_values);
+            }
         }
     }
     fact_part
