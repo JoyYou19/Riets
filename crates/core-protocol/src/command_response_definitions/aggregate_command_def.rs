@@ -69,7 +69,7 @@ pub struct AggregateCommand {
     pub edge_filters: Vec<EdgeFilter>,
     #[serde(default)]
     pub group_by: Vec<GroupLevel>,
-    pub measures: IndexMap<String, MeasureSpec>,
+    pub measures: IndexMap<String, Measure>,
     pub restrict: Option<GraphWalkSpec>
 }
 
@@ -89,6 +89,54 @@ pub enum MeasureSpec {
     Percentile(PercentileSpec),
     First(OrderedValueSpec),
     Last(OrderedValueSpec),
+}
+#[derive(Debug,Clone)]
+pub struct Measure{
+    pub spec:MeasureSpec,
+     /// Only documents that also pass these count for this measure. ANDed with the request's
+    /// `filters`, never wider.
+    pub filter:Option<IndexMap<String,OwnedValue>>,
+      /// Like the request's `edge_filters`, for this measure only.
+    pub edge_filters:Vec<EdgeFilter>
+}
+impl<'de> Deserialize<'de> for Measure {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+
+        let mut entries = IndexMap::<String, OwnedValue>::deserialize(deserializer)?;
+
+        let filter = entries
+            .shift_remove("filter")
+            .map(|filter_value| {
+                simd_json::serde::from_owned_value::<IndexMap<String, OwnedValue>>(filter_value)
+                    .map_err(|error| D::Error::custom(format!("filter must be an object of filters: {error}")))
+            })
+            .transpose()?;
+
+        let edge_filters = entries
+            .shift_remove("edge_filters")
+            .map(|edge_filters_value| {
+                simd_json::serde::from_owned_value::<Vec<EdgeFilter>>(edge_filters_value)
+                    .map_err(|error| D::Error::custom(format!("edge_filters: {error}")))
+            })
+            .transpose()?
+            .unwrap_or_default();
+
+        if entries.len() != 1 {
+            let kinds: Vec<&str> = entries.keys().map(String::as_str).collect();
+            return Err(D::Error::custom(format!(
+                "a measure needs exactly one kind (count, sum, avg, min, max, ...) next to \
+                 'filter' and 'edge_filters', got {kinds:?}"
+            )));
+        }
+        let (kind, argument) = entries.into_iter().next().expect("checked: exactly one entry");
+        let mut kind_object = Object::new();
+        kind_object.insert(kind, argument);
+        let spec = simd_json::serde::from_owned_value::<MeasureSpec>(OwnedValue::Object(Box::new(kind_object)))
+            .map_err(D::Error::custom)?;
+
+        Ok(Self { spec, filter, edge_filters })
+    }
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
