@@ -1,4 +1,3 @@
-
 use ahash::{HashSet, HashSetExt};
 use core_protocol::command_response_definitions::{MeasureSpec, MeasureValue};
 
@@ -205,11 +204,19 @@ impl MeasureTotals {
                             .get(measure_position)
                             .map_or(0, |set| set.len() as u64),
                     ),
-                    (MeasureSpec::First(_), _) => self.earliest[measure_position]
+                    (MeasureSpec::First(_), _) => self
+                        .earliest
+                        .get(measure_position)
+                        .copied()
+                        .flatten()
                         .map_or(MeasureValue::Empty, |(_, value)| {
                             MeasureValue::Number(value)
                         }),
-                    (MeasureSpec::Last(_), _) => self.latest[measure_position]
+                    (MeasureSpec::Last(_), _) => self
+                        .latest
+                        .get(measure_position)
+                        .copied()
+                        .flatten()
                         .map_or(MeasureValue::Empty, |(_, value)| {
                             MeasureValue::Number(value)
                         }),
@@ -218,12 +225,18 @@ impl MeasureTotals {
                     (MeasureSpec::Avg(_), _) => {
                         MeasureValue::Number(value_sum / value_count as f64)
                     }
-                    (MeasureSpec::Min(_), _) => {
-                        MeasureValue::Number(self.minimums[measure_position])
-                    }
-                    (MeasureSpec::Max(_), _) => {
-                        MeasureValue::Number(self.maximums[measure_position])
-                    }
+                    (MeasureSpec::Min(_), _) => self
+                        .minimums
+                        .get(measure_position)
+                        .map_or(MeasureValue::Empty, |minimum| {
+                            MeasureValue::Number(*minimum)
+                        }),
+                    (MeasureSpec::Max(_), _) => self
+                        .maximums
+                        .get(measure_position)
+                        .map_or(MeasureValue::Empty, |maximum| {
+                            MeasureValue::Number(*maximum)
+                        }),
 
                     (MeasureSpec::Median(_) | MeasureSpec::Percentile(_), _) => MeasureValue::Empty,
                 }

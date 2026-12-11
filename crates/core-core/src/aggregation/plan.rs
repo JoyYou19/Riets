@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use simd_json::{OwnedValue, base::ValueAsObject};
 use std::collections::HashMap as StdHashMap;
 
-use crate::aggregation::calendar::CalendarUnit;
+use crate::aggregation::{calculate, calendar::CalendarUnit};
 //max steps in edge path, each step can multipyly the docs reached
 const MAX_PATH_STEPS: usize = 3;
 /// Groups when the request gives no `size`.
@@ -151,6 +151,7 @@ pub struct AggregatePlan {
     pub(crate) group_by: Vec<String>,
     /// The measure names, in request order.
     pub(crate) names: Vec<String>,
+    pub(crate) calculations: Vec<calculate::PlannedCalc>,
 }
 
 impl AggregatePlan {
@@ -160,7 +161,7 @@ impl AggregatePlan {
         analyzers: &AnalyzerSet,
     ) -> Result<Self, CorelamoError> {
         let bad = |message: String| CorelamoError::InvalidData(message);
-
+        let calculations = calculate::compile_calcs(&cmd.calculations, &cmd.measures)?;
         // filters on the documents themselves
         let filters = match &cmd.filters {
             Some(raw_filters) if !raw_filters.is_empty() => {
@@ -589,6 +590,12 @@ impl AggregatePlan {
         }
 
         let group_by = cmd.group_by.iter().map(level_name).collect();
+        let names = cmd
+            .measures
+            .keys()
+            .cloned()
+            .chain(calculations.iter().map(|planned_calc| planned_calc.name.clone()))
+            .collect();
         Ok(Self {
             filters,
             relations,
@@ -596,7 +603,8 @@ impl AggregatePlan {
             measures,
             measure_filters,
             group_by,
-            names: cmd.measures.keys().cloned().collect(),
+            names,
+            calculations,
         })
     }
 }
@@ -612,9 +620,9 @@ fn level_name(level: &GroupLevel) -> String {
             format!("{}/{field}", step_names.join("/"))
         }
         GroupLevel::Histogram { field, .. }
-        |GroupLevel::AutoHistogram { field, .. }
-        |GroupLevel::DateHistogram { field, .. }
-        |GroupLevel::AutoDateHistogram { field, .. }
+        | GroupLevel::AutoHistogram { field, .. }
+        | GroupLevel::DateHistogram { field, .. }
+        | GroupLevel::AutoDateHistogram { field, .. }
         | GroupLevel::Range { field, .. }
         | GroupLevel::Terms { field, .. }
         | GroupLevel::DateRange { field, .. } => field.clone(),

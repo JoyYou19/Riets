@@ -152,20 +152,6 @@ pub struct EdgeFilter {
     #[serde(rename = "where")]
     pub where_filters: IndexMap<String, OwnedValue>,
 }
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AggregateCommand {
-    /// Filters on the documents themselves.
-    pub filters: Option<IndexMap<String, OwnedValue>>,
-    /// Filters through edges: keep a document only if one of its targets passes.
-    #[serde(default)]
-    pub edge_filters: Vec<EdgeFilter>,
-    #[serde(default)]
-    pub group_by: Vec<GroupLevel>,
-    pub measures: IndexMap<String, Measure>,
-    pub restrict: Option<GraphWalkSpec>,
-}
-impl Command for AggregateCommand {}
 #[derive(Debug, Clone)]
 pub struct Measure {
     pub spec: MeasureSpec,
@@ -242,6 +228,23 @@ pub enum ChosenInterval {
     Number(f64),
     Calendar(String),
 }
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AggregateCommand {
+    /// Filters on the documents themselves.
+    pub filters: Option<IndexMap<String, OwnedValue>>,
+    /// Filters through edges: keep a document only if one of its targets passes.
+    #[serde(default)]
+    pub edge_filters: Vec<EdgeFilter>,
+    #[serde(default)]
+    pub group_by: Vec<GroupLevel>,
+    pub measures: IndexMap<String, Measure>,
+    pub restrict: Option<GraphWalkSpec>,
+    #[serde(default)]
+    pub calculations:IndexMap<String,String>
+}
+impl Command for AggregateCommand {}
+
 pub struct AggregateResponse {
     pub group_by: Vec<String>,
     pub measures: Vec<String>,

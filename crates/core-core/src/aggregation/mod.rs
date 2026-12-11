@@ -22,8 +22,8 @@ use crate::aggregation::{
     measure_totals::MeasureTotals,
     plan::{LevelOrder, PlannedLevel},
 };
-
 pub mod bucket_setup;
+pub mod calculate;
 pub mod calendar;
 pub mod edge_projection;
 pub mod group_scan;
@@ -248,16 +248,28 @@ pub fn finish(
         }
         key
     });
+    //calculations
+    let mut calculation_slots: Vec<Option<f64>> = Vec::new();
+    let mut calculation_stack: Vec<Option<f64>> = Vec::new();
+    let mut finish_values = |totals: &MeasureTotals| {
+        let mut values = totals.finish(plan);
+        calculate::add_calcs(&plan.calculations, &mut values, &mut calculation_slots, &mut calculation_stack);
+        values
+    };
+
+    let groups = sorted_groups
+        .into_iter()
+        .map(|(group_code, group_totals)| {
+            (dimensions.decode(group_code), finish_values(&group_totals))
+        })
+        .collect();
+    let total = finish_values(&total);
+
     Ok(AggregateResponse {
         group_by: plan.group_by.clone(),
         measures: plan.names.clone(),
-        groups: sorted_groups
-            .into_iter()
-            .map(|(group_code, group_totals)| {
-                (dimensions.decode(group_code), group_totals.finish(plan))
-            })
-            .collect(),
-        total: total.finish(plan),
+        groups,
+        total,
         intervals: plan
             .group_by
             .iter()
