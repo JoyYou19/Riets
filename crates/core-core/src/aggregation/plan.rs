@@ -149,10 +149,14 @@ pub struct AggregatePlan {
     pub(crate) measure_filters: Vec<MeasureFilter>,
     /// A name per group_by entry, used as the key in the response.
     pub(crate) group_by: Vec<String>,
-    /// The measure names, in request order.
+    /// The names in the response: the measures in request order, then the named calculations.
     pub(crate) names: Vec<String>,
-    pub(crate) calculations: Vec<calculate::PlannedCalc>,
-    pub(crate) subtotals:bool
+    /// In evaluation order, helpers included.
+    pub(crate) calculations: Vec<calculate::Calculation>,
+    /// Subtotal groups are kept during the scan: asked for, or needed by parent().
+    pub(crate) subtotals: bool,
+    /// Subtotal groups go into the response: only when asked for.
+    pub(crate) show_subtotals: bool,
 }
 
 impl AggregatePlan {
@@ -162,7 +166,8 @@ impl AggregatePlan {
         analyzers: &AnalyzerSet,
     ) -> Result<Self, CorelamoError> {
         let bad = |message: String| CorelamoError::InvalidData(message);
-        let calculations = calculate::compile_calcs(&cmd.calculations, &cmd.measures)?;
+        let group_by: Vec<String> = cmd.group_by.iter().map(level_name).collect();
+        let calculations = calculate::compile_calcs(&cmd.calculations, &cmd.measures, &group_by)?;
         // filters on the documents themselves
         let filters = match &cmd.filters {
             Some(raw_filters) if !raw_filters.is_empty() => {
@@ -590,13 +595,13 @@ impl AggregatePlan {
             });
         }
 
-        let group_by = cmd.group_by.iter().map(level_name).collect();
         let names = cmd
             .measures
             .keys()
             .cloned()
-            .chain(calculations.iter().map(|planned_calc| planned_calc.name.clone()))
+            .chain(calculations.iter().filter_map(|calculation| calculation.name.clone()))
             .collect();
+        let uses_parent = calculate::uses_parent(&calculations);
         Ok(Self {
             filters,
             relations,
@@ -606,7 +611,8 @@ impl AggregatePlan {
             group_by,
             names,
             calculations,
-            subtotals:cmd.totals.subtotals
+            subtotals: cmd.totals.subtotals || uses_parent,
+            show_subtotals: cmd.totals.subtotals,
         })
     }
 }
