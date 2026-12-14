@@ -30,261 +30,378 @@ pub mod group_scan;
 pub mod measure_totals;
 pub mod plan;
 type Key = Vec<Option<String>>;
+
+/// One group of the result. The total is the group at depth 0, a subtotal group has the first `depth` levels.
+struct ResultGroup {
+    code: u64,
+    /// how many leading levels its key has: 0 for the total, group_by.len() for the groups
+    depth: usize,
+    totals: MeasureTotals,
+    /// false: cut by size or min_count, kept only so a window can see it (rank among every group)
+    in_response: bool,
+    /// running_total, moving_avg, previous and rank leave groups with an "Other" label out
+    has_other_label: bool,
+}
+
+/// What `finish` knows about one group_by level's labels, worked out once per request.
+struct LevelLabels {
+    /// each label's place in the response order: 0 first, blank last, no two labels in the same place
+    position_of_label: Vec<u32>,
+    /// false: cut by size or min_count; the blank label and "Other" are always kept
+    kept: Vec<bool>,
+    other_label: Option<u32>,
+    /// a group's place in the response order is the sum of position × order_stride over its levels
+    order_stride: u64,
+}
+
+/// Every shard's part of round 2, merged.
+struct MergedParts {
+    totals_by_group: HashMap<u64, MeasureTotals>,
+    subtotals_by_depth: Vec<HashMap<u64, MeasureTotals>>,
+    total: MeasureTotals,
+    documents_per_label: Vec<Vec<u64>>,
+}
+
 const MAX_GROUPS: usize = 10_000;
 const MAX_DISTINCT_VALUES: usize = 1_000_000;
+
 pub fn finish(
     plan: &AggregatePlan,
     dimensions: &Dimensions,
     parts: Vec<FactPart>,
 ) -> Result<AggregateResponse, CorelamoError> {
-    let mut totals_by_group: HashMap<u64, MeasureTotals> = HashMap::new();
-    let mut subtotals_by_depth: Vec<HashMap<u64, MeasureTotals>> = Vec::new();
-    let mut total = MeasureTotals::default();
-    let mut documents_per_label: Vec<Vec<u64>> = Vec::new();
+    let merged = merge_parts(parts);
+    if merged.total.largest_distinct_set() > MAX_DISTINCT_VALUES {
+        return Err(CorelamoError::InvalidData(format!(
+            "distinct_count would keep more than {MAX_DISTINCT_VALUES} values; narrow the filters"
+        )));
+    }
+    let level_labels = rank_labels(plan, dimensions, &merged);
+    let levels_with_series = calculate::levels_with_series(&plan.calculations, plan.groups.len());
+    let result_groups = collect_result_groups(plan, dimensions, &level_labels, &levels_with_series, merged)?;
+    let measure_values: Vec<Vec<MeasureValue>> =
+        result_groups.iter().map(|group| group.totals.finish(plan)).collect();
+    let slot_values = calculate_values(plan, dimensions, &level_labels, &levels_with_series, &result_groups, &measure_values);
+    Ok(build_response(plan, dimensions, &level_labels, &result_groups, measure_values, &slot_values))
+}
+
+fn merge_parts(parts: Vec<FactPart>) -> MergedParts {
+    let mut merged = MergedParts {
+        totals_by_group: HashMap::new(),
+        subtotals_by_depth: Vec::new(),
+        total: MeasureTotals::default(),
+        documents_per_label: Vec::new(),
+    };
     for part in parts {
         for (group_code, group_totals) in part.groups {
-            totals_by_group
-                .entry(group_code)
-                .or_default()
-                .merge(group_totals);
+            merged.totals_by_group.entry(group_code).or_default().merge(group_totals);
         }
-        total.merge(part.total);
-        if documents_per_label.is_empty() {
-            documents_per_label = part.documents_per_label;
+        merged.total.merge(part.total);
+        if merged.documents_per_label.is_empty() {
+            merged.documents_per_label = part.documents_per_label;
         } else {
-            for (merged_counts, part_counts) in
-                documents_per_label.iter_mut().zip(part.documents_per_label)
-            {
+            for (merged_counts, part_counts) in merged.documents_per_label.iter_mut().zip(part.documents_per_label) {
                 for (merged_count, part_count) in merged_counts.iter_mut().zip(part_counts) {
                     *merged_count += part_count;
                 }
             }
         }
-        subtotals_by_depth.resize_with(
-            part.subtotals.len().max(subtotals_by_depth.len()),
+        merged.subtotals_by_depth.resize_with(
+            part.subtotals.len().max(merged.subtotals_by_depth.len()),
             HashMap::new,
         );
-        for (merged_subtotals, part_subtotals) in subtotals_by_depth.iter_mut().zip(part.subtotals)
-        {
+        for (merged_subtotals, part_subtotals) in merged.subtotals_by_depth.iter_mut().zip(part.subtotals) {
             for (parent_code, parent_totals) in part_subtotals {
-                merged_subtotals
-                    .entry(parent_code)
-                    .or_default()
-                    .merge(parent_totals);
+                merged_subtotals.entry(parent_code).or_default().merge(parent_totals);
             }
         }
     }
+    merged
+}
 
-    // per terms / edges level: the rank of each label (0 = first), None = not kept
-    let rank_per_level: Vec<Option<Vec<Option<u32>>>> = plan
-        .groups
-        .iter()
-        .enumerate()
-        .map(|(level, planned_level)| {
-            let (order, size, min_count) = match planned_level {
-                PlannedLevel::Terms {
-                    order,
-                    size,
-                    min_count,
-                    ..
-                } => (*order, *size, *min_count),
-                PlannedLevel::Edges {
-                    order, min_count, ..
-                } => (*order, usize::MAX, *min_count),
-                _ => return None,
-            };
-            let counts = documents_per_label.get(level)?;
-            // labels with documents; label 0 (blank) is never ranked, it always comes last
-            let mut label_numbers: Vec<u32> = (1..u32::try_from(counts.len()).unwrap_or(0))
-                .filter(|&label_number| {
-                    let count = counts[label_number as usize];
-                    count > 0 && count >= min_count
-                })
-                .collect();
-            let label_text = |label_number: u32| dimensions.label_text(level, label_number);
-
-            match order {
-                LevelOrder::Count(direction) => label_numbers.sort_unstable_by(|&left, &right| {
-                    let by_count = counts[left as usize].cmp(&counts[right as usize]);
-                    let by_count = if direction == SortDirection::Desc {
-                        by_count.reverse()
-                    } else {
-                        by_count
-                    };
-                    by_count.then_with(|| label_text(left).cmp(&label_text(right)))
-                }),
-                LevelOrder::Key(direction) => label_numbers.sort_unstable_by(|&left, &right| {
-                    let by_key = label_text(left).cmp(&label_text(right));
-                    if direction == SortDirection::Desc {
-                        by_key.reverse()
-                    } else {
-                        by_key
-                    }
-                }),
-                LevelOrder::Measure {
-                    position,
-                    direction,
-                } => {
-                    let label_totals = totals_per_label(&totals_by_group, dimensions, level);
-                    let value_of_label: Vec<Option<f64>> = label_totals
-                        .iter()
-                        .map(|totals| sortable_value(totals.finish(plan)[position]))
-                        .collect();
-                    label_numbers.sort_unstable_by(|&left, &right| {
-                        match (
-                            value_of_label[left as usize],
-                            value_of_label[right as usize],
-                        ) {
-                            (Some(left_value), Some(right_value)) => {
-                                let by_value = left_value.total_cmp(&right_value);
-                                if direction == SortDirection::Desc {
-                                    by_value.reverse()
-                                } else {
-                                    by_value
-                                }
-                            }
-                            (Some(_), None) => std::cmp::Ordering::Less, // empty values last
-                            (None, Some(_)) => std::cmp::Ordering::Greater,
-                            (None, None) => std::cmp::Ordering::Equal,
-                        }
-                        .then_with(|| label_text(left).cmp(&label_text(right)))
-                    });
-                }
+/// Per level: the order of its labels, and which are kept by size / min_count.
+fn rank_labels(plan: &AggregatePlan, dimensions: &Dimensions, merged: &MergedParts) -> Vec<LevelLabels> {
+    let mut level_labels: Vec<LevelLabels> = (0..plan.groups.len())
+        .map(|level| {
+            let ranks = label_ranks(plan, dimensions, merged, level);
+            let rank_of = |label_number: u32| ranks.as_ref().map(|ranks| ranks.get(label_number as usize).copied().flatten());
+            let label_count = u32::try_from(dimensions.label_count(level)).unwrap_or(u32::MAX);
+            let mut labels_in_order: Vec<u32> = (0..label_count).collect();
+            labels_in_order.sort_by_cached_key(|&label_number| {
+                let (is_blank, natural_place, label_text) = dimensions.label_sort_key(level, label_number);
+                // terms and edges: their rank (cut labels last); other levels: their own order
+                let place = rank_of(label_number).map_or(natural_place, |rank| rank.unwrap_or(u32::MAX));
+                (is_blank, place, label_text, label_number)
+            });
+            let mut position_of_label = vec![0; labels_in_order.len()];
+            for (position, &label_number) in labels_in_order.iter().enumerate() {
+                position_of_label[label_number as usize] = u32::try_from(position).unwrap_or(u32::MAX);
             }
-
-            let mut rank_of_label = vec![None; counts.len()];
-            for (rank, &label_number) in label_numbers.iter().take(size).enumerate() {
-                rank_of_label[label_number as usize] = u32::try_from(rank).ok();
+            LevelLabels {
+                position_of_label,
+                kept: (0..label_count)
+                    .map(|label_number| label_number == 0 || rank_of(label_number).is_none_or(|rank| rank.is_some()))
+                    .collect(),
+                other_label: other_label_of_level(plan, dimensions, level),
+                order_stride: 0,
             }
-            let kept_count = label_numbers.len().min(size);
-            if let Some(other_label) = other_label_of_level(plan, dimensions, level) {
-                rank_of_label[other_label as usize] = u32::try_from(kept_count).ok();
-            }
-            Some(rank_of_label)
         })
         .collect();
+    // the first level decides the order first, like in the response
+    let mut order_stride: u64 = 1;
+    for labels in level_labels.iter_mut().rev() {
+        labels.order_stride = order_stride;
+        order_stride = order_stride.saturating_mul(u64::try_from(labels.position_of_label.len().max(1)).unwrap_or(u64::MAX));
+    }
+    level_labels
+}
 
-    let mut kept_groups: HashMap<u64, MeasureTotals> =
-        HashMap::with_capacity(totals_by_group.len());
-    'groups: for (group_code, group_totals) in totals_by_group {
-        let mut folded_code = group_code;
-        for (level, ranks) in rank_per_level.iter().enumerate() {
-            let Some(ranks) = ranks else { continue };
-            let label_number = dimensions.label_number(group_code, level);
-            let kept = label_number == 0
-                || ranks
-                    .get(label_number as usize)
-                    .copied()
-                    .flatten()
-                    .is_some();
-            if kept {
-                continue;
-            }
-            let Some(other_label) = other_label_of_level(plan, dimensions, level) else {
-                continue 'groups;
-            };
-            let stride = dimensions.strides[level];
-            folded_code =
-                folded_code - u64::from(label_number) * stride + u64::from(other_label) * stride;
+/// A terms or edges level's rank of each label (0 = first), None = cut. None for the other levels.
+fn label_ranks(plan: &AggregatePlan, dimensions: &Dimensions, merged: &MergedParts, level: usize) -> Option<Vec<Option<u32>>> {
+    let (order, size, min_count) = match plan.groups.get(level)? {
+        PlannedLevel::Terms { order, size, min_count, .. } => (*order, *size, *min_count),
+        PlannedLevel::Edges { order, min_count, .. } => (*order, usize::MAX, *min_count),
+        _ => return None,
+    };
+    let counts = merged.documents_per_label.get(level)?;
+    // labels with documents; label 0 (blank) is never ranked, it always comes last
+    let mut label_numbers: Vec<u32> = (1..u32::try_from(counts.len()).unwrap_or(0))
+        .filter(|&label_number| {
+            let count = counts[label_number as usize];
+            count > 0 && count >= min_count
+        })
+        .collect();
+    let label_text = |label_number: u32| dimensions.label_text(level, label_number);
+    match order {
+        LevelOrder::Count(direction) => label_numbers.sort_unstable_by(|&left, &right| {
+            let by_count = counts[left as usize].cmp(&counts[right as usize]);
+            let by_count = if direction == SortDirection::Desc { by_count.reverse() } else { by_count };
+            by_count.then_with(|| label_text(left).cmp(&label_text(right)))
+        }),
+        LevelOrder::Key(direction) => label_numbers.sort_unstable_by(|&left, &right| {
+            let by_key = label_text(left).cmp(&label_text(right));
+            if direction == SortDirection::Desc { by_key.reverse() } else { by_key }
+        }),
+        LevelOrder::Measure { position, direction } => {
+            let label_totals = totals_per_label(&merged.totals_by_group, dimensions, level);
+            let value_of_label: Vec<Option<f64>> = label_totals
+                .iter()
+                .map(|totals| sortable_value(totals.finish(plan)[position]))
+                .collect();
+            label_numbers.sort_unstable_by(|&left, &right| {
+                match (value_of_label[left as usize], value_of_label[right as usize]) {
+                    (Some(left_value), Some(right_value)) => {
+                        let by_value = left_value.total_cmp(&right_value);
+                        if direction == SortDirection::Desc { by_value.reverse() } else { by_value }
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less, // empty values last
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                }
+                .then_with(|| label_text(left).cmp(&label_text(right)))
+            });
         }
-        kept_groups
-            .entry(folded_code)
-            .or_default()
-            .merge(group_totals);
     }
-    if total.largest_distinct_set() > MAX_DISTINCT_VALUES {
-        return Err(CorelamoError::InvalidData(format!(
-            "distinct_count would keep more than {MAX_DISTINCT_VALUES} values; narrow the filters"
-        )));
+    let mut rank_of_label = vec![None; counts.len()];
+    for (rank, &label_number) in label_numbers.iter().take(size).enumerate() {
+        rank_of_label[label_number as usize] = u32::try_from(rank).ok();
     }
-    // fill_empty: every bucket between the first and the last, for each combination of the other
-    // levels' labels that has data. Label 0 (blank) is never filled.
+    let kept_count = label_numbers.len().min(size);
+    if let Some(other_label) = other_label_of_level(plan, dimensions, level) {
+        rank_of_label[other_label as usize] = u32::try_from(kept_count).ok();
+    }
+    Some(rank_of_label)
+}
+
+/// A group's place in the response order, as one number.
+fn order_code(level_labels: &[LevelLabels], dimensions: &Dimensions, code: u64) -> u64 {
+    level_labels
+        .iter()
+        .enumerate()
+        .map(|(level, labels)| {
+            u64::from(labels.position_of_label[dimensions.label_number(code, level) as usize]) * labels.order_stride
+        })
+        .sum()
+}
+
+/// Every group of the result, the total first: subtotal groups and groups after size, min_count, other
+/// and fill_empty, and the cut ones too when a window runs along a level that cut labels.
+fn collect_result_groups(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+    level_labels: &[LevelLabels],
+    levels_with_series: &[bool],
+    merged: MergedParts,
+) -> Result<Vec<ResultGroup>, CorelamoError> {
+    let level_count = plan.groups.len();
+    let windows_see_cut_groups = levels_with_series
+        .iter()
+        .zip(level_labels)
+        .any(|(has_series, labels)| *has_series && labels.kept.contains(&false));
+    let mut cut_groups: Vec<(u64, MeasureTotals)> = Vec::new();
+    let mut kept_groups = fold_into_kept_labels(
+        dimensions,
+        level_labels,
+        merged.totals_by_group,
+        level_count,
+        windows_see_cut_groups.then_some(&mut cut_groups),
+    );
+    fill_empty_buckets(plan, dimensions, &mut kept_groups)?;
+
+    let mut result_groups: Vec<ResultGroup> = Vec::with_capacity(1 + kept_groups.len() + cut_groups.len());
+    result_groups.push(ResultGroup {
+        code: 0,
+        depth: 0,
+        totals: merged.total,
+        in_response: true,
+        has_other_label: false,
+    });
+    for (depth_index, subtotals) in merged.subtotals_by_depth.into_iter().enumerate() {
+        let depth = depth_index + 1;
+        let mut cut_subtotals: Vec<(u64, MeasureTotals)> = Vec::new();
+        let kept_subtotals = fold_into_kept_labels(
+            dimensions,
+            level_labels,
+            subtotals,
+            depth,
+            windows_see_cut_groups.then_some(&mut cut_subtotals),
+        );
+        add_result_groups(&mut result_groups, dimensions, level_labels, kept_subtotals, depth, true);
+        add_result_groups(&mut result_groups, dimensions, level_labels, cut_subtotals, depth, false);
+    }
+    add_result_groups(&mut result_groups, dimensions, level_labels, kept_groups, level_count, true);
+    add_result_groups(&mut result_groups, dimensions, level_labels, cut_groups, level_count, false);
+    Ok(result_groups)
+}
+
+/// fill_empty: every bucket between the first and the last, for each combination of the other
+/// levels' labels that has data. Label 0 (blank) is never filled.
+fn fill_empty_buckets(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+    kept_groups: &mut HashMap<u64, MeasureTotals>,
+) -> Result<(), CorelamoError> {
     for (level, planned_level) in plan.groups.iter().enumerate() {
         let fills = matches!(
             planned_level,
-            PlannedLevel::Histogram {
-                fill_empty: true,
-                ..
-            } | PlannedLevel::DateHistogram {
-                fill_empty: true,
-                ..
-            } | PlannedLevel::AutoHistogram {
-                fill_empty: true,
-                ..
-            } | PlannedLevel::AutoDateHistogram {
-                fill_empty: true,
-                ..
-            }
+            PlannedLevel::Histogram { fill_empty: true, .. }
+                | PlannedLevel::DateHistogram { fill_empty: true, .. }
+                | PlannedLevel::AutoHistogram { fill_empty: true, .. }
+                | PlannedLevel::AutoDateHistogram { fill_empty: true, .. }
         );
-        if !fills {
-            continue;
+        let label_count = dimensions.label_count(level);
+        if !fills || label_count <= 1 {
+            continue; // not asked, or no values at all
         }
         let stride = dimensions.strides[level];
-        let label_count = dimensions.label_count(level);
-        if label_count <= 1 {
-            continue; // no values at all: nothing to fill
-        }
         // each group's code without this level's label: the combination of the other levels
         let other_level_codes: HashSet<u64> = kept_groups
             .keys()
-            .map(|&group_code| {
-                group_code - u64::from(dimensions.label_number(group_code, level)) * stride
-            })
+            .map(|&group_code| group_code - u64::from(dimensions.label_number(group_code, level)) * stride)
             .collect();
         let groups_after_fill = other_level_codes.len() * (label_count - 1);
         if groups_after_fill.max(kept_groups.len()) > MAX_GROUPS {
             return Err(CorelamoError::InvalidData(format!(
-                "fill_empty would return {groups_after_fill} groups (more than {MAX_GROUPS}); \
-             use a bigger interval or group by fewer fields"
+                "fill_empty would return {groups_after_fill} groups (more than {MAX_GROUPS}); use a bigger interval or group by fewer fields"
             )));
         }
         for other_level_code in other_level_codes {
             for label_number in 1..label_count {
-                kept_groups
-                    .entry(other_level_code + label_number as u64 * stride)
-                    .or_default();
+                kept_groups.entry(other_level_code + label_number as u64 * stride).or_default();
             }
         }
     }
-    let mut sorted_groups: Vec<(u64, MeasureTotals)> = kept_groups.into_iter().collect();
-    sorted_groups.sort_by_cached_key(|(group_code, _)| group_sort_key(dimensions, &rank_per_level, *group_code));
-    //calculations
-    let mut calculation_slots: Vec<Option<f64>> = Vec::new();
-    let mut calculation_stack: Vec<Option<f64>> = Vec::new();
-    let mut finish_values = |totals: &MeasureTotals| {
-        let mut values = totals.finish(plan);
-        calculate::add_calcs(
-            &plan.calculations,
-            &mut values,
-            &mut calculation_slots,
-            &mut calculation_stack,
+    Ok(())
+}
+
+/// Each result group's slots: its measures, then every calculation.
+fn calculate_values(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+    level_labels: &[LevelLabels],
+    levels_with_series: &[bool],
+    result_groups: &[ResultGroup],
+    measure_values: &[Vec<MeasureValue>],
+) -> calculate::SlotValues {
+    if plan.calculations.is_empty() {
+        return calculate::SlotValues::new(0, 0);
+    }
+    let measure_count = plan.measures.len();
+    let mut slot_values = calculate::SlotValues::new(result_groups.len(), measure_count + plan.calculations.len());
+    for (group, values) in measure_values.iter().enumerate() {
+        for (slot, value) in values.iter().enumerate() {
+            slot_values.set(group, slot, calculate::number_of(*value));
+        }
+    }
+    let relations = group_relations(
+        dimensions,
+        level_labels,
+        levels_with_series,
+        result_groups,
+        calculate::uses_parent(&plan.calculations),
+    );
+    calculate::calculate_all(&plan.calculations, measure_count, &mut slot_values, &relations);
+    slot_values
+}
+
+fn build_response(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+    level_labels: &[LevelLabels],
+    result_groups: &[ResultGroup],
+    mut measure_values: Vec<Vec<MeasureValue>>,
+    slot_values: &calculate::SlotValues,
+) -> AggregateResponse {
+    let level_count = plan.groups.len();
+    // the named calculations' slots; helper calculations stay out of the response
+    let named_slots: Vec<usize> = plan
+        .calculations
+        .iter()
+        .enumerate()
+        .filter(|(_, calculation)| calculation.name.is_some())
+        .map(|(position, _)| plan.measures.len() + position)
+        .collect();
+    let mut values_of_group = |group: usize| -> Vec<MeasureValue> {
+        let mut values = std::mem::take(&mut measure_values[group]);
+        values.extend(
+            named_slots
+                .iter()
+                .map(|&slot| slot_values.get(group, slot).map_or(MeasureValue::Empty, MeasureValue::Number)),
         );
         values
     };
+    let order_of = |group: usize| order_code(level_labels, dimensions, result_groups[group].code);
 
-    let groups = sorted_groups
+    let mut groups_in_order: Vec<usize> = (calculate::TOTAL_GROUP + 1..result_groups.len())
+        .filter(|&group| result_groups[group].in_response && result_groups[group].depth == level_count)
+        .collect();
+    groups_in_order.sort_by_cached_key(|&group| order_of(group));
+    // shallow subtotal groups first, each depth in the same order as the groups
+    let mut subtotal_groups_in_order: Vec<usize> = Vec::new();
+    if plan.show_subtotals {
+        subtotal_groups_in_order = (calculate::TOTAL_GROUP + 1..result_groups.len())
+            .filter(|&group| {
+                let result_group = &result_groups[group];
+                result_group.in_response && result_group.depth >= 1 && result_group.depth < level_count
+            })
+            .collect();
+        subtotal_groups_in_order.sort_by_cached_key(|&group| (result_groups[group].depth, order_of(group)));
+    }
+
+    let groups = groups_in_order
         .into_iter()
-        .map(|(group_code, group_totals)| {
-            (dimensions.decode(group_code), finish_values(&group_totals))
+        .map(|group| (dimensions.decode(result_groups[group].code), values_of_group(group)))
+        .collect();
+    let subtotals = subtotal_groups_in_order
+        .into_iter()
+        .map(|group| {
+            let mut key = dimensions.decode(result_groups[group].code);
+            key.truncate(result_groups[group].depth);
+            (key, values_of_group(group))
         })
         .collect();
-    let total = finish_values(&total);
-    let mut subtotal_rows: Vec<(Vec<Option<String>>, Vec<MeasureValue>)> = Vec::new();
-    for (depth_index, subtotals) in subtotals_by_depth.into_iter().enumerate() {
-        let depth = depth_index + 1; // how many leading levels the key has
-        let kept = fold_into_kept_labels(plan, dimensions, &rank_per_level, subtotals, depth);
-        let mut sorted: Vec<(u64, MeasureTotals)> = kept.into_iter().collect();
-        sorted.sort_by_cached_key(|(code, _)| {
-            // the same key as for groups (terms ranks included); the levels past `depth` are 0 for every row
-            group_sort_key(dimensions, &rank_per_level, *code)
-        });
-        for (code, totals) in sorted {
-            let mut key = dimensions.decode(code);
-            key.truncate(depth);
-            subtotal_rows.push((key, finish_values(&totals)));
-        }
-    }
-    Ok(AggregateResponse {
+    let total = values_of_group(calculate::TOTAL_GROUP);
+    AggregateResponse {
         group_by: plan.group_by.clone(),
         measures: plan.names.clone(),
         groups,
@@ -293,14 +410,10 @@ pub fn finish(
             .group_by
             .iter()
             .zip(&dimensions.chosen_intervals)
-            .filter_map(|(level_key, interval)| {
-                interval
-                    .clone()
-                    .map(|interval| (level_key.clone(), interval))
-            })
+            .filter_map(|(level_key, interval)| interval.clone().map(|interval| (level_key.clone(), interval)))
             .collect(),
-        subtotals:subtotal_rows
-    })
+        subtotals,
+    }
 }
 
 /// Documents passing `filters`, or every live document when there are no filters.
@@ -361,51 +474,124 @@ fn other_label_of_level(
         _ => None,
     }
 }
-fn group_sort_key(
+fn add_result_groups(
+    result_groups: &mut Vec<ResultGroup>,
     dimensions: &Dimensions,
-    rank_per_level: &[Option<Vec<Option<u32>>>],
-    code: u64,
-) -> Vec<(bool, u32, Option<String>)> {
-    let mut key = dimensions.sort_key(code);
-    for (level, ranks) in rank_per_level.iter().enumerate() {
-        if let (Some(ranks), Some(level_key)) = (ranks, key.get_mut(level)) {
-            let label_number = dimensions.label_number(code, level);
-            level_key.1 = ranks
-                .get(label_number as usize)
-                .copied()
-                .flatten()
-                .unwrap_or(u32::MAX);
-        }
-    }
-    key
+    level_labels: &[LevelLabels],
+    totals_by_code: impl IntoIterator<Item = (u64, MeasureTotals)>,
+    depth: usize,
+    in_response: bool,
+) {
+    result_groups.extend(totals_by_code.into_iter().map(|(code, totals)| ResultGroup {
+        code,
+        depth,
+        totals,
+        in_response,
+        has_other_label: level_labels
+            .iter()
+            .take(depth)
+            .enumerate()
+            .any(|(level, labels)| labels.other_label == Some(dimensions.label_number(code, level))),
+    }));
 }
+
+/// The code with only the first `levels` levels' labels: a group's parent at that depth.
+fn prefix_code(dimensions: &Dimensions, code: u64, levels: usize) -> u64 {
+    (0..levels)
+        .map(|level| u64::from(dimensions.label_number(code, level)) * dimensions.strides[level])
+        .sum()
+}
+
+/// For parent(): each group's parent group. For each level a window runs along: its series, in order.
+fn group_relations(
+    dimensions: &Dimensions,
+    level_labels: &[LevelLabels],
+    levels_with_series: &[bool],
+    result_groups: &[ResultGroup],
+    uses_parent: bool,
+) -> calculate::GroupRelations {
+    let mut parent_of_group = Vec::new();
+    if uses_parent {
+        // the total last, so it wins over a group without group_by, which has the same code
+        let group_of_code: HashMap<(usize, u64), usize> = result_groups
+            .iter()
+            .enumerate()
+            .skip(calculate::TOTAL_GROUP + 1)
+            .map(|(group, result_group)| ((result_group.depth, result_group.code), group))
+            .chain([((0, 0), calculate::TOTAL_GROUP)])
+            .collect();
+        parent_of_group = result_groups
+            .iter()
+            .map(|result_group| {
+                let parent_depth = result_group.depth.checked_sub(1)?;
+                let parent_code = prefix_code(dimensions, result_group.code, parent_depth);
+                group_of_code.get(&(parent_depth, parent_code)).copied()
+            })
+            .collect();
+    }
+    let series_per_level = levels_with_series
+        .iter()
+        .enumerate()
+        .map(|(level, has_series)| {
+            if !*has_series {
+                return Vec::new();
+            }
+            let labels = &level_labels[level];
+            // (depth, place without this level, place on this level, group): sorted, one series per first two
+            let mut groups_along_level: Vec<(usize, u64, u32, usize)> = result_groups
+                .iter()
+                .enumerate()
+                .skip(calculate::TOTAL_GROUP + 1)
+                .filter(|(_, result_group)| result_group.depth > level && !result_group.has_other_label)
+                .map(|(group, result_group)| {
+                    let position = labels.position_of_label[dimensions.label_number(result_group.code, level) as usize];
+                    let place_without_level = order_code(level_labels, dimensions, result_group.code)
+                        - u64::from(position) * labels.order_stride;
+                    (result_group.depth, place_without_level, position, group)
+                })
+                .collect();
+            groups_along_level.sort_unstable();
+            groups_along_level
+                .chunk_by(|left, right| (left.0, left.1) == (right.0, right.1))
+                .map(|series| series.iter().map(|&(_, _, _, group)| group).collect())
+                .collect()
+        })
+        .collect();
+    calculate::GroupRelations { parent_of_group, series_per_level }
+}
+
 /// Groups outside a level's kept labels: into that level's "Other" if it has one, otherwise dropped.
 /// Only the first `levels` levels are looked at (all of them for groups, `depth` for subtotals).
+/// With `cut_groups`, every group that was folded or dropped is also copied there, unchanged.
 fn fold_into_kept_labels(
-    plan: &AggregatePlan,
     dimensions: &Dimensions,
-    rank_per_level: &[Option<Vec<Option<u32>>>],
+    level_labels: &[LevelLabels],
     totals_by_code: HashMap<u64, MeasureTotals>,
     levels: usize,
+    mut cut_groups: Option<&mut Vec<(u64, MeasureTotals)>>,
 ) -> HashMap<u64, MeasureTotals> {
     let mut kept: HashMap<u64, MeasureTotals> = HashMap::with_capacity(totals_by_code.len());
-    'codes: for (code, totals) in totals_by_code {
-        let mut folded_code = code;
-        for (level, ranks) in rank_per_level.iter().enumerate().take(levels) {
-            let Some(ranks) = ranks else { continue };
+    for (code, totals) in totals_by_code {
+        let mut folded_code = Some(code);
+        for (level, labels) in level_labels.iter().enumerate().take(levels) {
             let label_number = dimensions.label_number(code, level);
-            let label_is_kept = label_number == 0
-                || ranks.get(label_number as usize).copied().flatten().is_some();
-            if label_is_kept {
+            if labels.kept[label_number as usize] {
                 continue;
             }
-            let Some(other_label) = other_label_of_level(plan, dimensions, level) else {
-                continue 'codes; // no "Other" on this level: the code is dropped
-            };
             let stride = dimensions.strides[level];
-            folded_code = folded_code - u64::from(label_number) * stride + u64::from(other_label) * stride;
+            // no "Other" on this level: the group is dropped
+            folded_code = folded_code
+                .zip(labels.other_label)
+                .map(|(folded, other_label)| folded - u64::from(label_number) * stride + u64::from(other_label) * stride);
         }
-        kept.entry(folded_code).or_default().merge(totals);
+        if folded_code != Some(code)
+            && let Some(cut_groups) = cut_groups.as_deref_mut()
+        {
+            cut_groups.push((code, totals.clone()));
+        }
+        if let Some(folded_code) = folded_code {
+            kept.entry(folded_code).or_default().merge(totals);
+        }
     }
     kept
 }

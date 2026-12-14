@@ -355,30 +355,19 @@ impl Dimensions {
             .collect()
     }
 
-    /// Sort key of a group code: per level, the bucket number for histograms, segments and
-    /// ranges (already in request/value order) or the label text for edges. Blank sorts last.
-    pub(crate) fn sort_key(&self, group_code: u64) -> Vec<(bool, u32, Option<String>)> {
-        self.names
-            .iter()
-            .zip(&self.strides)
-            .zip(&self.lookups)
-            .map(|((label_texts, stride), level_lookup)| {
-                let label_count = u64::try_from(label_texts.len()).unwrap_or(1).max(1);
-                let label_number = u32::try_from(group_code / stride % label_count).unwrap_or(0);
-                let is_blank = label_number == 0;
-                match level_lookup {
-                    BucketRule::Histogram { .. }
-                    | BucketRule::DateHistogram { .. }
-                    | BucketRule::Segments
-                    | BucketRule::Terms { .. }
-                    | BucketRule::Range => (is_blank, label_number, None),
-                    BucketRule::Labels(_) => {
-                        let text = label_texts.get(label_number as usize).cloned().flatten();
-                        (is_blank, 0, text)
-                    }
-                }
-            })
-            .collect()
+    /// How a label sorts within its level, before terms / edges ranks: the bucket number for
+    /// histograms, segments and ranges (already in request/value order), the text for edges.
+    /// Blank sorts last.
+    pub(crate) fn label_sort_key(
+        &self,
+        level: usize,
+        label_number: u32,
+    ) -> (bool, u32, Option<&str>) {
+        let is_blank = label_number == 0;
+        match self.lookups.get(level) {
+            Some(BucketRule::Labels(_)) => (is_blank, 0, self.label_text(level, label_number)),
+            _ => (is_blank, label_number, None),
+        }
     }
     /// Label number of `level` in `group_code`.
     pub(crate) fn label_number(&self, group_code: u64, level: usize) -> u32 {
