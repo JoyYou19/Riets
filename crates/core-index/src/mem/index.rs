@@ -14,7 +14,7 @@ use crate::types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId};
 use crate::wildcard::{WildcardPattern, capped_union};
 use ahash::AHashMap;
 use core_timing::timed;
-use rayon::slice::ParallelSliceMut;
+// use rayon::slice::ParallelSliceMut;
 use roaring::RoaringTreemap;
 use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
@@ -153,7 +153,7 @@ impl MemIndex {
             );
         }
         // same term: oldest generation first, so document ids ascend
-        entries.par_sort_unstable_by(|left, right| left.0.cmp(right.0).then(left.1.cmp(&right.1)));
+        entries.sort_unstable_by(|left, right| left.0.cmp(right.0).then(left.1.cmp(&right.1)));
 
         let mut doc_lengths: BTreeMap<(DocId, XPathId), u32> = BTreeMap::new();
         let mut numeric_points = NumericPoints::default();
