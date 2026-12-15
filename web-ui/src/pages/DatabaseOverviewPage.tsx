@@ -31,7 +31,7 @@ export default function DatabaseOverviewPage() {
           <ErrorMessage error={statusQuery.error} prefix="Couldn't load status" />
           )
         ) : (
-          <StatusOverview status={statusQuery.data} />
+          <StatusOverview status={statusQuery.data} name={name} />
         )}
       </section>
 

@@ -4,10 +4,11 @@ import { formatEta, formatMs, formatNumber, fractionToPercent } from "../../util
 import Badge from "../ui/Badge";
 import ProgressBar from "../ui/ProgressBar";
 import StatCard from "../ui/StatCard";
+import { useAbortReindex } from "../../hooks/useDatabases";
 
 type Status = DatabaseStatusResponse["data"];
 
-export default function StatusOverview({ status }: { status: Status }) {
+export default function StatusOverview({ status, name }: { status: Status, name: string }) {
   const { metrics: m, indexed, reindexing, backup, background } = status;
 
   return (
@@ -44,6 +45,7 @@ export default function StatusOverview({ status }: { status: Status }) {
 
       <div className="grid gap-3 md:grid-cols-3">
         <JobCard
+          db_name={name}
           title="Reindexing"
           status={reindexing.status}
           percent={fractionToPercent(reindexing.progress)}
@@ -137,22 +139,32 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
 }
 
 function JobCard({
+  db_name,
   title,
   status,
   percent,
   detail,
   etaSeconds,
 }: {
+  db_name?:string;
   title: string;
   status: string;
   percent: number;
   detail: string;
   etaSeconds: number|null;
 }) {
+  const abortReindex = db_name ? useAbortReindex(db_name): undefined;
   return (
     <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
       <div className="flex items-center justify-between">
-        <p className="text-sm font-semibold text-gray-900">{title}</p>
+        <div className="flex gap-2 items-center">
+          <p className="text-sm font-semibold text-gray-900">{title}</p>
+          {(abortReindex && (status === "active" || status === "preparing" || status === "waiting" || status === "failing")) && (
+            <span className="cursor-pointer text-red-700 inline-flex text-xs font-medium" onClick={() => abortReindex.mutate()}>
+              abort
+            </span>
+          )}
+        </div>
         <Badge tone={statusToTone(status)}>{status}</Badge>
       </div>
       {status=== "active" ? (

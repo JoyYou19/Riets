@@ -38,6 +38,9 @@ const ACTION_METHOD: Record<DatabaseAction, "POST" | "DELETE"> = {
 export const runDatabaseAction = (name: string, action: DatabaseAction) =>
   apiFetch<DefaultResponse>(`${dbPath(name)}/${action}`, { method: ACTION_METHOD[action] });
 
+export const abortDatabaseReindex = (name: string) =>
+  apiFetch<DefaultResponse>(`${dbPath(name)}/reindex/abort`, { method: "POST" });
+
 export const createDatabase = (name: string, req: CreateDatabaseRequest, signal?: AbortSignal) =>
   apiFetch<DefaultResponse>(`${dbPath(name)}/create-database`, { 
     method:"POST",

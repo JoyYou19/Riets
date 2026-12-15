@@ -11,6 +11,7 @@ import {
   setDatabaseConfig,
   setDatabasePolicy,
   renameDatabase,
+  abortDatabaseReindex,
 } from "../api/databases";
 import type { DatabaseConfig, DatabaseStatusResponse, ListDatabasesResponse, Policy } from "../types/database";
 import { keys } from "./queryKeys";
@@ -132,6 +133,16 @@ export const useAllFields = (name: string) =>
     select: (res) => res.data.fields,
     enabled: !!name,
   });
+
+export function useAbortReindex(name: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => abortDatabaseReindex(name),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: keys.databaseStatus(name) });
+    },
+  });
+}
 
 export function useDatabaseAction() {
   const qc = useQueryClient();
