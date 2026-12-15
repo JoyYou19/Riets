@@ -112,7 +112,26 @@ impl BlockWriter {
         self.doc_count = 0;
         self.max_weight = 0;
         self.reset_block_stats();
-
+        if memory_lists_in_order(sources) {
+            for source in sources {
+                let MergeSource::Memory(list) = source else {
+                    continue;
+                };
+                for posting in list.items() {
+                    if posting.positions.is_empty() || deleted.contains(posting.doc_id) {
+                        continue;
+                    }
+                    self.push(
+                        posting.doc_id,
+                        &posting.positions,
+                        &posting.offsets,
+                        posting.weight,
+                        doc_len(posting.doc_id),
+                    )?;
+                }
+            }
+            return self.flush_block();
+        }
         // each source's first and last doc, to see whether they follow each other
         let mut ranges = Vec::with_capacity(sources.len());
         for source in sources {
@@ -906,9 +925,11 @@ pub(crate) fn write_merged_segment_to<'s, Term: AsRef<[u8]>, W: Write + Seek>(
     write_header(out)?;
 
     let mut writer: FieldWriter<Term> = FieldWriter::new();
+    let field_lengths = lengths_by_field(doc_lengths);
     for (xpath, term, sources) in terms {
+        let lengths = field_lengths.get(&xpath);
         writer.push(out, xpath, term, &sources, deleted, |document| {
-            doc_lengths.get(&(document, xpath)).copied()
+            lengths.and_then(|lengths| lengths.get(document))
         })?;
     }
 
@@ -969,4 +990,88 @@ fn finish_file(out: PositionWriter<BufWriter<File>>, tmp: &Path, path: &Path) ->
     fs::rename(tmp, path)?;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     File::open(dir)?.sync_all()
+}
+
+/// True when every source is a list in memory and each one starts after the previous one ends.
+fn memory_lists_in_order(sources: &[MergeSource<'_>]) -> bool {
+    let mut previous_last: Option<DocId> = None;
+    for source in sources {
+        let MergeSource::Memory(list) = source else {
+            return false;
+        };
+        let (Some(first), Some(last)) = (list.items().first(), list.items().last()) else {
+            continue;
+        };
+        if previous_last.is_some_and(|previous| previous >= first.doc_id) {
+            return false;
+        }
+        previous_last = Some(last.doc_id);
+    }
+    true
+}
+/// Document lengths of one field, found by position instead of a tree search.
+enum FieldLengths {
+    /// One slot per id from `first_id`; 0 where the document does not have the field.
+    Dense { first_id: DocId, lengths: Vec<u32> },
+    /// Ids with large gaps between them, ascending.
+    Sparse(Vec<(DocId, u32)>),
+}
+
+/// Up to this many slots per stored length, the array is used even though some stay empty.
+const MAX_SLOTS_PER_LENGTH: u64 = 8;
+
+impl FieldLengths {
+    /// `entries` ascend by id.
+    fn build(entries: Vec<(DocId, u32)>) -> Self {
+        let (Some(&(first_id, _)), Some(&(last_id, _))) = (entries.first(), entries.last()) else {
+            return Self::Sparse(entries);
+        };
+        let last_slot = last_id - first_id;
+        if last_slot >= (entries.len() as u64).saturating_mul(MAX_SLOTS_PER_LENGTH) {
+            return Self::Sparse(entries);
+        }
+        let Ok(last_slot) = usize::try_from(last_slot) else {
+            return Self::Sparse(entries);
+        };
+        let mut lengths = vec![0; last_slot + 1];
+        for (id, length) in entries {
+            if let Ok(slot) = usize::try_from(id - first_id)
+                && let Some(stored) = lengths.get_mut(slot)
+            {
+                *stored = length;
+            }
+        }
+        Self::Dense { first_id, lengths }
+    }
+
+    fn get(&self, id: DocId) -> Option<u32> {
+        match self {
+            Self::Dense { first_id, lengths } => {
+                let slot = usize::try_from(id.checked_sub(*first_id)?).ok()?;
+                lengths.get(slot).copied()
+            }
+            Self::Sparse(entries) => {
+                let position = entries
+                    .binary_search_by_key(&id, |&(entry_id, _)| entry_id)
+                    .ok()?;
+                entries.get(position).map(|&(_, length)| length)
+            }
+        }
+    }
+}
+
+fn lengths_by_field(
+    doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
+) -> BTreeMap<XPathId, FieldLengths> {
+    let mut entries_by_field: BTreeMap<XPathId, Vec<(DocId, u32)>> = BTreeMap::new();
+    for (&(id, xpath), &length) in doc_lengths {
+        entries_by_field
+            .entry(xpath)
+            .or_default()
+            .push((id, length));
+    }
+    entries_by_field
+        .into_iter()
+        .map(|(xpath, entries)| (xpath, FieldLengths::build(entries)))
+        .collect()
 }
