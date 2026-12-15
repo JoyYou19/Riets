@@ -43,24 +43,6 @@ fn gap_between(previous: u64, next: u64) -> io::Result<u64> {
         .ok_or_else(|| invalid_data("doc ids are not strictly increasing"))
 }
 
-/// Encodes one block. A full block (128 docs) is bit-packed:
-///
-/// ```text
-/// doc_bits u8, tf_bits u8, w_bits u8 (0 = every weight equals the skip entry's max_weight)
-/// gaps     packed × 128   docs[i] - docs[i-1] - 1, gaps[0] = 0 (first_doc is in the skip entry)
-/// tfs      packed × 128
-/// weights  packed × 128   only when w_bits != 0
-/// ```
-///
-/// A shorter block is varints:
-///
-/// ```text
-/// has_weights u8
-/// per doc: gap var u64 (not for the first doc), tf var u32, weight var u16 (when has_weights)
-/// ```
-///
-/// The caller guarantees ids are strictly increasing and no gap inside the block exceeds `u32`;
-/// a violation is reported as an error.
 pub fn encode_block(
     packer: BitPacker4x,
     docs: &[u64],
@@ -293,7 +275,21 @@ pub(crate) fn decode_varint(
 }
 
 pub fn skip_varints(input: &[u8], offset: &mut usize, count: usize) -> io::Result<()> {
-    for _ in 0..count {
+    /// The top bit of every byte: set when the number continues in the next byte.
+    const CONTINUES: u64 = 0x8080_8080_8080_8080;
+
+    let mut remaining = count;
+    // 8 bytes hold at most 8 numbers, so a whole chunk can never go too far
+    while remaining >= 8 {
+        let Some(chunk) = input.get(*offset..).and_then(<[u8]>::first_chunk::<8>) else {
+            break;
+        };
+        let ended = (!u64::from_le_bytes(*chunk) & CONTINUES).count_ones();
+        remaining -= ended as usize;
+        *offset += 8;
+    }
+    // the rest byte by byte; it may start inside a number the last chunk cut in two
+    for _ in 0..remaining {
         loop {
             let byte = *input
                 .get(*offset)

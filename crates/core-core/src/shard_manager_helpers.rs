@@ -264,6 +264,46 @@ pub fn order_blended(
         .collect();
 
     let mut scored: Vec<_> = blends.into_iter().zip(items.drain(..)).collect();
+    // let mut scored :Vec<_> =items
+    // .iter()
+    // .map(|(hit,keys)|){
+    //     let key =(hit.tier, hit.level);
+    //     let position = ranks.binary_search(&key).unwrap_or(0) as f32;
+    //     let rank_norm = 1.0 - position / last_rank; // 1.0 best tier, 0.0 worst
+    //          let best = best_in_rank.get(&key).copied().unwrap_or(0.0);
+    //         let score_norm = if best > 0.0 {
+    //              (hit.score / best).clamp(0.0, 1.0)
+    //         } else {
+    //             0.0
+    //         };
+    //     let relevance = f32::midpoint(rank_norm, score_norm) * relevance_weight;
+    //     let mut field = 0.0f32;
+    //     for (index, spec) in specs.iter().enumerate() {
+    //              let component = match keys.get(index).copied().flatten() {
+    //                  None => 0.0,
+    //                  Some(v) => match bounds.get(index).copied() {
+    //                     Some((Some(min), Some(max))) => {
+    //                          let min = apply_modifier(min.as_f64(), spec.modifier);
+    //                          let max = apply_modifier(max.as_f64(), spec.modifier);
+    //                         let v = apply_modifier(v.as_f64(), spec.modifier);
+    //                         if max > min {
+    //                             let norm = narrow((v - min) / (max - min));
+    //                              match spec.order {
+    //                                  SortOrderRequest::Asc => 1.0 - norm,
+    //                                 SortOrderRequest::Desc => norm,
+    //                              }
+    //                         } else {
+    //                             1.0
+    //                          }
+    //                      }
+    //                      _ => 1.0,
+    //                  },
+    //              };
+    //              field = f32::mul_add(f32::from(spec.ratio), component, field);
+    //          }
+    //         relevance + field
+    //     }).zip(items.drain(..)).collect();
+    
     scored.sort_unstable_by(|(a_blend, (a, _)), (b_blend, (b, _))| {
         b_blend
             .total_cmp(a_blend)

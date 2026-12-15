@@ -1,4 +1,3 @@
-use core::time;
 
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_index::{
@@ -693,6 +692,14 @@ fn group_relations(
             })
             .collect();
     }
+    // let  parent_of_group = if uses_parent { ..; result_groups
+    //          .iter()
+    //          .map(|result_group| {
+    //             let parent_depth = result_group.depth.checked_sub(1)?;
+    //             let parent_code = prefix_code(dimensions, result_group.code, parent_depth);
+    //             group_of_code.get(&(parent_depth, parent_code)).copied()
+    //         })
+    //          .collect() } else { Vec::new() };
     let series_per_level = levels_with_series
         .iter()
         .enumerate()

@@ -273,7 +273,7 @@ impl ShardDb {
         // `position` counts every record in WAL order; pass 2 walks the same order.
         let mut last_clear: Option<usize> = None;
         let mut to_replay = 0usize;
-        let _position = 0usize;
+        
         for (mut position, item) in self.wal.records().map_err(replay_err)?.enumerate() {
             let (segment, n, payload) = item.map_err(replay_err)?;
             match bincode::decode_from_slice::<WalRecord, _>(&payload, bincode::config::standard())
@@ -1445,7 +1445,7 @@ impl ShardDb {
     pub fn backup_full(
         &mut self,
         user: &String,
-        shard_backup_path: &PathBuf,
+        shard_backup_path: &Path,
         backup_id: &String,
     ) -> Result<BackupManifest, CorelamoError> {
         if self.wal_reindex.is_some() {

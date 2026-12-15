@@ -451,18 +451,15 @@ fn run_index_worker(
                 let outcome = match documents.recv() {
                     // nothing is deleted yet, so the index keeps the old versions
                     Err(_) => Err(io::Error::other("tokenizing the batch failed")),
-                    Ok(documents) => match index.delete_documents(&old_doc_ids) {
-                        Err(error) => Err(error),
-                        Ok(_) => {
-                            stats.total_documents_deleted += len_u64(old_doc_ids.len());
-                            let (added, outcome) =
-                                stage_and_merge(&mut index, documents.into_iter());
-                            stats.total_documents_indexed += added;
-                            shared.publish(index.publish_snapshot()?);
-                            docs_since_publish = 0;
-                            last_publish = Instant::now();
-                            outcome
-                        }
+                    Ok(documents) => if let Err(error) = index.delete_documents(&old_doc_ids) { Err(error) } else {
+                        stats.total_documents_deleted += len_u64(old_doc_ids.len());
+                        let (added, outcome) =
+                            stage_and_merge(&mut index, documents.into_iter());
+                        stats.total_documents_indexed += added;
+                        shared.publish(index.publish_snapshot()?);
+                        docs_since_publish = 0;
+                        last_publish = Instant::now();
+                        outcome
                     },
                 };
                 // after the publish: an acknowledged upsert is already searchable
