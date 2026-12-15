@@ -180,6 +180,9 @@ impl StoreSnapshot {
             highest_id,
         }
     }
+    fn current_internal_id(&self, _external_id: &str) -> io::Result<Option<DocId>> {
+        Err(read_only())
+    }
 }
 fn read_only() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "store snapshot is read-only")
@@ -207,6 +210,9 @@ impl DocumentStore for StoreSnapshot {
 
     fn max_internal_id(&self) -> DocId {
         self.highest_id
+    }
+    fn current_internal_id(&self, _external_id: &str) -> io::Result<Option<DocId>> {
+        Err(read_only())
     }
 
     fn document_count(&self) -> usize {
@@ -803,7 +809,12 @@ impl BinaryDocumentStore {
             len,
         })
     }
-
+    fn current_internal_id(&self, external_id: &str) -> io::Result<Option<DocId>> {
+        Ok(self
+            .locations
+            .get(external_id)
+            .map(|location| location.internal_id))
+    }
     #[timed(writing_files)]
     fn append_delete(&self, external_id: &str, internal_id: DocId) -> io::Result<()> {
         let file = OpenOptions::new()
@@ -849,18 +860,15 @@ impl DocumentStore for BinaryDocumentStore {
         let start = file.metadata()?.len();
         let mut writer = CountingWriter::new(BufWriter::new(file), start);
         let current_segment = self.current_segment.load(Ordering::Relaxed);
+
+        let mut written = Vec::with_capacity(docs.len());
         for doc in docs {
             write_u8(&mut writer, OP_PUT)?;
             let doc_offset = writer.position();
             write_document(&mut writer, &doc)?;
             let len = record_len(writer.position() - doc_offset)?;
-            self.highest_id
-                .fetch_max(doc.internal_id, Ordering::Relaxed);
             let external_id: ExternalId = Arc::from(doc.external_id);
-            self.internal_to_external
-                .insert(doc.internal_id, Arc::clone(&external_id));
-            self.docs.invalidate(&*external_id);
-            if let Some(old) = self.locations.insert(
+            written.push((
                 external_id,
                 DocLocation {
                     internal_id: doc.internal_id,
@@ -868,13 +876,21 @@ impl DocumentStore for BinaryDocumentStore {
                     segment: current_segment,
                     len,
                 },
-            ) && old.internal_id != doc.internal_id
-            {
-                self.internal_to_external.remove(&old.internal_id);
-            }
+            ));
+        }
+        // readers may follow a location as soon as it is in the map, so the bytes go first
+        writer.flush()?;
+
+        for (external_id, location) in written {
+            self.highest_id
+                .fetch_max(location.internal_id, Ordering::Relaxed);
+            self.internal_to_external
+                .insert(location.internal_id, Arc::clone(&external_id));
+            // the old internal id stays until `retire_internal_ids`
+            self.locations.insert(Arc::clone(&external_id), location);
+            self.docs.invalidate(&*external_id);
         }
 
-        writer.flush()?;
         self.maybe_rotate_segment()?;
         Ok(())
     }
@@ -886,13 +902,14 @@ impl DocumentStore for BinaryDocumentStore {
     //either read from ram else read the exact document from the file
     #[timed(retrieve_opps)]
     fn get(&self, external_id: &str) -> io::Result<Option<StoredDocument>> {
-        if let Some(doc) = self.docs.get(external_id) {
-            return Ok(Some(doc));
-        }
-
         let Some(loc) = self.locations.get(external_id).map(|r| *r.value()) else {
             return Ok(None);
         };
+        if let Some(doc) = self.docs.get(external_id)
+            && doc.internal_id == loc.internal_id
+        {
+            return Ok(Some(doc));
+        }
 
         let doc = self.read_document_at(loc.segment, loc.offset)?;
         self.docs.insert(external_id.to_owned(), doc.clone());
@@ -915,6 +932,12 @@ impl DocumentStore for BinaryDocumentStore {
 
     fn max_internal_id(&self) -> DocId {
         self.highest_id.load(Ordering::Relaxed)
+    }
+    fn current_internal_id(&self, external_id: &str) -> io::Result<Option<DocId>> {
+        Ok(self
+            .locations
+            .get(external_id)
+            .map(|location| location.internal_id))
     }
     fn retire_internal_ids(&mut self, old_ids: &[DocId]) {
         for &old_id in old_ids {

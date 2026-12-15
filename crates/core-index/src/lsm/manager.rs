@@ -80,8 +80,7 @@ impl FlushJob {
     pub fn write(self) -> io::Result<DiskSegment> {
         let with_path =
             |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", self.path.display()));
-        let segment = MemIndex::freeze_shared(&self.generations)?;
-        write_segment(&self.path, &segment).map_err(with_path)?;
+        MemIndex::write_generations(&self.path, &self.generations).map_err(with_path)?;
         DiskSegment::open(&self.path).map_err(with_path)
     }
 }
@@ -508,6 +507,10 @@ impl LsmIndex {
 
     pub fn merge_into_memtable(&mut self, other: MemIndex) -> io::Result<()> {
         self.last_ingest = Some(Instant::now());
+        if self.mem.term_count() == 0 && self.mem.doc_id_range().is_none() {
+            self.mem = other;
+            return Ok(());
+        }
         self.mem.merge_from(other)
     }
 

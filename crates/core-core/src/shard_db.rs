@@ -515,7 +515,6 @@ impl ShardDb {
             sender
                 .send(IndexCommand::DeleteDocuments {
                     doc_ids: stale.iter().copied().collect(),
-                    publish: true,
                     ack: Some(ack),
                 })
                 .map_err(|_stop| {

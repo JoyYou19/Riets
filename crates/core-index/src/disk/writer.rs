@@ -96,7 +96,6 @@ impl BlockWriter {
     /// Encodes one term from its sources into this writer's buffers, replacing the previous
     /// term. A disk source is copied as raw bytes when nothing is deleted and the sources follow
     /// each other; otherwise the sources are merged through cursors, dropping deleted docs.
-    #[timed(writing_files)]
     fn write_term(
         &mut self,
         sources: &[MergeSource<'_>],
@@ -862,9 +861,9 @@ fn write_array_row_index(out: &mut impl Write, idx: &ArrayRowIndex) -> io::Resul
 }
 
 #[timed(writing_files)]
-pub(crate) fn write_merged_segment<'s>(
+pub(crate) fn write_merged_segment<'s, Term: AsRef<[u8]>>(
     path: impl AsRef<Path>,
-    terms: impl Iterator<Item = (TermKey, Vec<MergeSource<'s>>)>,
+    terms: impl Iterator<Item = (XPathId, Term, Vec<MergeSource<'s>>)>,
     deleted: &DeleteSet,
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
@@ -894,9 +893,9 @@ pub(crate) fn write_merged_segment<'s>(
     written
 }
 #[timed(writing_files)]
-pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
+pub(crate) fn write_merged_segment_to<'s, Term: AsRef<[u8]>, W: Write + Seek>(
     out: &mut W,
-    terms: impl Iterator<Item = (TermKey, Vec<MergeSource<'s>>)>,
+    terms: impl Iterator<Item = (XPathId, Term, Vec<MergeSource<'s>>)>,
     deleted: &DeleteSet,
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
@@ -906,12 +905,10 @@ pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
 ) -> io::Result<()> {
     write_header(out)?;
 
-    let mut writer: FieldWriter<String> = FieldWriter::new();
-
-    for (key, sources) in terms {
-        let xpath = key.xpath;
-        writer.push(out, xpath, key.term, &sources, deleted, |doc| {
-            doc_lengths.get(&(doc, xpath)).copied()
+    let mut writer: FieldWriter<Term> = FieldWriter::new();
+    for (xpath, term, sources) in terms {
+        writer.push(out, xpath, term, &sources, deleted, |document| {
+            doc_lengths.get(&(document, xpath)).copied()
         })?;
     }
 
