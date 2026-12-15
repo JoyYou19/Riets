@@ -308,7 +308,7 @@ impl ResponseData for AggregateResponse {
                     ChosenInterval::Number(number) => OwnedValue::from(*number),
                     ChosenInterval::Calendar(unit) => OwnedValue::from(unit.clone()),
                 };
-                intervals.insert(level_key.clone().into(), value);
+                intervals.insert(level_key.clone(), value);
             }
             out.insert("intervals".into(), OwnedValue::from(intervals));
         }

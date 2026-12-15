@@ -5,6 +5,8 @@ use core_protocol::{
 };
 use indexmap::IndexMap;
 
+use crate::aggregation::calendar::CalendarPeriod;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Comparison {
     Greater,
@@ -53,6 +55,11 @@ pub(crate) enum CalculationRule {
         input_slot: usize,
         /// None for total() and parent(), and without group_by
         along_level: Option<usize>,
+    },
+    InTimeContext {
+        context: TimeContext,
+        date_level: usize,
+        steps: Vec<CalcStep>,
     },
 }
 
@@ -164,17 +171,22 @@ fn tokenize(text: &str) -> Result<Vec<Token<'_>>, String> {
 }
 
 // ── parsing ──
-
+#[derive(Clone)]
 enum Expression {
     Number(f64),
     Name(String),
-    Negate(Box<Expression>),
+    Negate(Box<Self>),
     /// the operator's step, then its left and right side
-    Binary(CalcStep, Box<Expression>, Box<Expression>),
-    Call(Function, Vec<Expression>),
+    Binary(CalcStep, Box<Self>, Box<Self>),
+    Call(Function, Vec<Self>),
     Window {
         function: WindowFunction,
-        input: Box<Expression>,
+        input: Box<Self>,
+        level: Option<String>,
+    },
+    InTimeContext {
+        context: TimeContext,
+        input: Box<Self>,
         level: Option<String>,
     },
 }
@@ -206,9 +218,11 @@ enum WindowName {
 enum Callable {
     Formula(Function),
     Window(WindowName),
+    Time(TimeName),
+    Growth
 }
 
-const FUNCTIONS: [(&str, Callable); 14] = [
+const FUNCTIONS: [(&str, Callable); 20] = [
     ("divide", Callable::Formula(Function::Divide)),
     ("abs", Callable::Formula(Function::Abs)),
     ("round", Callable::Formula(Function::Round)),
@@ -223,18 +237,16 @@ const FUNCTIONS: [(&str, Callable); 14] = [
     ("previous", Callable::Window(WindowName::Previous)),
     ("rank", Callable::Window(WindowName::Rank)),
     ("dense_rank", Callable::Window(WindowName::DenseRank)),
+    (
+        "same_period_last_year",
+        Callable::Time(TimeName::SamePeriodLastYear),
+    ),
+    ("previous_period", Callable::Time(TimeName::PreviousPeriod)),
+    ("ytd", Callable::Time(TimeName::Ytd)),
+    ("qtd", Callable::Time(TimeName::Qtd)),
+    ("mtd", Callable::Time(TimeName::Mtd)),
+    ("growth", Callable::Growth),
 ];
-
-fn callable(name: &str) -> Result<Callable, String> {
-    FUNCTIONS
-        .iter()
-        .find(|(function_name, _)| *function_name == name)
-        .map(|(_, callable)| *callable)
-        .ok_or_else(|| {
-            let function_names: Vec<&str> = FUNCTIONS.iter().map(|(function_name, _)| *function_name).collect();
-            format!("unknown function '{name}'; use {}", function_names.join(", "))
-        })
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowFunction {
     /// the value of the total
@@ -259,6 +271,47 @@ enum Argument {
     Level(String),
 }
 const UNARY_MINUS_POWER: u8 = 4;
+
+/// Which other documents a time function works `x` out on, for each group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimeContext {
+    /// the same group, one year earlier
+    SamePeriodLastYear,
+    /// the same group, one date interval earlier (the month before, for months)
+    PreviousPeriod,
+    /// from the start of the year / quarter / month up to and including the group
+    ToDate {
+        period: CalendarPeriod,
+        /// 1 = January; years and quarters start in this month
+        fiscal_year_start_month: u32,
+    },
+}
+
+/// A time function's name; `TimeContext` adds what its arguments say (the fiscal year start).
+#[derive(Clone, Copy)]
+enum TimeName {
+    SamePeriodLastYear,
+    PreviousPeriod,
+    Ytd,
+    Qtd,
+    Mtd,
+}
+fn callable(name: &str) -> Result<Callable, String> {
+    FUNCTIONS
+        .iter()
+        .find(|(function_name, _)| *function_name == name)
+        .map(|(_, callable)| *callable)
+        .ok_or_else(|| {
+            let function_names: Vec<&str> = FUNCTIONS
+                .iter()
+                .map(|(function_name, _)| *function_name)
+                .collect();
+            format!(
+                "unknown function '{name}'; use {}",
+                function_names.join(", ")
+            )
+        })
+}
 
 /// How strongly an operator binds, and its step. None: not an operator.
 const fn infix_operator(token: Token<'_>) -> Option<(u8, CalcStep)> {
@@ -351,6 +404,8 @@ impl<'text> Parser<'text> {
         match callable(name)? {
             Callable::Formula(function) => formula_call(name, function, arguments),
             Callable::Window(window_name) => window_call(name, window_name, arguments),
+            Callable::Time(time_name) => time_call(name, time_name, arguments),
+            Callable::Growth => growth_call(name,arguments)
         }
     }
 }
@@ -385,6 +440,7 @@ fn collect_names<'expression>(
             }
         }
         Expression::Window { input, .. } => collect_names(input, names),
+        Expression::InTimeContext { input, .. } => collect_names(input, names),
     }
 }
 
@@ -394,17 +450,22 @@ struct CalculationCompiler<'request> {
     level_names: &'request [String],
     measure_count: usize,
     calculations: Vec<Calculation>,
+    date_levels: &'request [bool],
+    parsed: &'request IndexMap<&'request str, Expression>,
 }
 
-impl<'request> CalculationCompiler<'request> {
+impl CalculationCompiler<'_> {
     /// The slot of a calculation with this rule: an existing one (so it is worked out once), or a new helper.
     fn helper_slot(&mut self, rule: CalculationRule) -> usize {
-        let position = match self.calculations.iter().position(|calculation| calculation.rule == rule) {
-            Some(existing_position) => existing_position,
-            None => {
-                self.calculations.push(Calculation { name: None, rule });
-                self.calculations.len() - 1
-            }
+        let position = if let Some(existing_position) = self
+            .calculations
+            .iter()
+            .position(|calculation| calculation.rule == rule)
+        {
+            existing_position
+        } else {
+            self.calculations.push(Calculation { name: None, rule });
+            self.calculations.len() - 1
         };
         self.measure_count + position
     }
@@ -460,17 +521,9 @@ impl<'request> CalculationCompiler<'request> {
                 for argument in arguments {
                     self.compile(argument, steps)?;
                 }
-                steps.push(match function {
-                    Function::Divide => CalcStep::Divide,
-                    Function::Abs => CalcStep::Abs,
-                    Function::Round => CalcStep::Round {
-                        with_digits: arguments.len() == 2,
-                    },
-                    Function::Min => CalcStep::Min,
-                    Function::Max => CalcStep::Max,
-                    Function::Coalesce => CalcStep::Coalesce(arguments.len()),
-                    Function::If => CalcStep::If,
-                });
+               
+                    steps.push(function_step(*function, arguments.len()));
+                
             }
             Expression::Window {
                 function,
@@ -478,13 +531,12 @@ impl<'request> CalculationCompiler<'request> {
                 level,
             } => {
                 // a plain name is used as it is; anything else becomes a helper calculation
-                let input_slot = match input.as_ref() {
-                    Expression::Name(name) => self.slot_of_name[name.as_str()],
-                    _ => {
-                        let mut input_steps = Vec::new();
-                        self.compile(input, &mut input_steps)?;
-                        self.helper_slot(CalculationRule::Formula(input_steps))
-                    }
+                let input_slot = if let Expression::Name(name) = input.as_ref() {
+                    self.slot_of_name[name.as_str()]
+                } else {
+                    let mut input_steps = Vec::new();
+                    self.compile(input, &mut input_steps)?;
+                    self.helper_slot(CalculationRule::Formula(input_steps))
                 };
                 let along_level = self.along_level(*function, level.as_deref())?;
                 let window_slot = self.helper_slot(CalculationRule::Window {
@@ -494,8 +546,99 @@ impl<'request> CalculationCompiler<'request> {
                 });
                 steps.push(CalcStep::Slot(window_slot));
             }
+            Expression::InTimeContext {
+                context,
+                input,
+                level,
+            } => {
+                let date_level = self.date_level(level.as_deref())?;
+                let mut context_steps = Vec::new();
+                self.compile_over_measures(input, &mut context_steps)?;
+                let slot = self.helper_slot(CalculationRule::InTimeContext {
+                    context: *context,
+                    date_level,
+                    steps: context_steps,
+                });
+                steps.push(CalcStep::Slot(slot));
+            }
         }
         Ok(())
+    }
+    /// The date level a time function works on: the named one, or the only one.
+    fn date_level(&self, level_name: Option<&str>) -> Result<usize, String> {
+        if let Some(level_name) = level_name {
+            let position = self
+                .level_names
+                .iter()
+                .position(|name| name == level_name)
+                .ok_or_else(|| format!("there is no group_by level '{level_name}'"))?;
+            return if self.date_levels[position] {
+                Ok(position)
+            } else {
+                Err(format!("'{level_name}' is not a date_histogram level"))
+            };
+        }
+        let date_level_positions: Vec<usize> = (0..self.date_levels.len())
+            .filter(|&position| self.date_levels[position])
+            .collect();
+        match date_level_positions.as_slice() {
+            [only_date_level] => Ok(*only_date_level),
+            [] => Err(
+                "time functions need a date_histogram or auto_date_histogram level in group_by"
+                    .to_owned(),
+            ),
+            _ => {
+                Err("there are several date levels: name one, e.g. ytd(revenue, 'day')".to_owned())
+            }
+        }
+    }
+
+    /// `x` of a time function: measures and arithmetic; a calculation it names is written out in place.
+    fn compile_over_measures(
+        &self,
+        expression: &Expression,
+        steps: &mut Vec<CalcStep>,
+    ) -> Result<(), String> {
+        match expression {
+            Expression::Number(number) => steps.push(CalcStep::Number(*number)),
+            Expression::Name(name) => match self.parsed.get(name.as_str()) {
+                Some(calculation) => self.compile_over_measures(calculation, steps)?,
+                None => steps.push(CalcStep::Slot(self.slot_of_name[name.as_str()])),
+            },
+            Expression::Negate(inner) => {
+                self.compile_over_measures(inner, steps)?;
+                steps.push(CalcStep::Negate);
+            }
+            Expression::Binary(step, left, right) => {
+                self.compile_over_measures(left, steps)?;
+                self.compile_over_measures(right, steps)?;
+                steps.push(*step);
+            }
+            Expression::Call(function, arguments) => {
+                for argument in arguments {
+                    self.compile_over_measures(argument, steps)?;
+                }
+
+                steps.push(function_step(*function, arguments.len()));
+            }
+            Expression::Window { .. } | Expression::InTimeContext { .. } => {
+                return Err("a time function can't hold a window or another time function; put the window around it, e.g. running_total(ytd(revenue))".to_owned());
+            }
+        }
+        Ok(())
+    }
+}
+const fn function_step(function: Function, argument_count: usize) -> CalcStep {
+    match function {
+        Function::Abs => CalcStep::Abs,
+        Function::Round => CalcStep::Round {
+            with_digits: argument_count == 2,
+        },
+        Function::Min => CalcStep::Min,
+        Function::Max => CalcStep::Max,
+        Function::Coalesce => CalcStep::Coalesce(argument_count),
+        Function::If => CalcStep::If,
+        Function::Divide => CalcStep::Divide,
     }
 }
 /// Which result groups a window reads from, by their position in the result groups. Built once per request.
@@ -506,13 +649,70 @@ pub(crate) struct GroupRelations {
     /// (a series: the groups with the same depth and the same labels on every other level)
     pub(crate) series_per_level: Vec<Vec<Vec<usize>>>,
 }
+/// What a time function reads for every result group: the measures of its other documents.
+pub(crate) struct TimeContextValues {
+    pub(crate) context: TimeContext,
+    pub(crate) date_level: usize,
+    /// per group: does the context have anything for it (no year so far without the date level)
+    has_values: Vec<bool>,
+    measure_values: SlotValues,
+}
 
+impl TimeContextValues {
+    pub(crate) fn new(
+        context: TimeContext,
+        date_level: usize,
+        measure_count: usize,
+        measures_per_group: &[Option<Vec<MeasureValue>>],
+    ) -> Self {
+        let mut measure_values = SlotValues::new(measures_per_group.len(), measure_count);
+        for (group, measures) in measures_per_group.iter().enumerate() {
+            for (slot, value) in measures.iter().flatten().enumerate() {
+                measure_values.set(group, slot, number_of(*value));
+            }
+        }
+        Self {
+            context,
+            date_level,
+            has_values: measures_per_group.iter().map(Option::is_some).collect(),
+            measure_values,
+        }
+    }
+}
+
+/// Every (time context, date level) the calculations use, each once.
+pub(crate) fn time_contexts(calculations: &[Calculation]) -> Vec<(TimeContext, usize)> {
+    let mut contexts = Vec::new();
+    for calculation in calculations {
+        if let CalculationRule::InTimeContext {
+            context,
+            date_level,
+            ..
+        } = calculation.rule
+            && !contexts.contains(&(context, date_level))
+        {
+            contexts.push((context, date_level));
+        }
+    }
+    contexts
+}
 /// Per group_by level: does a running_total, moving_avg, previous, rank or dense_rank run along it.
 pub(crate) fn levels_with_series(calculations: &[Calculation], level_count: usize) -> Vec<bool> {
     let mut has_series = vec![false; level_count];
     for calculation in calculations {
-        if let CalculationRule::Window { along_level: Some(level), .. } = calculation.rule {
-            has_series[level] = true;
+        match calculation.rule {
+            CalculationRule::Window {
+                along_level: Some(level),
+                ..
+            }
+            | CalculationRule::InTimeContext {
+                context: TimeContext::ToDate { .. },
+                date_level: level,
+                ..
+            } => {
+                has_series[level] = true;
+            }
+            _ => {}
         }
     }
     has_series
@@ -520,7 +720,13 @@ pub(crate) fn levels_with_series(calculations: &[Calculation], level_count: usiz
 
 pub(crate) fn uses_parent(calculations: &[Calculation]) -> bool {
     calculations.iter().any(|calculation| {
-        matches!(calculation.rule, CalculationRule::Window { function: WindowFunction::Parent, .. })
+        matches!(
+            calculation.rule,
+            CalculationRule::Window {
+                function: WindowFunction::Parent,
+                ..
+            }
+        )
     })
 }
 /// Puts `name` after every calc it uses. Err on a cycle.
@@ -553,6 +759,7 @@ pub(crate) fn compile_calcs(
     calc: &IndexMap<String, String>,
     measures: &IndexMap<String, Measure>,
     level_names: &[String],
+    date_levels: &[bool],
 ) -> Result<Vec<Calculation>, CorelamoError> {
     let bad = |message: String| CorelamoError::InvalidData(message);
     let mut parsed: IndexMap<&str, Expression> = IndexMap::with_capacity(calc.len());
@@ -592,6 +799,8 @@ pub(crate) fn compile_calcs(
         level_names,
         measure_count: measures.len(),
         calculations: Vec::new(),
+        date_levels,
+        parsed: &parsed,
     };
     for name in order {
         let mut steps = Vec::new();
@@ -652,7 +861,7 @@ fn evaluate(
                 let otherwise = stack.pop().flatten();
                 let then = stack.pop().flatten();
                 let condition = stack.pop().flatten();
-                condition.and_then(|condition| if condition != 0.0 { then } else { otherwise })
+                condition.and_then(|condition| if condition == 0.0 { otherwise } else { then })
             }
             binary_step => {
                 let right = stack.pop().flatten();
@@ -702,7 +911,8 @@ impl SlotValues {
 
     /// inf and NaN (e.g. an overflow) are kept as null, like everywhere else
     pub(crate) fn set(&mut self, group: usize, slot: usize, value: Option<f64>) {
-        self.values[group * self.slots_per_group + slot] = value.filter(|number| number.is_finite());
+        self.values[group * self.slots_per_group + slot] =
+            value.filter(|number| number.is_finite());
     }
 
     fn slots_before(&self, group: usize, slot: usize) -> &[Option<f64>] {
@@ -718,6 +928,7 @@ pub(crate) fn calculate_all(
     measure_count: usize,
     slot_values: &mut SlotValues,
     relations: &GroupRelations,
+    time_context_values: &[TimeContextValues],
 ) {
     let mut stack = Vec::new();
     for (position, calculation) in calculations.iter().enumerate() {
@@ -729,8 +940,43 @@ pub(crate) fn calculate_all(
                     slot_values.set(group, slot, result);
                 }
             }
-            CalculationRule::Window { function, input_slot, along_level } => {
-                fill_window(function, input_slot, along_level, slot, slot_values, relations);
+            CalculationRule::Window {
+                function,
+                input_slot,
+                along_level,
+            } => {
+                fill_window(
+                    function,
+                    input_slot,
+                    along_level,
+                    slot,
+                    slot_values,
+                    relations,
+                );
+            }
+            CalculationRule::InTimeContext {
+                context,
+                date_level,
+                ref steps,
+            } => {
+                let Some(context_values) = time_context_values
+                    .iter()
+                    .find(|values| values.context == context && values.date_level == date_level)
+                else {
+                    continue;
+                };
+                for group in 0..slot_values.group_count {
+                    if context_values.has_values[group] {
+                        let result = evaluate(
+                            steps,
+                            context_values
+                                .measure_values
+                                .slots_before(group, measure_count),
+                            &mut stack,
+                        );
+                        slot_values.set(group, slot, result);
+                    }
+                }
             }
         }
     }
@@ -754,7 +1000,8 @@ fn fill_window(
         }
         WindowFunction::Parent => {
             for (group, parent_group) in relations.parent_of_group.iter().enumerate() {
-                let parent_value = parent_group.and_then(|parent_group| slot_values.get(parent_group, input_slot));
+                let parent_value =
+                    parent_group.and_then(|parent_group| slot_values.get(parent_group, input_slot));
                 slot_values.set(group, slot, parent_value);
             }
         }
@@ -763,7 +1010,9 @@ fn fill_window(
         | WindowFunction::Previous
         | WindowFunction::Rank
         | WindowFunction::DenseRank => {
-            let Some(series_of_level) = along_level.and_then(|level| relations.series_per_level.get(level)) else {
+            let Some(series_of_level) =
+                along_level.and_then(|level| relations.series_per_level.get(level))
+            else {
                 return;
             };
             let mut ranked_groups: Vec<(usize, f64)> = Vec::new();
@@ -788,34 +1037,37 @@ fn fill_window(
                                 window_sum += value;
                                 window_value_count += 1;
                             }
-                            if let Some(leaving_value) = position
-                                .checked_sub(size)
-                                .and_then(|leaving_position| slot_values.get(series[leaving_position], input_slot))
+                            if let Some(leaving_value) =
+                                position.checked_sub(size).and_then(|leaving_position| {
+                                    slot_values.get(series[leaving_position], input_slot)
+                                })
                             {
                                 window_sum -= leaving_value;
                                 window_value_count -= 1;
                             }
                             // empty groups are left out of the average
-                            let average = (window_value_count > 0).then(|| window_sum / window_value_count as f64);
+                            let average = (window_value_count > 0)
+                                .then(|| window_sum / window_value_count as f64);
                             slot_values.set(group, slot, average);
                         }
                     }
                     WindowFunction::Previous => {
                         for (position, &group) in series.iter().enumerate() {
-                            let previous_value = position
-                                .checked_sub(1)
-                                .and_then(|previous_position| slot_values.get(series[previous_position], input_slot));
+                            let previous_value =
+                                position.checked_sub(1).and_then(|previous_position| {
+                                    slot_values.get(series[previous_position], input_slot)
+                                });
                             slot_values.set(group, slot, previous_value);
                         }
                     }
                     WindowFunction::Rank | WindowFunction::DenseRank => {
                         // groups without a value get no rank
                         ranked_groups.clear();
-                        ranked_groups.extend(
-                            series
-                                .iter()
-                                .filter_map(|&group| slot_values.get(group, input_slot).map(|value| (group, value))),
-                        );
+                        ranked_groups.extend(series.iter().filter_map(|&group| {
+                            slot_values
+                                .get(group, input_slot)
+                                .map(|value| (group, value))
+                        }));
                         ranked_groups.sort_by(|left, right| right.1.total_cmp(&left.1)); // biggest first
                         let mut skipping_rank = 0;
                         let mut dense_rank = 0;
@@ -826,7 +1078,11 @@ fn fill_window(
                                 dense_rank += 1;
                                 value_before = Some(value);
                             }
-                            let rank = if function == WindowFunction::Rank { skipping_rank } else { dense_rank };
+                            let rank = if function == WindowFunction::Rank {
+                                skipping_rank
+                            } else {
+                                dense_rank
+                            };
                             slot_values.set(group, slot, Some(rank as f64));
                         }
                     }
@@ -836,7 +1092,36 @@ fn fill_window(
         }
     }
 }
-fn formula_call(name: &str, function: Function, arguments: Vec<Argument>) -> Result<Expression, String> {
+/// A call's values, and its level name if the last argument is one.
+fn values_and_level(
+    name: &str,
+    mut arguments: Vec<Argument>,
+) -> Result<(Vec<Expression>, Option<String>), String> {
+    let level = match arguments.last() {
+        Some(Argument::Level(_)) => match arguments.pop() {
+            Some(Argument::Level(level_name)) => Some(level_name),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut formulas = Vec::with_capacity(arguments.len());
+    for argument in arguments {
+        match argument {
+            Argument::Formula(formula) => formulas.push(formula),
+            Argument::Level(level_name) => {
+                return Err(format!(
+                    "{name}(): the level name ('{level_name}') must be the last argument"
+                ));
+            }
+        }
+    }
+    Ok((formulas, level))
+}
+fn formula_call(
+    name: &str,
+    function: Function,
+    arguments: Vec<Argument>,
+) -> Result<Expression, String> {
     let mut formulas = Vec::with_capacity(arguments.len());
     for argument in arguments {
         match argument {
@@ -862,26 +1147,12 @@ fn formula_call(name: &str, function: Function, arguments: Vec<Argument>) -> Res
 }
 /// total(x), parent(x), running_total(x [, 'level']), moving_avg(x, n [, 'level']),
 /// previous(x [, 'level']), rank(x [, 'level']), dense_rank(x [, 'level'])
-fn window_call(name: &str, window_name: WindowName, mut arguments: Vec<Argument>) -> Result<Expression, String> {
-    // the level, if there is one, is the last argument
-    let level = match arguments.last() {
-        Some(Argument::Level(_)) => match arguments.pop() {
-            Some(Argument::Level(level_name)) => Some(level_name),
-            _ => None,
-        },
-        _ => None,
-    };
-    let mut formulas = Vec::with_capacity(arguments.len());
-    for argument in arguments {
-        match argument {
-            Argument::Formula(formula) => formulas.push(formula),
-            Argument::Level(level_name) => {
-                return Err(format!(
-                    "{name}(): the level name ('{level_name}') must be the last argument"
-                ));
-            }
-        }
-    }
+fn window_call(
+    name: &str,
+    window_name: WindowName,
+    arguments: Vec<Argument>,
+) -> Result<Expression, String> {
+    let (formulas, level) = values_and_level(name, arguments)?;
     let mut formulas = formulas.into_iter();
     let Some(input) = formulas.next() else {
         return Err(format!("{name}() needs a value, e.g. {name}(revenue)"));
@@ -901,7 +1172,8 @@ fn window_call(name: &str, window_name: WindowName, mut arguments: Vec<Argument>
                 }
                 _ => {
                     return Err(
-                        "moving_avg(x, n): n must be a whole number of groups, 1 or more".to_owned(),
+                        "moving_avg(x, n): n must be a whole number of groups, 1 or more"
+                            .to_owned(),
                     );
                 }
             };
@@ -919,4 +1191,68 @@ fn window_call(name: &str, window_name: WindowName, mut arguments: Vec<Argument>
         input: Box::new(input),
         level,
     })
+}
+
+fn time_call(
+    name: &str,
+    time_name: TimeName,
+    arguments: Vec<Argument>,
+) -> Result<Expression, String> {
+    let (formulas, level) = values_and_level(name, arguments)?;
+    let mut formulas = formulas.into_iter();
+    let Some(input) = formulas.next() else {
+        return Err(format!("{name}() needs a value, e.g. {name}(revenue)"));
+    };
+    let context = match time_name {
+        TimeName::SamePeriodLastYear => TimeContext::SamePeriodLastYear,
+        TimeName::PreviousPeriod => TimeContext::PreviousPeriod,
+        TimeName::Mtd => TimeContext::ToDate {
+            period: CalendarPeriod::Month,
+            fiscal_year_start_month: 1,
+        },
+        TimeName::Ytd | TimeName::Qtd => {
+            let fiscal_year_start_month = match formulas.next() {
+                None => 1,
+                Some(Expression::Number(month))
+                    if (1.0..=12.0).contains(&month) && month.fract() == 0.0 =>
+                {
+                    month as u32
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "{name}(x, month): the fiscal year's first month must be a whole number from 1 to 12"
+                    ));
+                }
+            };
+            let period = if matches!(time_name, TimeName::Ytd) {
+                CalendarPeriod::Year
+            } else {
+                CalendarPeriod::Quarter
+            };
+            TimeContext::ToDate {
+                period,
+                fiscal_year_start_month,
+            }
+        }
+    };
+    if formulas.next().is_some() {
+        return Err(format!("{name}() got too many values"));
+    }
+    Ok(Expression::InTimeContext {
+        context,
+        input: Box::new(input),
+        level,
+    })
+}
+/// growth(current, previous) = (current - previous) / previous: null when previous is 0 or missing.
+fn growth_call(name: &str, arguments: Vec<Argument>) -> Result<Expression, String> {
+    let (formulas, level) = values_and_level(name, arguments)?;
+    if let Some(level_name) = level {
+        return Err(format!("{name}() doesn't take a level name ('{level_name}')"));
+    }
+    let [current, previous]: [Expression; 2] = formulas.try_into().map_err(|_wrong_count: Vec<Expression>| {
+        format!("{name}() takes 2 values, e.g. growth(revenue, same_period_last_year(revenue))")
+    })?;
+    let change = Expression::Binary(CalcStep::Subtract, Box::new(current), Box::new(previous.clone()));
+    Ok(Expression::Binary(CalcStep::Divide, Box::new(change), Box::new(previous)))
 }

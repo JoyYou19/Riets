@@ -8,17 +8,16 @@ use core_index::{
 };
 use core_protocol::{
     command_response_definitions::{
-        AggregateCommand, DistinctCountSpec, EdgeDirection, EdgeStep, GroupLevel, Measure,
-        MeasureSpec, OrderSpec, SortDirection,
-    },
-    errors::CorelamoError,
+        AggregateCommand, DistinctCountSpec, EdgeDirection, EdgeStep, GroupLevel, Measure, MeasureSpec, OrderSpec, PercentileSpec, SortDirection,
+    }, errors::CorelamoError,
 };
 use core_query::resolver::{FieldQuery, resolve_filters};
 use indexmap::IndexMap;
+use moka::ops::compute::Op;
 use simd_json::{OwnedValue, base::ValueAsObject};
 use std::collections::HashMap as StdHashMap;
 
-use crate::aggregation::{calculate, calendar::CalendarUnit};
+use crate::aggregation::{calculate, calendar::CalendarUnit, time_scan::{self, TimeScan}};
 //max steps in edge path, each step can multipyly the docs reached
 const MAX_PATH_STEPS: usize = 3;
 /// Groups when the request gives no `size`.
@@ -64,6 +63,13 @@ pub(crate) enum MeasureSource {
         value: XPathId,
         by: XPathId,
     },
+    //Median/percentile
+    KeptValues(usize)
+}
+pub(crate) struct KeptValueList {
+    pub(crate) field: XPathId,
+    /// Position in `plan.measure_filters`.
+    pub(crate) filter: Option<usize>,
 }
 /// A measure's own `filter` / `edge_filters`, compiled once and shared by every measure that
 /// asks for the same filter.
@@ -147,16 +153,19 @@ pub struct AggregatePlan {
     pub(crate) measures: Vec<PlannedMeasure>,
     //distinct measure filters
     pub(crate) measure_filters: Vec<MeasureFilter>,
+    pub(crate) kept_value_lists:Vec<KeptValueList>,
     /// A name per group_by entry, used as the key in the response.
     pub(crate) group_by: Vec<String>,
     /// The names in the response: the measures in request order, then the named calculations.
     pub(crate) names: Vec<String>,
     /// In evaluation order, helpers included.
     pub(crate) calculations: Vec<calculate::Calculation>,
+    pub(crate) time_scans:Vec<TimeScan>,
     /// Subtotal groups are kept during the scan: asked for, or needed by parent().
     pub(crate) subtotals: bool,
     /// Subtotal groups go into the response: only when asked for.
     pub(crate) show_subtotals: bool,
+   
 }
 
 impl AggregatePlan {
@@ -167,7 +176,13 @@ impl AggregatePlan {
     ) -> Result<Self, CorelamoError> {
         let bad = |message: String| CorelamoError::InvalidData(message);
         let group_by: Vec<String> = cmd.group_by.iter().map(level_name).collect();
-        let calculations = calculate::compile_calcs(&cmd.calculations, &cmd.measures, &group_by)?;
+        let date_levels: Vec<bool> = cmd
+            .group_by
+            .iter()
+            .map(|level| matches!(level, GroupLevel::DateHistogram { .. } | GroupLevel::AutoDateHistogram { .. }))
+            .collect();
+        let calculations = calculate::compile_calcs(&cmd.calculations, &cmd.measures, &group_by, &date_levels)?;
+        let time_scans=time_scan::planned_time_scans(&calculations);
         // filters on the documents themselves
         let filters = match &cmd.filters {
             Some(raw_filters) if !raw_filters.is_empty() => {
@@ -499,12 +514,32 @@ impl AggregatePlan {
                 }
             }
         }
-
+        let mut kept_value_lists:Vec<KeptValueList> =Vec::new();
         let mut measures = Vec::with_capacity(cmd.measures.len());
         let mut measure_filters: Vec<MeasureFilter> = Vec::new();
         // the same filter written twice is compiled once
         let mut measure_filter_position_by_key: HashMap<String, usize> = HashMap::new();
         for (name, measure) in &cmd.measures {
+            let filter = match measure_filter_key(measure) {
+                None => None,
+                Some(key) => Some(
+                    if let Some(&position) = measure_filter_position_by_key.get(&key) {
+                        position
+                    } else {
+                        let compiled = compile_measure_filter(
+                            name,
+                            measure,
+                            &mut relations,
+                            policy,
+                            analyzers,
+                        )?;
+                        measure_filters.push(compiled);
+                        measure_filter_position_by_key.insert(key, measure_filters.len() - 1);
+                        measure_filters.len() - 1
+                    },
+                ),
+            };
+           
             let source = match &measure.spec {
                 MeasureSpec::Count(field) if field == "*" => MeasureSource::Documents,
                 // a struct array: count its rows (must come before the number-field arm)
@@ -565,29 +600,27 @@ impl AggregatePlan {
                         by: number_or_date_xpath(policy, &ordered.by, &context)?,
                     }
                 }
-                MeasureSpec::Median(_) | MeasureSpec::Percentile(_) => {
-                    return Err(bad(format!("measure '{name}': not supported yet")));
+                MeasureSpec::Median(field) | MeasureSpec::Percentile(PercentileSpec { field, .. }) => {
+                    if let MeasureSpec::Percentile(percentile) = &measure.spec
+                        && !(0.0..=100.0).contains(&percentile.percent)
+                    {
+                        return Err(bad(format!(
+                            "measure '{name}': percent must be 0 to 100, not {}",
+                            percentile.percent
+                        )));
+                    }
+                    let field = number_or_date_xpath(policy, field, &format!("measure '{name}'"))?;
+                    let list = kept_value_lists
+                        .iter()
+                        .position(|list| list.field == field && list.filter == filter)
+                        .unwrap_or_else(|| {
+                            kept_value_lists.push(KeptValueList { field, filter });
+                            kept_value_lists.len() - 1
+                        });
+                    MeasureSource::KeptValues(list)
                 }
             };
-            let filter = match measure_filter_key(measure) {
-                None => None,
-                Some(key) => Some(
-                    if let Some(&position) = measure_filter_position_by_key.get(&key) {
-                        position
-                    } else {
-                        let compiled = compile_measure_filter(
-                            name,
-                            measure,
-                            &mut relations,
-                            policy,
-                            analyzers,
-                        )?;
-                        measure_filters.push(compiled);
-                        measure_filter_position_by_key.insert(key, measure_filters.len() - 1);
-                        measure_filters.len() - 1
-                    },
-                ),
-            };
+            
             measures.push(PlannedMeasure {
                 spec: measure.spec.clone(),
                 source,
@@ -608,11 +641,13 @@ impl AggregatePlan {
             groups,
             measures,
             measure_filters,
+            kept_value_lists,
             group_by,
             names,
             calculations,
             subtotals: cmd.totals.subtotals || uses_parent,
             show_subtotals: cmd.totals.subtotals,
+            time_scans
         })
     }
 }
@@ -837,3 +872,4 @@ fn auto_bucket_count(buckets: Option<usize>, context: &str) -> Result<usize, Cor
     }
     Ok(buckets)
 }
+
