@@ -20,7 +20,7 @@ const SCORE_SCALE: f64 = 1000.0;
 
 /// BM25's idf, in f64: how rare a term is among `doc_count` documents. f64 keeps rare terms
 /// apart in large indexes; in f32 the counts lose their last digits above ~16.7M documents.
-fn idf(doc_frequency: u32, doc_count: u64) -> f64 {
+pub(crate) fn idf(doc_frequency: u32, doc_count: u64) -> f64 {
     let n = u64_to_f64(doc_count);
     let df = f64::from(doc_frequency).min(n);
     if n <= 0.0 || df <= 0.0 {
@@ -44,19 +44,16 @@ fn bm25_score(
     weight: u16,
     doc_len: Option<u32>,
     avg_doc_len: f64,
-    doc_count: u64,
-    doc_frequency: u32,
+    term_idf: f64,
 ) -> f64 {
-    if tf == 0 || doc_count == 0 || doc_frequency == 0 || avg_doc_len <= 0.0 {
+    if tf == 0 || term_idf <= 0.0 || avg_doc_len <= 0.0 {
         return 0.0;
     }
     let tf = f64::from(tf);
     let dl = doc_len.map_or(avg_doc_len, f64::from);
     let norm = BM25_B.mul_add(dl / avg_doc_len, 1.0 - BM25_B);
     let tf_component = (tf * (BM25_K1 + 1.0)) / BM25_K1.mul_add(norm, tf);
-
-    //INFO: noneemu + 1.0
-    f64::from(weight) * idf(doc_frequency, doc_count) * tf_component
+    f64::from(weight) * term_idf * tf_component
 }
 
 // I just put this function here so we automatically multiply, I can already see ways of me messing
@@ -71,10 +68,9 @@ pub(crate) fn bm25_score_scaled(
     weight: u16,
     doc_len: Option<u32>,
     avg_doc_len: f64,
-    doc_count: u64,
-    doc_freq: u32,
+    term_idf: f64,
 ) -> u64 {
-    (bm25_score(tf, weight, doc_len, avg_doc_len, doc_count, doc_freq) * SCORE_SCALE) as u64
+    (bm25_score(tf, weight, doc_len, avg_doc_len, term_idf) * SCORE_SCALE) as u64
 }
 
 // A safe upper bound on the BM25 score this term can contribute to any document: the highest
@@ -107,7 +103,7 @@ pub(crate) fn score_term_into<S: SearchStats>(
     out: &mut Vec<ScoredPosting>,
 ) {
     let doc_count = stats.doc_count(xpath);
-    let doc_frequency = true_df;
+    let term_idf = idf(true_df, doc_count);
     let avg_doc_len = stats.avg_doc_len(xpath);
 
     for posting in postings.items().iter().filter(|p| !p.positions.is_empty()) {
@@ -120,8 +116,7 @@ pub(crate) fn score_term_into<S: SearchStats>(
             posting.weight,
             dl,
             avg_doc_len,
-            doc_count,
-            doc_frequency,
+            term_idf,
         );
 
         out.push(ScoredPosting {

@@ -75,19 +75,22 @@ impl SharedShardState {
         let mut documents: Vec<Option<StoredDocument>> = vec![None; external_ids.len()];
         let mut misses: Vec<(usize, (u32, u64))> = Vec::new();
         for (position, external_id) in external_ids.iter().enumerate() {
-            if let Some(cached) = self.docs.get(external_id) {
+            let Some(location) = self
+                .locations
+                .get(external_id.as_str())
+                .map(|entry| *entry.value())
+            else {
+                continue;
+            };
+            if let Some(cached) = self.docs.get(external_id)
+                && cached.internal_id == location.internal_id
+            {
                 if let Some(slot) = documents.get_mut(position) {
                     *slot = Some(cached);
                 }
                 continue;
             }
-            if let Some(location) = self
-                .locations
-                .get(external_id.as_str())
-                .map(|entry| *entry.value())
-            {
-                misses.push((position, (location.segment, location.offset)));
-            }
+            misses.push((position, (location.segment, location.offset)));
         }
         if misses.is_empty() {
             return Ok(documents);
@@ -116,7 +119,7 @@ impl SharedShardState {
             return Ok(Some(doc));
         }
 
-        let Some(loc) = self.locations.get(external_id).map(|r| *r.value()) else {
+        let Some(loc) = self.locations.get(&*external_id).map(|r| *r.value()) else {
             return Ok(None);
         };
 
@@ -143,12 +146,18 @@ impl SharedShardState {
         else {
             return Ok(None);
         };
-        if let Some(doc) = self.docs.get(&*external_id) {
-            return Ok(Some(doc));
-        }
         let Some(loc) = self.locations.get(&external_id).map(|entry| *entry.value()) else {
             return Ok(None);
         };
+        // a replaced version: its id stays known for a while, but the document has a newer one
+        if loc.internal_id != doc_id {
+            return Ok(None);
+        }
+        if let Some(doc) = self.docs.get(&*external_id)
+            && doc.internal_id == doc_id
+        {
+            return Ok(Some(doc));
+        }
         match read_document_at_path(&self.root.join("documents"), loc.segment, loc.offset) {
             Ok(doc) => Ok(Some(doc)),
             // The store may have compacted that file away since the location was read.

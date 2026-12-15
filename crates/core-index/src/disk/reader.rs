@@ -163,16 +163,7 @@ impl DiskSegment {
     pub const fn array_row_index(&self) -> &ArrayRowIndex {
         &self.array_row_index
     }
-    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
-        for (&document, &array_xpath) in self
-            .array_row_index
-            .row_to_doc()
-            .iter()
-            .zip(self.array_row_index.array_xpath())
-        {
-            visit(document, array_xpath);
-        }
-    }
+
     #[must_use]
     pub const fn numeric_fields(&self) -> &NumericFields {
         &self.numeric_fields

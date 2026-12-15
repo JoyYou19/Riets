@@ -26,12 +26,12 @@ pub struct TermRef<'a> {
 struct MultiFieldTerm<'a> {
     cursor: TermCursor<'a>,
     field: usize,
-    doc_freq: u32,
+    idf: f64,
     upper_bound: u64,
 }
 pub struct WandTerm<'a> {
     pub cursor: TermCursor<'a>,
-    pub doc_freq: u32,
+    pub idf: f64,
     pub upper_bound: u64,
 }
 
@@ -40,7 +40,7 @@ impl<'a> WandTerm<'a> {
     pub fn new(cursor: TermCursor<'a>, doc_freq: u32, max_weight: u16, doc_count: u64) -> Self {
         Self {
             cursor,
-            doc_freq,
+            idf: crate::bm25::idf(doc_freq, doc_count),
             upper_bound: bm25_upper_bound(max_weight, doc_count, doc_freq),
         }
     }
@@ -79,14 +79,13 @@ fn block_skip_target(
             block_bound = block_bound.saturating_add(term.upper_bound);
             continue;
         };
-        let &(_, doc_count, avg_doc_len) = field_stats.get(term.field)?;
+       let &(_, _, avg_doc_len) = field_stats.get(term.field)?;
         block_bound = block_bound.saturating_add(bm25_score_scaled(
             entry.max_tf,
             entry.max_weight,
             Some(entry.min_doc_len),
             avg_doc_len,
-            doc_count,
-            term.doc_freq,
+            term.idf,
         ));
         let after_block = entry.last_doc_id.saturating_add(1);
         skip_to = Some(skip_to.map_or(after_block, |known| known.min(after_block)));
@@ -115,7 +114,7 @@ fn score_pivot<S: SearchStats>(
         if term.cursor.doc_id() != Some(pivot_doc) {
             continue;
         }
-        let Some(&(xpath, doc_count, avg_doc_len)) = field_stats.get(term.field) else {
+        let Some(&(xpath, _, avg_doc_len)) = field_stats.get(term.field) else {
             continue;
         };
         let doc_len = match doc_len_cache.get_mut(term.field) {
@@ -127,8 +126,7 @@ fn score_pivot<S: SearchStats>(
             term.cursor.weight(),
             doc_len,
             avg_doc_len,
-            doc_count,
-            term.doc_freq,
+           term.idf,
         ));
         matched_terms += 1;
     }
@@ -169,7 +167,7 @@ pub fn wand_top_k_multi_field<'a, S: SearchStats>(
             terms.push(MultiFieldTerm {
                 cursor: term.cursor,
                 field: field_index,
-                doc_freq: term.doc_freq,
+                idf: crate::bm25::idf(term.doc_freq, doc_count),
                 upper_bound: bm25_upper_bound(term.max_weight, doc_count, term.doc_freq),
             });
         }
@@ -263,7 +261,7 @@ pub fn wand_top_k_multi_field<'a, S: SearchStats>(
 /// The terms of one field that must all occur in the same document, advanced in step.
 struct FieldConjunction<'a> {
     xpath: XPathId,
-    doc_count: u64,
+   
     avg_doc_len: f64,
     terms: Vec<WandTerm<'a>>,
     started: bool,
@@ -279,7 +277,7 @@ impl<'a> FieldConjunction<'a> {
         let doc_count = stats.doc_count(field.xpath);
         Some(Self {
             xpath: field.xpath,
-            doc_count,
+           
             avg_doc_len: stats.avg_doc_len(field.xpath),
             terms: field
                 .terms
@@ -339,8 +337,7 @@ impl<'a> FieldConjunction<'a> {
                 term.cursor.weight(),
                 doc_len,
                 self.avg_doc_len,
-                self.doc_count,
-                term.doc_freq,
+                term.idf,
             ));
         }
         score

@@ -3,6 +3,7 @@ use std::{
     io,
     panic::{self, AssertUnwindSafe},
     sync::{Arc, mpsc},
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -95,6 +96,8 @@ pub struct IndexPipeline<'a, S: DocumentStore> {
     seen: HashSet<String>,
 }
 const MIN_INDEX_BATCH: usize = 4096;
+//search max time
+const RETIRE_AFTER: Duration = Duration::from_secs(10);
 ///nezinu mosk vairak mosk mazak jauztaisa
 pub struct SearchDatabase<S: DocumentStore> {
     store: S,
@@ -106,6 +109,7 @@ pub struct SearchDatabase<S: DocumentStore> {
     next_local_id: LocalDocId,
     array_row_allocator: ArrayRowAllocator,
     index_in_flight: VecDeque<PendingAck>,
+    retired_ids: VecDeque<(Instant, Vec<DocId>)>,
 }
 
 pub struct InsertReport {
@@ -246,6 +250,7 @@ impl<S: DocumentStore> SearchDatabase<S> {
             next_local_id,
             array_row_allocator: ArrayRowAllocator::starting_at(next_array_row),
             index_in_flight: VecDeque::new(),
+            retired_ids:VecDeque::new()
         })
     }
 
@@ -279,6 +284,7 @@ impl<S: DocumentStore> SearchDatabase<S> {
             next_local_id,
             array_row_allocator: ArrayRowAllocator::starting_at(next_array_row),
             index_in_flight: VecDeque::new(),
+            retired_ids:VecDeque::new()
         })
     }
 
@@ -396,8 +402,8 @@ impl<S: DocumentStore> SearchDatabase<S> {
             } else {
                 input.external_id
             };
-            if let Some(old_doc) = self.store.get(&external_id)? {
-                old_ids.push(old_doc.internal_id);
+            if let Some(old_id) = self.store.current_internal_id(&external_id)? {
+                old_ids.push(old_id);
             }
             if mode == IndexMode::StoreAndIndex {
                 indexed.push(index_document(
@@ -420,29 +426,29 @@ impl<S: DocumentStore> SearchDatabase<S> {
         self.store.put_batch(stored)?;
         let retired = old_ids.clone();
         if indexed.is_empty() {
-            // StoreOnly: nothing to add, so the delete publishes on its own
-            self.index_worker.delete_documents_wait(old_ids, true)?;
+            // StoreOnly: nothing to add
+            self.index_worker.delete_documents_wait(old_ids)?;
         } else {
             let analyzer = self.analyzer_set.clone();
-            let (analyzed_document, documents) = mpsc::channel();
+            let (analyzed_documents, documents) = mpsc::channel();
             rayon::spawn(move || {
-                if let Ok(docs) =
+                if let Ok(analyzed) =
                     panic::catch_unwind(AssertUnwindSafe(|| analyze_batch(&analyzer, &indexed)))
                 {
-                    drop(analyzed_document.send(docs));
+                    drop(analyzed_documents.send(analyzed));
                 }
             });
-            // delete without publishing; the add right after it publishes both together
-            let deleted = self
-                .index_worker
-                .delete_documents_deferred(old_ids, false)?;
-            let added = self
-                .index_worker
-                .add_indexed_documents_deferred(documents)?;
-            deleted.wait()?;
-            added.wait()?;
+            self.index_worker
+                .replace_documents_wait(old_ids, documents)?;
         }
-        self.store.retire_internal_ids(&retired);
+        self.retired_ids.push_back((Instant::now(), retired));
+        while let Some((replaced_at, _)) = self.retired_ids.front()
+            && replaced_at.elapsed() >= RETIRE_AFTER
+        {
+            if let Some((_, old_ids)) = self.retired_ids.pop_front() {
+                self.store.retire_internal_ids(&old_ids);
+            }
+        }
         Ok(())
     }
 
@@ -451,8 +457,8 @@ impl<S: DocumentStore> SearchDatabase<S> {
         let mut found = Vec::with_capacity(external_ids.len());
         let mut doc_ids = Vec::with_capacity(external_ids.len());
         for external_id in external_ids {
-            if let Some(old_doc) = self.store.get(external_id)? {
-                doc_ids.push(old_doc.internal_id);
+            if let Some(old_id) = self.store.current_internal_id(external_id)? {
+                doc_ids.push(old_id);
                 found.push(external_id);
             }
         }
@@ -461,7 +467,7 @@ impl<S: DocumentStore> SearchDatabase<S> {
         }
 
         self.wait_index_in_flight()?;
-        self.index_worker.delete_documents_wait(doc_ids, true)?;
+        self.index_worker.delete_documents_wait(doc_ids)?;
 
         for external_id in found {
             self.store.delete(external_id)?;

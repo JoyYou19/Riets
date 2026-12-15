@@ -260,7 +260,9 @@ pub fn compact_segments_streaming(
     }
 
     let sources: Vec<TermIter<'_>> = opened.iter().map(OpenSegment::iter_terms).collect();
-    let merged_terms = MergedTerms::new(sources).take_while(|_| !stop.load(Ordering::Relaxed));
+    let merged_terms = MergedTerms::new(sources)
+    .take_while(|_| !stop.load(Ordering::Relaxed))
+    .map(|(key, sources)| (key.xpath, key.term, sources));
 
     write_merged_segment(
         output_path,

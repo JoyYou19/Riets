@@ -79,7 +79,7 @@ impl DateMove {
 }
 
 /// How one extra scan reads documents. Worked out after round 1, when the buckets are known.
-pub(crate) struct TimeScanSetup {
+pub struct TimeScanSetup {
     pub(crate) time_scan: TimeScan,
     /// the request's filters, its date filter moved or replaced
     pub(crate) filters: Option<Filters>,

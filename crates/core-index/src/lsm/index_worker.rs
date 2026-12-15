@@ -43,7 +43,12 @@ pub enum IndexCommand {
     },
     DeleteDocuments {
         doc_ids: Vec<DocId>,
-        publish: bool,
+        ack: Option<Acknowledgement>,
+    },
+    //deletes old adds new , search handles it seperate better
+    ReplaceDocuments {
+        old_doc_ids: Vec<DocId>,
+        documents: Receiver<Vec<AnalyzedDocument>>,
         ack: Option<Acknowledgement>,
     },
     AddSegment {
@@ -230,27 +235,28 @@ impl IndexWorker {
         })?;
         Ok(PendingAck(Mutex::new(rx)))
     }
-    pub fn delete_documents_deferred(
-        &self,
-        doc_ids: Vec<DocId>,
-        publish: bool,
-    ) -> io::Result<PendingAck> {
+
+    pub fn delete_documents_wait(&self, doc_ids: Vec<DocId>) -> io::Result<()> {
         let (ack, rx) = mpsc::channel();
         self.send(IndexCommand::DeleteDocuments {
             doc_ids,
-            publish,
-            ack: Some(ack),
-        })?;
-        Ok(PendingAck(Mutex::new(rx)))
-    }
-    pub fn delete_documents_wait(&self, doc_ids: Vec<DocId>, publish: bool) -> io::Result<()> {
-        let (ack, rx) = mpsc::channel();
-        self.send(IndexCommand::DeleteDocuments {
-            doc_ids,
-            publish,
+
             ack: Some(ack),
         })?;
         wait_for_acknowledgement(&rx)
+    }
+    pub fn replace_documents_wait(
+        &self,
+        old_doc_ids: Vec<DocId>,
+        documents: Receiver<Vec<AnalyzedDocument>>,
+    ) -> io::Result<()> {
+        let (ack, acknowledged) = mpsc::channel();
+        self.send(IndexCommand::ReplaceDocuments {
+            old_doc_ids,
+            documents,
+            ack: Some(ack),
+        })?;
+        wait_for_acknowledgement(&acknowledged)
     }
 
     pub fn flush(&self) -> io::Result<()> {
@@ -425,20 +431,38 @@ fn run_index_worker(
                     send_acknowledgement(ack, outcome);
                 }
             },
-            IndexCommand::DeleteDocuments {
-                doc_ids,
-                publish,
-                ack,
-            } => {
+            IndexCommand::DeleteDocuments { doc_ids, ack } => {
                 let outcome = index.delete_documents(&doc_ids);
                 if outcome.is_ok() {
                     stats.total_documents_deleted += len_u64(doc_ids.len());
-                    if publish && !doc_ids.is_empty() {
+                    if !doc_ids.is_empty() {
                         shared.publish(index.publish_snapshot()?);
                         docs_since_publish = 0;
                         last_publish = Instant::now();
                     }
                 }
+                send_acknowledgement(ack, outcome);
+            }
+            IndexCommand::ReplaceDocuments {
+                old_doc_ids,
+                documents,
+                ack,
+            } => {
+                let outcome = match documents.recv() {
+                    // nothing is deleted yet, so the index keeps the old versions
+                    Err(_) => Err(io::Error::other("tokenizing the batch failed")),
+                    Ok(documents) => if let Err(error) = index.delete_documents(&old_doc_ids) { Err(error) } else {
+                        stats.total_documents_deleted += len_u64(old_doc_ids.len());
+                        let (added, outcome) =
+                            stage_and_merge(&mut index, documents.into_iter());
+                        stats.total_documents_indexed += added;
+                        shared.publish(index.publish_snapshot()?);
+                        docs_since_publish = 0;
+                        last_publish = Instant::now();
+                        outcome
+                    },
+                };
+                // after the publish: an acknowledged upsert is already searchable
                 send_acknowledgement(ack, outcome);
             }
             IndexCommand::AddSegment {

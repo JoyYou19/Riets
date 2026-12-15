@@ -539,7 +539,14 @@ impl AggregatePlan {
                     },
                 ),
             };
-           
+            if let MeasureSpec::Sum(field) | MeasureSpec::Avg(field) | MeasureSpec::Min(field) | MeasureSpec::Max(field)
+                | MeasureSpec::Median(field) | MeasureSpec::Percentile(PercentileSpec { field, .. }) = &measure.spec
+                && policy.field_by_path(field).is_some_and(|field_policy| field_policy.row_keyed)
+            {
+                return Err(bad(format!(
+                    "measure '{name}': '{field}' is a list inside a struct list; only count_rows and count_missing work on it yet"
+                )));
+            }
             let source = match &measure.spec {
                 MeasureSpec::Count(field) if field == "*" => MeasureSource::Documents,
                 // a struct array: count its rows (must come before the number-field arm)

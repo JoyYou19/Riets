@@ -7,13 +7,15 @@ use crate::analyzer::text_analyzer::AnalyzerSet;
 use crate::document::indexed::{BoolPoint, NumericPoint};
 use crate::document::policy::ExactMode;
 use crate::document::{DocumentPart, IndexedDocument};
+use crate::posting::Positions;
+use crate::posting::item::Offsets;
 use crate::types::{ArrayRowId, DocId, XPathId, encode_position, exact_len_marker};
 
 /// One term of one field, ready to become a posting.
 pub struct AnalyzedTerm {
     pub term: String,
-    pub positions: Vec<u32>,
-    pub offsets: Vec<(u32, u32)>,
+    pub positions: Positions,
+    pub offsets: Offsets,
     pub weight: u16,
 }
 
@@ -125,7 +127,7 @@ fn analyze_target(
 
 //Moved unchanged from `MemIndex::add_weighted` (the half before any index write).
 fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool) -> AnalyzedField {
-    type Occurrences = AHashMap<String, (Vec<u32>, Vec<(u32, u32)>)>;
+    type Occurrences = AHashMap<String, (Positions, Offsets)>;
 
     let field_analyzer = part
         .analyzer
@@ -148,7 +150,11 @@ fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool
     let mut cur_position = 0u32;
 
     let mut push = |term: &str, encoded: u32, offset: (u32, u32)| {
-        let slot = occurrences.entry(term.to_owned()).or_default();
+        let slot = if let Some(slot) = occurrences.get_mut(term) {
+            slot
+        } else {
+            occurrences.entry(term.to_owned()).or_default()
+        };
 
         if slot.0.last() != Some(&encoded) {
             slot.0.push(encoded);

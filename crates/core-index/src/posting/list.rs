@@ -43,6 +43,11 @@ impl PostingList {
             positions.dedup();
             return;
         }
+        if positions.is_empty() && extra_positions.is_sorted_by(|left, right| left < right) {
+            positions.extend_from_slice(extra_positions);
+            offsets.extend_from_slice(extra_offsets);
+            return;
+        }
 
         // Fast path: strictly appended, no overlap.
         if extra_positions

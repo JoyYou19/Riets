@@ -1,22 +1,25 @@
 use crate::analyzer::text_analyzer::AnalyzerSet;
 use crate::array_rows::ArrayRowIndex;
+use crate::disk::writer::{MergeSource, write_merged_segment};
 use crate::document::IndexedDocument;
 use crate::document::analyzed::{AnalyzedDocument, AnalyzedField, AnalyzedTarget};
 use crate::document::indexed::BoolField;
 use crate::fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates};
 use crate::numeric_values::{NumericBound, NumericPoints, NumericValue};
 use crate::posting::cursor::TermCursor;
-use crate::posting::{PostingCursor, PostingList};
+use crate::posting::{DeleteSet, PostingCursor, PostingList};
 use crate::search::{AggregationValues, SearchIndex, SearchNumeric, SearchStats, TermCursorInfo};
 use crate::text_values::{TextPoints, TextValues};
 use crate::types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId};
 use crate::wildcard::{WildcardPattern, capped_union};
 use ahash::AHashMap;
 use core_timing::timed;
+// use rayon::slice::ParallelSliceMut;
 use roaring::RoaringTreemap;
 use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 fn len_u32(list: &PostingList) -> u32 {
     u32::try_from(list.len()).unwrap_or(u32::MAX)
@@ -52,164 +55,6 @@ impl Default for MemIndex {
         }
     }
 }
-impl SearchIndex for MemIndex {
-    fn lookup(&self, term: &str, xpath: XPathId) -> PostingList {
-        self.lookup_or_empty(term, xpath)
-    }
-
-    fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap {
-        rows.iter()
-            .filter_map(|raw| self.array_row_index.doc_of(ArrayRowId::from_raw(raw)))
-            .collect()
-    }
-
-    fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {
-        self.array_row_index.parent_of(row)
-    }
-
-    fn element_index_of_row(&self, row: ArrayRowId) -> Option<u32> {
-        self.array_row_index.element_index_of(row)
-    }
-
-    fn doc_of_row(&self, row: ArrayRowId) -> Option<DocId> {
-        self.array_row_index.doc_of(row)
-    }
-
-    fn union_bool_ids(&self, xpath: XPathId, value: bool, out: &mut RoaringTreemap) {
-        if let Some(field) = self.bool_fields.get(&xpath) {
-            *out |= if value {
-                &field.true_ids
-            } else {
-                &field.false_ids
-            };
-        }
-    }
-
-    fn bool_value(&self, xpath: XPathId, doc_id: DocId) -> Option<bool> {
-        let f = self.bool_fields.get(&xpath)?;
-        if f.true_ids.contains(doc_id) {
-            Some(true)
-        } else if f.false_ids.contains(doc_id) {
-            Some(false)
-        } else {
-            None
-        }
-    }
-
-    fn terms(&self, xpath: XPathId) -> Vec<String> {
-        self.terms
-            .keys()
-            .filter(|k| k.xpath == xpath)
-            .map(|k| k.term.clone())
-            .collect()
-    }
-
-    fn fuzzy_expansions(
-        &self,
-        term: &str,
-        xpath: XPathId,
-        opts: FuzzyOptions,
-    ) -> Vec<FuzzyExpansion> {
-        let aut = LevenshteinAutomaton::new(&[], term, opts.max_edits, opts.prefix_length);
-        let mut candidates: Vec<(String, u8, u32)> = Vec::new();
-        for (key, list) in &self.terms {
-            if key.xpath != xpath || list.is_empty() {
-                continue;
-            }
-            let Some(edits) = aut.distance_to(&key.term) else {
-                continue;
-            };
-            let doc_freq = self.doc_freq(&key.term, xpath);
-            if doc_freq > 0 {
-                candidates.push((key.term.clone(), edits, doc_freq));
-            }
-        }
-        rank_candidates(candidates)
-    }
-
-    fn doc_freq(&self, term: &str, xpath: XPathId) -> u32 {
-        self.terms
-            .get(&TermKey::new(term, xpath))
-            .map_or(0, len_u32)
-    }
-    fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
-        self.lookup_prefix(prefix, xpath)
-    }
-    fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
-        self.terms
-            .iter()
-            .filter(|(key, list)| {
-                key.xpath == xpath && !list.is_empty() && key.term.starts_with(prefix)
-            })
-            .map(|(key, list)| (key.term.clone(), len_u32(list)))
-            .collect()
-    }
-    fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
-        self.lookup_wildcard(pattern, xpath)
-    }
-    fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
-        // the inherent lookup borrows the list; the trait one would clone it
-        let list = Self::lookup(self, term, xpath)?;
-        if list.is_empty() {
-            return None;
-        }
-        Some(TermCursorInfo {
-            cursor: TermCursor::Slice(PostingCursor::new(list)),
-            doc_freq: u32::try_from(list.len()).unwrap_or(u32::MAX),
-            max_weight: list.max_weight(),
-        })
-    }
-}
-
-impl SearchNumeric for MemIndex {
-    fn numeric_range(
-        &self,
-        xpath: XPathId,
-        lo: Option<NumericBound>,
-        hi: Option<NumericBound>,
-        out: &mut RoaringTreemap,
-    ) {
-        self.numeric_points.range(xpath, lo, hi, out);
-    }
-
-    fn numeric_top(
-        &self,
-        xpath: XPathId,
-        k: usize,
-        descending: bool,
-    ) -> Vec<(DocId, NumericValue)> {
-        self.numeric_points.top(xpath, k, descending)
-    }
-
-    fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue> {
-        self.numeric_points.get(xpath, doc_id)
-    }
-
-    fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
-        self.numeric_points.bounds(xpath)
-    }
-    fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
-        self.numeric_points.for_each(xpath, f);
-    }
-}
-
-impl SearchStats for MemIndex {
-    fn doc_len(&self, doc_id: DocId, xpath: XPathId) -> Option<u32> {
-        self.doc_lengths.get(&(doc_id, xpath)).copied()
-    }
-
-    fn doc_count(&self, xpath: XPathId) -> u64 {
-        self.field_stats.get(&xpath).map_or(0, |s| s.doc_count)
-    }
-
-    fn total_doc_len(&self, xpath: XPathId) -> u64 {
-        self.field_stats.get(&xpath).map_or(0, |s| s.total_doc_len)
-    }
-    fn doc_range(&self) -> Option<(DocId, DocId)> {
-        self.doc_id_range()
-    }
-}
-
 impl MemIndex {
     #[must_use]
     pub fn new() -> Self {
@@ -243,9 +88,7 @@ impl MemIndex {
             self.array_row_index,
         )
     }
-    /// One segment from memtable generations, oldest first (their doc ids ascend), read in
-    /// place: a published snapshot may still hold them, so nothing is unwrapped or cloned
-    /// whole. Each posting list is copied once, into the segment.
+
     #[timed(indexing_documents)]
     pub(crate) fn freeze_shared(
         generations: &[Arc<Self>],
@@ -292,6 +135,69 @@ impl MemIndex {
             bool_fields,
             array_row_index,
         ))
+    }
+    /// Writes generations (oldest first) as one segment. Posting lists are only borrowed.
+    #[timed(writing_files)]
+    pub(crate) fn write_generations(path: &Path, generations: &[Arc<Self>]) -> io::Result<()> {
+        let term_count = generations
+            .iter()
+            .map(|generation| generation.terms.len())
+            .sum();
+        let mut entries: Vec<(&TermKey, usize, &PostingList)> = Vec::with_capacity(term_count);
+        for (generation_number, generation) in generations.iter().enumerate() {
+            entries.extend(
+                generation
+                    .terms
+                    .iter()
+                    .map(|(key, postings)| (key, generation_number, postings)),
+            );
+        }
+        // same term: oldest generation first, so document ids ascend
+        entries.sort_unstable_by(|left, right| left.0.cmp(right.0).then(left.1.cmp(&right.1)));
+
+        let mut doc_lengths: BTreeMap<(DocId, XPathId), u32> = BTreeMap::new();
+        let mut numeric_points = NumericPoints::default();
+        let mut text_points = TextPoints::default();
+        let mut bool_fields: BTreeMap<XPathId, BoolField> = BTreeMap::new();
+        let mut array_row_index = ArrayRowIndex::default();
+        for generation in generations {
+            doc_lengths.extend(
+                generation
+                    .doc_lengths
+                    .iter()
+                    .map(|(&key, &length)| (key, length)),
+            );
+            numeric_points.merge(generation.numeric_points.clone());
+            text_points.merge(generation.text_points.clone());
+            for (&xpath, field) in &generation.bool_fields {
+                let merged_field = bool_fields.entry(xpath).or_default();
+                merged_field.true_ids |= &field.true_ids;
+                merged_field.false_ids |= &field.false_ids;
+            }
+            array_row_index.merge_from(&generation.array_row_index)?;
+        }
+
+        let terms = entries
+            .chunk_by(|left, right| left.0 == right.0)
+            .filter_map(|same_term| {
+                let &(key, _, _) = same_term.first()?;
+                let sources: Vec<MergeSource<'_>> = same_term
+                    .iter()
+                    .map(|&(_, _, postings)| MergeSource::Memory(postings))
+                    .collect();
+                Some((key.xpath, key.term.as_str(), sources))
+            });
+
+        write_merged_segment(
+            path,
+            terms,
+            &DeleteSet::default(),
+            &doc_lengths,
+            &numeric_points.build(),
+            &text_points.build(),
+            &array_row_index,
+            &bool_fields,
+        )
     }
     //tracks min and max doc id in this segment
     fn track_doc_id(&mut self, doc_id: DocId) {
@@ -509,6 +415,164 @@ impl MemIndex {
         }
     }
 }
+impl SearchIndex for MemIndex {
+    fn lookup(&self, term: &str, xpath: XPathId) -> PostingList {
+        self.lookup_or_empty(term, xpath)
+    }
+
+    fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap {
+        rows.iter()
+            .filter_map(|raw| self.array_row_index.doc_of(ArrayRowId::from_raw(raw)))
+            .collect()
+    }
+
+    fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {
+        self.array_row_index.parent_of(row)
+    }
+
+    fn element_index_of_row(&self, row: ArrayRowId) -> Option<u32> {
+        self.array_row_index.element_index_of(row)
+    }
+
+    fn doc_of_row(&self, row: ArrayRowId) -> Option<DocId> {
+        self.array_row_index.doc_of(row)
+    }
+
+    fn union_bool_ids(&self, xpath: XPathId, value: bool, out: &mut RoaringTreemap) {
+        if let Some(field) = self.bool_fields.get(&xpath) {
+            *out |= if value {
+                &field.true_ids
+            } else {
+                &field.false_ids
+            };
+        }
+    }
+
+    fn bool_value(&self, xpath: XPathId, doc_id: DocId) -> Option<bool> {
+        let f = self.bool_fields.get(&xpath)?;
+        if f.true_ids.contains(doc_id) {
+            Some(true)
+        } else if f.false_ids.contains(doc_id) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    fn terms(&self, xpath: XPathId) -> Vec<String> {
+        self.terms
+            .keys()
+            .filter(|k| k.xpath == xpath)
+            .map(|k| k.term.clone())
+            .collect()
+    }
+
+    fn fuzzy_expansions(
+        &self,
+        term: &str,
+        xpath: XPathId,
+        opts: FuzzyOptions,
+    ) -> Vec<FuzzyExpansion> {
+        let aut = LevenshteinAutomaton::new(&[], term, opts.max_edits, opts.prefix_length);
+        let mut candidates: Vec<(String, u8, u32)> = Vec::new();
+        for (key, list) in &self.terms {
+            if key.xpath != xpath || list.is_empty() {
+                continue;
+            }
+            let Some(edits) = aut.distance_to(&key.term) else {
+                continue;
+            };
+            let doc_freq = self.doc_freq(&key.term, xpath);
+            if doc_freq > 0 {
+                candidates.push((key.term.clone(), edits, doc_freq));
+            }
+        }
+        rank_candidates(candidates)
+    }
+
+    fn doc_freq(&self, term: &str, xpath: XPathId) -> u32 {
+        self.terms
+            .get(&TermKey::new(term, xpath))
+            .map_or(0, len_u32)
+    }
+    fn lookup_prefix(&self, prefix: &str, xpath: XPathId) -> PostingList {
+        self.lookup_prefix(prefix, xpath)
+    }
+    fn prefix_terms(&self, prefix: &str, xpath: XPathId) -> Vec<(String, u32)> {
+        self.terms
+            .iter()
+            .filter(|(key, list)| {
+                key.xpath == xpath && !list.is_empty() && key.term.starts_with(prefix)
+            })
+            .map(|(key, list)| (key.term.clone(), len_u32(list)))
+            .collect()
+    }
+    fn lookup_wildcard(&self, pattern: &WildcardPattern, xpath: XPathId) -> PostingList {
+        self.lookup_wildcard(pattern, xpath)
+    }
+    fn term_cursor(&self, term: &str, xpath: XPathId) -> Option<TermCursorInfo<'_>> {
+        // the inherent lookup borrows the list; the trait one would clone it
+        let list = Self::lookup(self, term, xpath)?;
+        if list.is_empty() {
+            return None;
+        }
+        Some(TermCursorInfo {
+            cursor: TermCursor::Slice(PostingCursor::new(list)),
+            doc_freq: u32::try_from(list.len()).unwrap_or(u32::MAX),
+            max_weight: list.max_weight(),
+        })
+    }
+}
+
+impl SearchNumeric for MemIndex {
+    fn numeric_range(
+        &self,
+        xpath: XPathId,
+        lo: Option<NumericBound>,
+        hi: Option<NumericBound>,
+        out: &mut RoaringTreemap,
+    ) {
+        self.numeric_points.range(xpath, lo, hi, out);
+    }
+
+    fn numeric_top(
+        &self,
+        xpath: XPathId,
+        k: usize,
+        descending: bool,
+    ) -> Vec<(DocId, NumericValue)> {
+        self.numeric_points.top(xpath, k, descending)
+    }
+
+    fn numeric_value(&self, xpath: XPathId, doc_id: DocId) -> Option<NumericValue> {
+        self.numeric_points.get(xpath, doc_id)
+    }
+
+    fn numeric_bounds(&self, xpath: XPathId) -> (Option<NumericValue>, Option<NumericValue>) {
+        self.numeric_points.bounds(xpath)
+    }
+    fn numeric_entries(&self, xpath: XPathId, f: &mut dyn FnMut(DocId, NumericValue)) {
+        self.numeric_points.for_each(xpath, f);
+    }
+}
+
+impl SearchStats for MemIndex {
+    fn doc_len(&self, doc_id: DocId, xpath: XPathId) -> Option<u32> {
+        self.doc_lengths.get(&(doc_id, xpath)).copied()
+    }
+
+    fn doc_count(&self, xpath: XPathId) -> u64 {
+        self.field_stats.get(&xpath).map_or(0, |s| s.doc_count)
+    }
+
+    fn total_doc_len(&self, xpath: XPathId) -> u64 {
+        self.field_stats.get(&xpath).map_or(0, |s| s.total_doc_len)
+    }
+    fn doc_range(&self) -> Option<(DocId, DocId)> {
+        self.doc_id_range()
+    }
+}
+
 impl AggregationValues for MemIndex {
     fn text_values(&self, xpath: XPathId) -> Option<&dyn TextValues> {
         self.text_points
