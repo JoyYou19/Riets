@@ -10,6 +10,7 @@ import {
   getDatabasePolicy,
   setDatabaseConfig,
   setDatabasePolicy,
+  renameDatabase,
 } from "../api/databases";
 import type { DatabaseConfig, DatabaseStatusResponse, ListDatabasesResponse, Policy } from "../types/database";
 import { keys } from "./queryKeys";
@@ -68,6 +69,37 @@ export function useCreateDatabase(){
         if (!old) return old;
         let dbs = old.data.databases;
         if (!dbs.some((d) => d.name === name)) dbs = [...dbs, { name, running: false }];
+      });
+      return { previous };
+    },
+
+    onError: (_err, _vars, context) => {
+      if (context?.previous) qc.setQueryData(keys.databaseList, context.previous);
+    },
+    onSettled: (_res, _err) => {
+      qc.invalidateQueries({ queryKey: keys.databaseList });
+    },
+    onSuccess: (_res, { name }) => {
+      qc.invalidateQueries({ queryKey: keys.database(name) });
+    },
+  });
+}
+
+export function useRenameDatabase(){
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, new_name }: { name: string; new_name: string }) =>
+      renameDatabase(name, { name: new_name }),
+
+    onMutate: async ({ name, new_name }) => {
+      await qc.cancelQueries({ queryKey: keys.databaseList }); // don't let an old fetch overwrite us
+      const previous = qc.getQueryData<ListDatabasesResponse>(keys.databaseList);
+      qc.setQueryData<ListDatabasesResponse>(keys.databaseList, (old) => {
+        if (!old) return old;
+        const databases = old.data.databases.map((db) =>
+          db.name === name ? { ...db, name: new_name } : db,
+        );
+        return { ...old, data: { ...old.data, databases } };
       });
       return { previous };
     },

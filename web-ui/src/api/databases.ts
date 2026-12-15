@@ -6,6 +6,7 @@ import type {
   CreateDatabaseRequest,
   Policy,
   DatabaseConfig,
+  renameDatabaseRequest,
 } from "../types/database";
 import type { DefaultResponse } from "../types/api";
 const dbPath = (name: string) => `/api/databases/${seg(name)}`;
@@ -20,6 +21,7 @@ export const DATABASE_ACTIONS = [
   "restart-database",
   "clear-database",
   "reindex",
+  "rename-database",
 ] as const;
 export type DatabaseAction = (typeof DATABASE_ACTIONS)[number];
 
@@ -30,6 +32,7 @@ const ACTION_METHOD: Record<DatabaseAction, "POST" | "DELETE"> = {
   "restart-database": "POST",
   "clear-database": "DELETE",
   "reindex": "POST",
+  "rename-database": "POST",
 };
 
 export const runDatabaseAction = (name: string, action: DatabaseAction) =>
@@ -60,3 +63,6 @@ export const getDatabaseConfig = (name: string, signal?: AbortSignal) =>
 
 export const setDatabaseConfig = (name: string, req: DatabaseConfig, signal?: AbortSignal) =>
   apiFetch<DefaultResponse>(`${dbPath(name)}/set-config`, { method:"POST", TomlBody:req, signal });
+
+export const renameDatabase = (name: string, req: renameDatabaseRequest, signal?: AbortSignal) =>
+  apiFetch<DefaultResponse>(`${dbPath(name)}/rename-database`, { method:"POST", body:req, signal });

@@ -13,7 +13,7 @@ import PolicyPage from "./pages/PolicyPage"
 import DatabaseConfigPage from "./pages/DatabaseConfigPage"
 import DatabaseBackupsPage from "./pages/DatabaseBackupsPage"
 import DatabaseLogsPage from "./pages/DatabaseLogsPage"
-import RietsConfigPage from "./pages/RietsConfigPage"
+import CorelamoConfigPage from "./pages/CorelamoConfigPage"
 
 
 
@@ -44,7 +44,7 @@ export default function App() {
         </Route>
 
         <Route path="users" element={<UsersPage />} />
-        <Route path="config" element={<RietsConfigPage />} />
+        <Route path="config" element={<CorelamoConfigPage />} />
 
       </Route>
 

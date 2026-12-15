@@ -29,7 +29,7 @@ export default function LoginPage() {
         }}
       >
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-gray-900">Riets</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-gray-900">Corelamo</h1>
           <p className="mt-1 text-sm text-gray-500">Sign in to manage your databases.</p>
         </div>
         <Input

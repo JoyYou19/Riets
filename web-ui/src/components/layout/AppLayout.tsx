@@ -21,7 +21,7 @@ export default function AppLayout() {
   return (
     <div className="flex h-screen bg-gray-50 text-gray-900">
       <aside className="flex w-60 shrink-0 flex-col border-r border-gray-200 bg-white">
-        <div className="px-5 py-4 text-sm font-semibold tracking-tight">Riets</div>
+        <div className="px-5 py-4 text-sm font-semibold tracking-tight">Corelamo</div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto px-3" aria-label="Main">
           <NavLink to="/databases" end className={navClass}>

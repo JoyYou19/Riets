@@ -193,7 +193,14 @@ export default function DBPolicy({ db_policy, db }: Props) {
       </header>
       <div className="space-y-6 p-4">
         <ErrorMessage error={saveError} prefix="Couldn't save policy" />
-        {justSaved && !dirty && <SuccessMessage>Policy saved.</SuccessMessage>}
+        {justSaved && !dirty && 
+          <SuccessMessage>
+            Policy saved.
+            <p className="text-xs font-mono">
+              Reindex to apply changes.
+            </p>
+          </SuccessMessage>
+        }
         <section className="space-y-4">
           <div>
             <h2 className="text-sm font-semibold text-gray-900">Document fields</h2>

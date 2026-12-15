@@ -4,6 +4,7 @@ import StatusOverview from "../components/databases/StatusOverview";
 import ErrorMessage from "../components/ui/ErrorMessage";
 import Loading from "../components/ui/Loading";
 import { useAllFields, useDatabaseStatus } from "../hooks/useDatabases";
+import { ApiError } from "../api/client";
 
 export default function DatabaseOverviewPage() {
   const { name = "" } = useParams();
@@ -17,7 +18,18 @@ export default function DatabaseOverviewPage() {
         {statusQuery.isPending ? (
           <Loading />
         ) : statusQuery.isError ? (
+          (statusQuery.error instanceof ApiError && statusQuery.error.title === "Database Not Running") ? (
+          <>
+          <p className="text-gray-900 ">
+            Database is stopped.
+          </p>
+          <p className="text-sm text-gray-600">
+            To see status, start the database.
+          </p>
+          </>
+          ) : (
           <ErrorMessage error={statusQuery.error} prefix="Couldn't load status" />
+          )
         ) : (
           <StatusOverview status={statusQuery.data} />
         )}

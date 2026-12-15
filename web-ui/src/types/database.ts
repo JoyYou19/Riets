@@ -173,3 +173,7 @@ export interface Policy{
     analyzers:Analyzers,
     document:DocumentPolicy
 }
+
+export interface renameDatabaseRequest{//needs stopped
+    name: string,
+}
