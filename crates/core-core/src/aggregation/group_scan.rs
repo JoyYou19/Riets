@@ -8,6 +8,7 @@ use roaring::RoaringTreemap;
 
 use crate::aggregation::AggregatePlan;
 use crate::aggregation::Dimensions;
+use crate::aggregation::MAX_KEPT_VALUES;
 use crate::aggregation::bucket_setup::BucketRule;
 use crate::aggregation::calendar;
 use crate::aggregation::docs_or_all;
@@ -16,6 +17,7 @@ use crate::aggregation::measure_totals::DocumentValues;
 use crate::aggregation::measure_totals::MeasureTotals;
 use crate::aggregation::plan::MeasureSource;
 use crate::aggregation::plan::PlannedLevel;
+use crate::aggregation::time_scan::TimeScanSetup;
 
 enum MeasurePairs {
     Values(Vec<(DocId, f64)>),
@@ -37,6 +39,16 @@ enum MeasureCursor<'pairs> {
         by: Cursor<'pairs, f64>,
     },
 }
+#[derive(Default)]
+pub struct FactPart {
+    pub(crate) groups: HashMap<u64, MeasureTotals>,
+    pub(crate) total: MeasureTotals,
+    /// per level: documents per label number (only `terms` levels; empty otherwise)
+    pub(crate) documents_per_label: Vec<Vec<u64>>,
+    pub(crate) subtotals: Vec<HashMap<u64, MeasureTotals>>,
+    pub(crate) too_many_kept_values: bool,
+}
+
 const fn text_ahasher() -> ahash::RandomState {
     ahash::RandomState::with_seeds(0x5eed_0001, 0x5eed_0002, 0x5eed_0003, 0x5eed_0004)
 }
@@ -164,15 +176,6 @@ impl<'pairs, T> Cursor<'pairs, T> {
     }
 }
 
-#[derive(Default)]
-pub struct FactPart {
-    pub(crate) groups: HashMap<u64, MeasureTotals>,
-    pub(crate) total: MeasureTotals,
-    /// per level: documents per label number (only `terms` levels; empty otherwise)
-    pub(crate) documents_per_label: Vec<Vec<u64>>,
-    pub(crate) subtotals: Vec<HashMap<u64, MeasureTotals>>,
-}
-
 #[allow(clippy::cast_possible_truncation)]
 pub fn fact_part(
     plan: &AggregatePlan,
@@ -182,8 +185,11 @@ pub fn fact_part(
     projections: &[EdgeProjection],
     shard_index: usize,
     allowed: Option<&RoaringTreemap>,
+    time_scan: Option<&TimeScanSetup>,
 ) -> FactPart {
-    let mut documents = docs_or_all(snapshot, analyzer, plan.filters.as_ref());
+    let filters = time_scan.map_or(plan.filters.as_ref(), |setup| setup.filters.as_ref());
+    let mut documents = docs_or_all(snapshot, analyzer, filters);
+    let moved_date_level = time_scan.map(|setup| (setup.time_scan.date_level(), setup.date_move));
     if let Some(allowed) = allowed {
         documents &= allowed;
     }
@@ -241,7 +247,17 @@ pub fn fact_part(
                 values: field_value_pairs(snapshot, value, &documents),
                 by: field_value_pairs(snapshot, by, &documents),
             }),
+            MeasureSource::KeptValues(_) => None,
         })
+        .collect();
+    let kept_value_pair_lists: Vec<Vec<(DocId, f64)>> = plan
+        .kept_value_lists
+        .iter()
+        .map(|list| field_value_pairs(snapshot, list.field, &documents))
+        .collect();
+    let mut kept_value_cursors: Vec<Cursor<'_, f64>> = kept_value_pair_lists
+        .iter()
+        .map(|pairs| Cursor::new(pairs))
         .collect();
     let mut measure_cursors: Vec<Option<MeasureCursor<'_>>> = measure_pair_lists
         .iter()
@@ -322,8 +338,7 @@ pub fn fact_part(
             _ => None,
         })
         .collect();
-    // per measure filter: this shard's documents that pass its `filter` (None = it has no `filter`,
-    // only edge_filters). Evaluated once per shard, shared by every measure using that filter.
+
     let measure_filter_documents: Vec<Option<RoaringTreemap>> = plan
         .measure_filters
         .iter()
@@ -358,7 +373,9 @@ pub fn fact_part(
     let mut document_values: Vec<DocumentValues> =
         vec![DocumentValues::default(); plan.measures.len()];
     let mut distinct_values: Vec<Vec<u64>> = vec![Vec::new(); plan.measures.len()];
+    let mut kept_values: Vec<Vec<f64>> = vec![Vec::new(); plan.kept_value_lists.len()];
     let mut target_numbers_per_relation: Vec<Vec<i64>> = vec![Vec::new(); relation_cursors.len()];
+
     let mut label_numbers_per_level: Vec<Vec<u32>> = vec![Vec::new(); plan.groups.len()];
     let mut group_codes: Vec<u64> = Vec::new();
 
@@ -485,10 +502,24 @@ pub fn fact_part(
                 document_distinct_values.clear();
             }
         }
-        fact_part
-            .total
-            .add_document(&document_values, &distinct_values);
+        for ((document_kept_values, cursor), list) in kept_values
+            .iter_mut()
+            .zip(&mut kept_value_cursors)
+            .zip(&plan.kept_value_lists)
+        {
+            document_kept_values.clear();
+            document_kept_values.extend(cursor.take(document).iter().map(|pair| pair.1));
+            // read the cursor first either way, so it stays in step with the documents
+            if list
+                .filter
+                .is_some_and(|filter_position| !measure_filter_passes[filter_position])
+            {
+                document_kept_values.clear();
+            }
+        }
+
         let mut first_level_outside_top: Option<usize> = None;
+        let mut moved_date_outside_buckets = false;
         // this document's label numbers per level
         for (
             level_index,
@@ -557,13 +588,27 @@ pub fn fact_part(
                     },
                 ) => {
                     if let Some(cursor) = level_value_cursor {
-                        for (_, value) in cursor.take(document) {
-                            if let Some(bucket) =
-                                calendar::bucket_index(*value as i64, *unit, *timezone)
+                        let document_pairs = cursor.take(document);
+                        let moves_here =
+                            moved_date_level.filter(|(date_level, _)| *date_level == level_index);
+                        for (_, value) in document_pairs {
+                            let moment = match moves_here {
+                                Some((_, date_move)) => date_move.moved(*value as i64, *timezone),
+                                None => Some(*value as i64),
+                            };
+                            if let Some(bucket) = moment
+                                .and_then(|moment| calendar::bucket_index(moment, *unit, *timezone))
                                 && let Ok(bucket_number) = u32::try_from(bucket - first_bucket + 1)
+                                && (1..dimensions.label_count(level_index))
+                                    .contains(&(bucket_number as usize))
                             {
                                 label_numbers.push(bucket_number);
                             }
+                        }
+                        // dates, but none in a bucket: a moved date before the first or after the last
+                        if label_numbers.is_empty() && !document_pairs.is_empty() {
+                            moved_date_outside_buckets = moves_here.is_some();
+                            first_level_outside_top.get_or_insert(level_index);
                         }
                     }
                 }
@@ -617,6 +662,17 @@ pub fn fact_part(
                 label_numbers.push(0);
             }
         }
+        // no date filter says what the extra scan covers: a document that lands in no bucket is left out
+        if moved_date_outside_buckets && time_scan.is_some_and(|setup| setup.skip_outside_buckets) {
+            continue 'documents;
+        }
+        fact_part
+            .total
+            .add_document(&document_values, &distinct_values, &kept_values);
+        if fact_part.total.kept_value_count() > MAX_KEPT_VALUES {
+            fact_part.too_many_kept_values = true;
+            break 'documents;
+        }
         if first_level_outside_top.is_none() {
             for (label_numbers, documents_per_label) in label_numbers_per_level
                 .iter()
@@ -646,7 +702,7 @@ pub fn fact_part(
                     subtotals_at_depth
                         .entry(*parent_code)
                         .or_default()
-                        .add_document(&document_values, &distinct_values);
+                        .add_document(&document_values, &distinct_values, &kept_values);
                 }
             }
             if first_level_outside_top == Some(level) {
@@ -667,7 +723,7 @@ pub fn fact_part(
                     .groups
                     .entry(*group_code)
                     .or_default()
-                    .add_document(&document_values, &distinct_values);
+                    .add_document(&document_values, &distinct_values, &kept_values);
             }
         }
     }

@@ -596,7 +596,7 @@ fn calendar_unit_for(
             calendar::bucket_index(first_millis, unit, timezone),
             calendar::bucket_index(last_millis, unit, timezone),
         ) {
-            (Some(first), Some(last)) => last - first + 1 <= buckets as i64,
+            (Some(first), Some(last)) => last - first < buckets as i64,
             _ => false,
         }
     })

@@ -1,5 +1,5 @@
 use ahash::{HashSet, HashSetExt};
-use core_protocol::command_response_definitions::{MeasureSpec, MeasureValue};
+use core_protocol::command_response_definitions::{MeasureSpec, MeasureValue, PercentileSpec};
 
 use crate::aggregation::plan::MeasureSource;
 
@@ -28,6 +28,30 @@ fn keep_latest(slot: &mut Option<(f64, f64)>, candidate: Option<(f64, f64)>) {
     {
         *slot = Some(candidate);
     }
+}
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn percentile_of(values: &[f64], percent: f64) -> Option<f64> {
+    let last_index = values.len().checked_sub(1)?;
+    let position = percent / 100.0 * last_index as f64;
+    let lower_index = position.floor() as usize;
+    let fraction = position - lower_index as f64;
+    let mut selected = values.to_vec();
+    let (_, lower, above) = selected.select_nth_unstable_by(lower_index, f64::total_cmp);
+    let lower = *lower;
+    if fraction == 0.0 {
+        return Some(lower);
+    }
+    // the next value up: the smallest of everything above the lower one
+    let upper = above
+        .iter()
+        .copied()
+        .min_by(f64::total_cmp)
+        .unwrap_or(lower);
+    Some(lower + (upper - lower) * fraction)
 }
 /// A sum that keeps what f64 rounding drops (Kahan–Babuška / Neumaier), so a small value
 /// next to a huge one isn't lost, also when shards are merged.
@@ -104,6 +128,7 @@ pub struct MeasureTotals {
     distinct_values: Vec<HashSet<u64>>,
     earliest: Vec<Option<(f64, f64)>>,
     latest: Vec<Option<(f64, f64)>>,
+    kept_values: Vec<Vec<f64>>,
 }
 
 impl MeasureTotals {
@@ -124,8 +149,15 @@ impl MeasureTotals {
         &mut self,
         document_values: &[DocumentValues],
         distinct_values: &[Vec<u64>],
+        kept_values: &[Vec<f64>],
     ) {
         self.grow_to(document_values.len());
+        if self.kept_values.len() < kept_values.len() {
+            self.kept_values.resize_with(kept_values.len(), Vec::new);
+        }
+        for (own_values, document_kept_values) in self.kept_values.iter_mut().zip(kept_values) {
+            own_values.extend_from_slice(document_kept_values);
+        }
         for (position, values) in document_values.iter().enumerate() {
             if !values.counted {
                 continue;
@@ -165,6 +197,17 @@ impl MeasureTotals {
             } else {
                 own_set.extend(other_set);
             }
+        }
+        if self.kept_values.len() < other.kept_values.len() {
+            self.kept_values
+                .resize_with(other.kept_values.len(), Vec::new);
+        }
+        for (own_values, mut other_values) in self.kept_values.iter_mut().zip(other.kept_values) {
+            // add the shorter list to the longer one
+            if other_values.len() > own_values.len() {
+                std::mem::swap(own_values, &mut other_values);
+            }
+            own_values.extend_from_slice(&other_values);
         }
     }
 
@@ -220,6 +263,16 @@ impl MeasureTotals {
                         .map_or(MeasureValue::Empty, |(_, value)| {
                             MeasureValue::Number(value)
                         }),
+                        (MeasureSpec::Median(_) | MeasureSpec::Percentile(_), MeasureSource::KeptValues(list)) => {
+                        let percent = match &planned_measure.spec {
+                            MeasureSpec::Percentile(PercentileSpec { percent, .. }) => *percent,
+                            _ => 50.0,
+                        };
+                        self.kept_values
+                            .get(*list)
+                            .and_then(|values| percentile_of(values, percent))
+                            .map_or(MeasureValue::Empty, MeasureValue::Number)
+                    }
                     _ if value_count == 0 => MeasureValue::Empty, // min, max, sum, avg of an empty group: null
                     (MeasureSpec::Sum(_), _) => MeasureValue::Number(value_sum),
                     (MeasureSpec::Avg(_), _) => {
@@ -242,6 +295,10 @@ impl MeasureTotals {
                 }
             })
             .collect()
+    }
+    /// How many values median and percentile keep, over every list.
+    pub(crate) fn kept_value_count(&self) -> usize {
+        self.kept_values.iter().map(Vec::len).sum()
     }
     /// The biggest distinct set of any measure.
     pub(crate) fn largest_distinct_set(&self) -> usize {
