@@ -4,7 +4,7 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::ArrayRowIndex,
+    array_rows::{ArrayRowIndex, RowTable},
     document::indexed::BoolField,
     numeric_values::{NumericBound, NumericFields, NumericValue},
     posting::{PostingCursor, PostingList, cursor::TermCursor},
@@ -70,7 +70,9 @@ impl SearchIndex for ImmutableSegment {
             .filter_map(|raw| self.array_row_index.doc_of(ArrayRowId::from_raw(raw)))
             .collect()
     }
-
+    fn row_tables(&self) -> Vec<RowTable<'_>> {
+        vec![self.array_row_index.table()]
+    }
     fn doc_of_row(&self, row: ArrayRowId) -> Option<DocId> {
         self.array_row_index.doc_of(row)
     }
@@ -227,6 +229,7 @@ impl ImmutableSegment {
     pub const fn array_row_index(&self) -> &ArrayRowIndex {
         &self.array_row_index
     }
+
 
     #[must_use]
     pub fn lookup(&self, term: &str, xpath: XPathId) -> Option<&PostingList> {

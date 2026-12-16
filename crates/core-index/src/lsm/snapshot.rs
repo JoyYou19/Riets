@@ -6,19 +6,11 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions},
-    mem::MemIndex,
-    numeric_values::{NumericBound, NumericValue},
-    posting::{
+    array_rows::RowTable, fuzzy::{FuzzyExpansion, FuzzyOptions}, mem::MemIndex, numeric_values::{NumericBound, NumericValue}, posting::{
         DeleteSet, PostingCursor, PostingList,
         cursor::{TermCursor, UnionCursor},
         ops::union_many,
-    },
-    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo},
-    text_values::TextValues,
-    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId},
-    vector::{SegmentVectors, VectorFilter, VectorHit, search_segments},
-    wildcard::WildcardPattern,
+    }, search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo}, text_values::TextValues, types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}, vector::{SegmentVectors, VectorFilter, VectorHit, search_segments}, wildcard::WildcardPattern,
 };
 
 /*
@@ -93,6 +85,13 @@ impl SearchIndex for IndexSnapshot {
         }
         self.deleted.remove_from(&mut out);
         out
+    }
+    fn row_tables(&self) -> Vec<RowTable<'_>> {
+        let mut tables = self.mem.row_tables();
+        for segment in self.segments.iter() {
+            tables.extend(segment.row_tables());
+        }
+        tables
     }
 
     fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {

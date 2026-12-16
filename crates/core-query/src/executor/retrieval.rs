@@ -2,6 +2,7 @@
 
 use std::collections::BinaryHeap;
 
+use core_index::array_rows::RowMap;
 use core_index::document::policy::ExactMode;
 use core_index::fuzzy::select_expansions;
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
@@ -12,7 +13,7 @@ use roaring::RoaringTreemap;
 use crate::ast::{PhraseTerm, Query};
 use crate::resolver::FieldCtx;
 use crate::scorer::BoxScorer;
-use crate::scorers::{AndScorer, OrScorer};
+use crate::scorers::{AndScorer, OrScorer, RowScorer, SynonymScorer, TermScorer};
 use crate::wand::{
     FieldClauses, FormRef, WandHit, conjunctive_top_k_grouped, conjunctive_top_k_multi_field,
     wand_top_k_grouped, wand_top_k_grouped_with_any, wand_top_k_multi_field,
@@ -24,7 +25,14 @@ use super::evaluate::ctx_supports;
 use super::fuzzy::{MAX_FUZZY_WORDS, blended_doc_freq, fuzzy_options};
 use super::rank::score_to_f32;
 use super::term_lists::{FormLists, LeafForms, ListSource};
-
+/// What a query turned into for the top-k walk.
+pub(super) enum BuiltScorer<'s> {
+    Scorer(BoxScorer<'s>),
+    /// No document in this index can match.
+    NoMatch,
+    /// No scorer exists for this query: it has to go through `evaluate`.
+    Unsupported,
+}
 impl<'a, I> QueryExecutor<'a, I>
 where
     I: SearchIndex + SearchStats + SearchNumeric,
@@ -283,36 +291,85 @@ where
     }
 
     //rebuilds the same traversal as a scorer tree, reading the leaves in order.
+    /// Rebuilds the same traversal as a scorer tree, reading the leaves in order.
+    ///
+    /// Every part is always visited, even once the result is known: each leaf moves `at`, and a
+    /// skipped one would give its forms to the next leaf.
     pub(super) fn build_scorer<'s, S: SearchStats>(
         &'s self,
         query: &Query,
+        ctxs: &[FieldCtx],
         leaves: &'s [LeafForms<'a>],
         at: &mut usize,
+        rows: &'s RowMap<'s>,
         stats: &'s S,
-    ) -> Option<BoxScorer<'s>> {
+    ) -> BuiltScorer<'s> {
         match query {
             Query::And(parts) => {
-                let children = parts
-                    .iter()
-                    .map(|part| self.build_scorer(part, leaves, at, stats))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Box::new(AndScorer::new(children)))
+                let mut children = Vec::with_capacity(parts.len());
+                let mut no_match = false;
+                let mut unsupported = false;
+                for part in parts {
+                    match self.build_scorer(part, ctxs, leaves, at, rows, stats) {
+                        BuiltScorer::Scorer(child) => children.push(child),
+                        BuiltScorer::NoMatch => no_match = true,
+                        BuiltScorer::Unsupported => unsupported = true,
+                    }
+                }
+                // one part that cannot match decides it, whatever the others are
+                if no_match {
+                    BuiltScorer::NoMatch
+                } else if unsupported {
+                    BuiltScorer::Unsupported
+                } else {
+                    BuiltScorer::Scorer(Box::new(AndScorer::new(children)))
+                }
             }
             Query::Or(parts) | Query::Wand(parts) => {
-                let children = parts
-                    .iter()
-                    .map(|part| self.build_scorer(part, leaves, at, stats))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Box::new(OrScorer::new(children, None)))
+                let mut children = Vec::with_capacity(parts.len());
+                let mut unsupported = false;
+                for part in parts {
+                    match self.build_scorer(part, ctxs, leaves, at, rows, stats) {
+                        BuiltScorer::Scorer(child) => children.push(child),
+                        BuiltScorer::NoMatch => {}
+                        BuiltScorer::Unsupported => unsupported = true,
+                    }
+                }
+                if unsupported {
+                    BuiltScorer::Unsupported
+                } else if children.is_empty() {
+                    BuiltScorer::NoMatch
+                } else {
+                    BuiltScorer::Scorer(Box::new(OrScorer::new(children, None)))
+                }
             }
             _ => {
-                let forms = leaves.get(*at)?;
+                let Some(forms) = leaves.get(*at) else {
+                    return BuiltScorer::Unsupported;
+                };
                 *at += 1;
-                let refs: Vec<FormRef<'s>> = forms
-                    .iter()
-                    .map(|(field, form)| form.as_ref(self.index, *field))
-                    .collect();
-                crate::scorers::clause_scorer(stats, refs)
+                let mut built: Vec<(usize, BoxScorer<'s>)> = Vec::with_capacity(forms.len());
+                for (field, form) in forms {
+                    let row_keyed = ctxs.get(*field).is_some_and(|ctx| ctx.row_keyed);
+                    // its words may be in different rows of the document, which a row scorer cannot see
+                    if row_keyed && form.lists.len() > 1 && !form.any && form.phrase.is_none() {
+                        return BuiltScorer::Unsupported;
+                    }
+                    let Some(term) = TermScorer::new(stats, form.as_ref(self.index, *field)) else {
+                        continue;
+                    };
+                    let scorer: BoxScorer<'s> = if row_keyed {
+                        Box::new(RowScorer::new(term, self.index, rows))
+                    } else {
+                        Box::new(term)
+                    };
+                    built.push((*field, scorer));
+                }
+                match SynonymScorer::new(built) {
+                    Some(scorer) => BuiltScorer::Scorer(Box::new(scorer)),
+                    None if empty_means_no_match(query) => BuiltScorer::NoMatch,
+                    None => BuiltScorer::Unsupported,
+                }
             }
         }
     }
@@ -534,10 +591,6 @@ pub(super) fn wand_hit_to_search_hit(hit: WandHit) -> SearchHit {
     }
 }
 
-/// The parts of a flat query, and whether all of them must match: every part a word or a group
-/// of words, phrases, exact matches and words that must all be present. `None` for any other
-/// shape, and with `needs_group` for a query without synonym groups (`additive_terms` and the
-/// conjunctive path take those in `best_fields`).
 pub(super) fn grouped_parts(query: &Query, needs_group: bool) -> Option<(bool, Vec<&Query>)> {
     let (conjunctive, parts): (bool, Vec<&Query>) = match query {
         Query::Synonym(_) => (false, vec![query]),
@@ -571,7 +624,13 @@ pub(super) fn grouped_parts(query: &Query, needs_group: bool) -> Option<(bool, V
     });
     (fits && (has_group || !needs_group)).then_some((conjunctive, parts))
 }
-
+fn empty_means_no_match(query: &Query) -> bool {
+    match query {
+        Query::Term(_) | Query::Prefix(_) | Query::Wildcard(_) | Query::Phrase(_) => true,
+        Query::Synonym(_) => grouped_parts(query, false).is_some(),
+        _ => false,
+    }
+}
 fn additive_terms(query: &Query) -> Option<Vec<&str>> {
     match query {
         Query::Term(term) => Some(vec![term.as_str()]),

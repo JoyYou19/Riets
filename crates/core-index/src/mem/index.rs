@@ -1,5 +1,5 @@
 use crate::analyzer::text_analyzer::AnalyzerSet;
-use crate::array_rows::ArrayRowIndex;
+use crate::array_rows::{ArrayRowIndex, RowTable};
 use crate::disk::writer::{MergeSource, write_merged_segment};
 use crate::document::IndexedDocument;
 use crate::document::analyzed::{AnalyzedDocument, AnalyzedField, AnalyzedTarget};
@@ -425,6 +425,9 @@ impl SearchIndex for MemIndex {
             .filter_map(|raw| self.array_row_index.doc_of(ArrayRowId::from_raw(raw)))
             .collect()
     }
+    fn row_tables(&self) -> Vec<RowTable<'_>> {
+    vec![self.array_row_index.table()]
+}
 
     fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {
         self.array_row_index.parent_of(row)

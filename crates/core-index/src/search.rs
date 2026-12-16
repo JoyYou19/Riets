@@ -1,12 +1,7 @@
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates},
-    numeric_values::{NumericBound, NumericValue},
-    posting::{PostingList, cursor::TermCursor},
-    text_values::TextValues,
-    types::{ArrayRowId, DocId, XPathId},
-    wildcard::WildcardPattern,
+    array_rows::RowTable, fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates}, numeric_values::{NumericBound, NumericValue}, posting::{PostingList, cursor::TermCursor}, text_values::TextValues, types::{ArrayRowId, DocId, XPathId}, wildcard::WildcardPattern,
 };
 
 #[derive(Debug, Clone)]
@@ -50,6 +45,8 @@ pub trait SearchIndex {
         None
     }
 
+    /// The array rows of every part of this index, in any order.
+    fn row_tables(&self) -> Vec<RowTable<'_>>;
     fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap;
 
     fn element_index_of_row(&self, row: ArrayRowId) -> Option<u32>;
