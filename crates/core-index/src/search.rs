@@ -1,7 +1,13 @@
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::RowTable, fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates}, numeric_values::{NumericBound, NumericValue}, posting::{PostingList, cursor::TermCursor}, text_values::TextValues, types::{ArrayRowId, DocId, XPathId}, wildcard::WildcardPattern,
+    array_rows::RowTable,
+    fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates},
+    numeric_values::{NumericBound, NumericValue},
+    posting::{PostingList, cursor::TermCursor},
+    text_values::TextValues,
+    types::{ArrayRowId, DocId, XPathId},
+    wildcard::WildcardPattern,
 };
 
 #[derive(Debug, Clone)]

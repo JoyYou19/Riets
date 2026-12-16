@@ -426,8 +426,8 @@ impl SearchIndex for MemIndex {
             .collect()
     }
     fn row_tables(&self) -> Vec<RowTable<'_>> {
-    vec![self.array_row_index.table()]
-}
+        vec![self.array_row_index.table()]
+    }
 
     fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {
         self.array_row_index.parent_of(row)

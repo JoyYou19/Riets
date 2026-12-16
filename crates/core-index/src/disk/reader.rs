@@ -14,7 +14,9 @@ use memmap2::Mmap;
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::{ArrayRowIndex, NO_PARENT_ROW, RowTable}, bkd::{Bkd, Slots}, disk::{
+    array_rows::{ArrayRowIndex, NO_PARENT_ROW, RowTable},
+    bkd::{Bkd, Slots},
+    disk::{
         SegmentBytes,
         block_cursor::BlockCursor,
         codec::{DecodedBlock, decode_block, read_var_u32},
@@ -24,9 +26,21 @@ use crate::{
             TEXT_FIELD_HEADER_LENGTH, VERSION, array_at,
         },
         writer::MergeSource,
-    }, document::indexed::BoolField, document_values::{DocValues, presence_word_count, sparse_block_count}, fuzzy::{FuzzyExpansion, FuzzyOptions, rank_candidates}, numeric_column::{Column, SlotMap, Word}, numeric_values::{NumericBound, NumericField, NumericFields, NumericKind, NumericValue}, posting::{Positions, Posting, PostingList, cursor::TermCursor, item::Offsets}, search::{
+    },
+    document::indexed::BoolField,
+    document_values::{DocValues, presence_word_count, sparse_block_count},
+    fuzzy::{FuzzyExpansion, FuzzyOptions, rank_candidates},
+    numeric_column::{Column, SlotMap, Word},
+    numeric_values::{NumericBound, NumericField, NumericFields, NumericKind, NumericValue},
+    posting::{Positions, Posting, PostingList, cursor::TermCursor, item::Offsets},
+    search::{
         AggregationValues, SearchIndex, SearchNumeric, SearchStats, TermCursorInfo, TermPostings,
-    }, segment::build_field_stats, term_dict::{TERM_META_LEN, TermDict, TermDictionary, TermMeta}, text_values::{TextField, TextFields, TextValues}, types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId}, wildcard::MAX_PATTERN_TERMS,
+    },
+    segment::build_field_stats,
+    term_dict::{TERM_META_LEN, TermDict, TermDictionary, TermMeta},
+    text_values::{TextField, TextFields, TextValues},
+    types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId},
+    wildcard::MAX_PATTERN_TERMS,
 };
 
 // Read only disk segment.

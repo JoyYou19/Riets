@@ -13,8 +13,9 @@ mod graph_command_def;
 mod search_command_def;
 
 pub use aggregate_command_def::{
-    AggregateCommand, AggregateResponse, EdgeFilter, EdgeStep, GroupLevel, Measure, MeasureSpec,
-    MeasureValue, OrderSpec, RangeSpec, SortDirection,DistinctCountSpec,DateRangeSpec,PercentileSpec,OrderedValueSpec,ChosenInterval
+    AggregateCommand, AggregateResponse, ChosenInterval, DateRangeSpec, DistinctCountSpec,
+    EdgeFilter, EdgeStep, GroupLevel, Measure, MeasureSpec, MeasureValue, OrderSpec,
+    OrderedValueSpec, PercentileSpec, RangeSpec, SortDirection,
 };
 pub use database_command_def::{
     CreateDatabaseRequest, GetLogsRequest, LoginResponse, RenameDatabaseRequest, TimingsRequest,

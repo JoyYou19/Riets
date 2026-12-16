@@ -98,38 +98,40 @@ impl ShardManager {
         dimensions.check()?;
 
         // round 2: groups and measures, on the same snapshots and the same edges
-        let round_two = async |time_scan: Option<Arc<TimeScanSetup>>| -> Result<Vec<FactPart>, CorelamoError> {
-            let mut shard_scans = JoinSet::new();
-            for (shard_index, shard, snapshot) in &pinned {
-                let (shard_index, shard, snapshot) = (*shard_index, shard.clone(), Arc::clone(snapshot));
-                let (plan, dimensions, projections, restrict_allowed, time_scan) = (
-                    Arc::clone(&plan),
-                    Arc::clone(&dimensions),
-                    Arc::clone(&projections),
-                    restrict_allowed.clone(),
-                    time_scan.clone(),
-                );
-                shard_scans.spawn_blocking(move || {
-                    aggregation::fact_part(
-                        &plan,
-                        &dimensions,
-                        &snapshot,
-                        shard.query_analyzer(),
-                        &projections,
-                        shard_index,
-                        restrict_allowed
-                            .as_deref()
-                            .and_then(|per_shard| per_shard.get(shard_index)),
-                        time_scan.as_deref(),
-                    )
-                });
-            }
-            let mut fact_parts = Vec::with_capacity(pinned.len());
-            while let Some(joined) = shard_scans.join_next().await {
-                fact_parts.push(joined.map_err(err)?);
-            }
-            Ok(fact_parts)
-        };
+        let round_two =
+            async |time_scan: Option<Arc<TimeScanSetup>>| -> Result<Vec<FactPart>, CorelamoError> {
+                let mut shard_scans = JoinSet::new();
+                for (shard_index, shard, snapshot) in &pinned {
+                    let (shard_index, shard, snapshot) =
+                        (*shard_index, shard.clone(), Arc::clone(snapshot));
+                    let (plan, dimensions, projections, restrict_allowed, time_scan) = (
+                        Arc::clone(&plan),
+                        Arc::clone(&dimensions),
+                        Arc::clone(&projections),
+                        restrict_allowed.clone(),
+                        time_scan.clone(),
+                    );
+                    shard_scans.spawn_blocking(move || {
+                        aggregation::fact_part(
+                            &plan,
+                            &dimensions,
+                            &snapshot,
+                            shard.query_analyzer(),
+                            &projections,
+                            shard_index,
+                            restrict_allowed
+                                .as_deref()
+                                .and_then(|per_shard| per_shard.get(shard_index)),
+                            time_scan.as_deref(),
+                        )
+                    });
+                }
+                let mut fact_parts = Vec::with_capacity(pinned.len());
+                while let Some(joined) = shard_scans.join_next().await {
+                    fact_parts.push(joined.map_err(err)?);
+                }
+                Ok(fact_parts)
+            };
         let fact_parts = round_two(None).await?;
         // one entry per plan.time_scans; None where the scan has nothing to read
         let mut time_parts = Vec::with_capacity(plan.time_scans.len());

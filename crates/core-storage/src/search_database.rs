@@ -250,7 +250,7 @@ impl<S: DocumentStore> SearchDatabase<S> {
             next_local_id,
             array_row_allocator: ArrayRowAllocator::starting_at(next_array_row),
             index_in_flight: VecDeque::new(),
-            retired_ids:VecDeque::new()
+            retired_ids: VecDeque::new(),
         })
     }
 
@@ -284,7 +284,7 @@ impl<S: DocumentStore> SearchDatabase<S> {
             next_local_id,
             array_row_allocator: ArrayRowAllocator::starting_at(next_array_row),
             index_in_flight: VecDeque::new(),
-            retired_ids:VecDeque::new()
+            retired_ids: VecDeque::new(),
         })
     }
 

@@ -10,17 +10,28 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::RowTable, disk::{reader::DiskSegment, writer::write_segment}, fuzzy::{FuzzyExpansion, FuzzyOptions}, lsm::{
+    array_rows::RowTable,
+    disk::{reader::DiskSegment, writer::write_segment},
+    fuzzy::{FuzzyExpansion, FuzzyOptions},
+    lsm::{
         IndexSnapshot,
         compaction::{CompactionConfig, CompactionJob, CompletedCompaction},
         manifest,
-    }, mem::MemIndex, numeric_values::{NumericBound, NumericValue}, posting::{
+    },
+    mem::MemIndex,
+    numeric_values::{NumericBound, NumericValue},
+    posting::{
         DeleteSet, PostingList,
         cursor::{TermCursor, UnionCursor},
-    }, search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo}, segment::{ImmutableSegment, SegmentHandle}, types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}, vector::{
+    },
+    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo},
+    segment::{ImmutableSegment, SegmentHandle},
+    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId},
+    vector::{
         HnswGraph, SegmentVectors, VectorFile, find_vector_files, hnsw_file_path, tail_file_path,
         vector_file_path,
-    }, wildcard::WildcardPattern,
+    },
+    wildcard::WildcardPattern,
 };
 
 pub struct LsmIndex {

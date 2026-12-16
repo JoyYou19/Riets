@@ -39,13 +39,7 @@ pub(crate) fn bm25_idf(doc_frequency: u32, doc_count: u64) -> f32 {
 
 /// `doc_len` is None when the index has no length for the document: the field's average is
 /// used, exactly (it used to be cut to a whole number).
-fn bm25_score(
-    tf: u32,
-    weight: u16,
-    doc_len: Option<u32>,
-    avg_doc_len: f64,
-    term_idf: f64,
-) -> f64 {
+fn bm25_score(tf: u32, weight: u16, doc_len: Option<u32>, avg_doc_len: f64, term_idf: f64) -> f64 {
     if tf == 0 || term_idf <= 0.0 || avg_doc_len <= 0.0 {
         return 0.0;
     }

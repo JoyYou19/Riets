@@ -1,4 +1,3 @@
-
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_index::{
     analyzer::Analyzer,
@@ -20,10 +19,10 @@ pub use group_scan::{FactPart, fact_part};
 pub use plan::AggregatePlan;
 
 use crate::aggregation::{
-    measure_totals::MeasureTotals,
-    plan::{LevelOrder, PlannedLevel},
     bucket_setup::BucketRule,
     calculate::TimeContext,
+    measure_totals::MeasureTotals,
+    plan::{LevelOrder, PlannedLevel},
     time_scan::TimeScan,
 };
 pub mod bucket_setup;
@@ -77,7 +76,7 @@ pub fn finish(
     plan: &AggregatePlan,
     dimensions: &Dimensions,
     parts: Vec<FactPart>,
-    time_parts:Vec<Option<Vec<FactPart>>>
+    time_parts: Vec<Option<Vec<FactPart>>>,
 ) -> Result<AggregateResponse, CorelamoError> {
     let merged = merge_parts(parts);
     if merged.total.largest_distinct_set() > MAX_DISTINCT_VALUES {
@@ -105,7 +104,7 @@ pub fn finish(
         &levels_with_series,
         &result_groups,
         &measure_values,
-        time_parts
+        time_parts,
     );
     Ok(build_response(
         plan,
@@ -123,7 +122,7 @@ fn merge_parts(parts: Vec<FactPart>) -> MergedParts {
         subtotals_by_depth: Vec::new(),
         total: MeasureTotals::default(),
         documents_per_label: Vec::new(),
-        too_many_kept_values:false
+        too_many_kept_values: false,
     };
     for part in parts {
         for (group_code, group_totals) in part.groups {
@@ -457,7 +456,7 @@ fn calculate_values(
     levels_with_series: &[bool],
     result_groups: &[ResultGroup],
     measure_values: &[Vec<MeasureValue>],
-    time_parts:Vec<Option<Vec<FactPart>>>
+    time_parts: Vec<Option<Vec<FactPart>>>,
 ) -> calculate::SlotValues {
     if plan.calculations.is_empty() {
         return calculate::SlotValues::new(0, 0);
@@ -477,14 +476,20 @@ fn calculate_values(
         result_groups,
         calculate::uses_parent(&plan.calculations),
     );
-     let time_context_values =
-        time_context_values(plan, dimensions, level_labels, result_groups, &relations, time_parts);
+    let time_context_values = time_context_values(
+        plan,
+        dimensions,
+        level_labels,
+        result_groups,
+        &relations,
+        time_parts,
+    );
     calculate::calculate_all(
         &plan.calculations,
         measure_count,
         &mut slot_values,
         &relations,
-        &time_context_values
+        &time_context_values,
     );
     slot_values
 }
@@ -775,7 +780,7 @@ fn fold_into_kept_labels(
     }
     kept
 }
-//DATE FUNKCIJAS LOTI NEPATIK 
+//DATE FUNKCIJAS LOTI NEPATIK
 /// Per time context the calculations use: each result group's measures in that context
 /// (last year's documents, the period before's, or the year so far).
 fn time_context_values(
@@ -786,17 +791,24 @@ fn time_context_values(
     relations: &calculate::GroupRelations,
     time_parts: Vec<Option<Vec<FactPart>>>,
 ) -> Vec<calculate::TimeContextValues> {
-    let mut merged_scans: Vec<Option<MergedParts>> =
-        time_parts.into_iter().map(|parts| parts.map(merge_parts)).collect();
+    let mut merged_scans: Vec<Option<MergedParts>> = time_parts
+        .into_iter()
+        .map(|parts| parts.map(merge_parts))
+        .collect();
     calculate::time_contexts(&plan.calculations)
         .into_iter()
         .map(|(context, date_level)| {
             let wanted_scan = match context {
                 TimeContext::SamePeriodLastYear => TimeScan::LastYear { date_level },
                 TimeContext::PreviousPeriod => TimeScan::PreviousPeriod { date_level },
-                TimeContext::ToDate { period, fiscal_year_start_month } => {
-                    TimeScan::BeforeFilterStart { date_level, period, fiscal_year_start_month }
-                }
+                TimeContext::ToDate {
+                    period,
+                    fiscal_year_start_month,
+                } => TimeScan::BeforeFilterStart {
+                    date_level,
+                    period,
+                    fiscal_year_start_month,
+                },
             };
             let scan = plan
                 .time_scans
@@ -807,11 +819,26 @@ fn time_context_values(
                 TimeContext::SamePeriodLastYear | TimeContext::PreviousPeriod => {
                     shifted_measures(plan, dimensions, level_labels, result_groups, scan)
                 }
-                TimeContext::ToDate { period, fiscal_year_start_month } => to_date_measures(
-                    plan, dimensions, result_groups, relations, date_level, period, fiscal_year_start_month, scan,
+                TimeContext::ToDate {
+                    period,
+                    fiscal_year_start_month,
+                } => to_date_measures(
+                    plan,
+                    dimensions,
+                    result_groups,
+                    relations,
+                    date_level,
+                    period,
+                    fiscal_year_start_month,
+                    scan,
                 ),
             };
-            calculate::TimeContextValues::new(context, date_level, plan.measures.len(), &measures_per_group)
+            calculate::TimeContextValues::new(
+                context,
+                date_level,
+                plan.measures.len(),
+                &measures_per_group,
+            )
         })
         .collect()
 }
@@ -838,18 +865,30 @@ fn shifted_measures(
         .chain(std::iter::once((plan.groups.len(), scan.totals_by_group)));
     for (depth, totals_by_code) in scan_groups {
         let mut cut_groups = Vec::new();
-        let kept_groups = fold_into_kept_labels(dimensions, level_labels, totals_by_code, depth, Some(&mut cut_groups));
-        totals_of_group.extend(kept_groups.into_iter().chain(cut_groups).map(|(code, totals)| ((depth, code), totals)));
+        let kept_groups = fold_into_kept_labels(
+            dimensions,
+            level_labels,
+            totals_by_code,
+            depth,
+            Some(&mut cut_groups),
+        );
+        totals_of_group.extend(
+            kept_groups
+                .into_iter()
+                .chain(cut_groups)
+                .map(|(code, totals)| ((depth, code), totals)),
+        );
     }
     totals_of_group.insert((0, 0), scan.total);
     let empty_group = MeasureTotals::default().finish(plan);
     result_groups
         .iter()
         .map(|result_group| {
-            Some(totals_of_group.get(&(result_group.depth, result_group.code)).map_or_else(
-                || empty_group.clone(),
-                |totals| totals.finish(plan),
-            ))
+            Some(
+                totals_of_group
+                    .get(&(result_group.depth, result_group.code))
+                    .map_or_else(|| empty_group.clone(), |totals| totals.finish(plan)),
+            )
         })
         .collect()
 }
@@ -869,7 +908,10 @@ fn to_date_measures(
     scan: Option<MergedParts>,
 ) -> Vec<Option<Vec<MeasureValue>>> {
     let mut measures_per_group = vec![None; result_groups.len()];
-    let Some(BucketRule::DateHistogram { first_bucket, unit, .. }) = dimensions.lookups.get(date_level) else {
+    let Some(BucketRule::DateHistogram {
+        first_bucket, unit, ..
+    }) = dimensions.lookups.get(date_level)
+    else {
         return measures_per_group;
     };
     let stride = dimensions.strides[date_level];
@@ -877,10 +919,15 @@ fn to_date_measures(
     let period_of_label = |label_number: u32| -> Option<i64> {
         let bucket_index = first_bucket + i64::from(label_number.checked_sub(1)?);
         let first_day = calendar::bucket_first_day(bucket_index, *unit)?;
-        Some(calendar::period_index(first_day, period, fiscal_year_start_month))
+        Some(calendar::period_index(
+            first_day,
+            period,
+            fiscal_year_start_month,
+        ))
     };
     // a group's series: its code without the date label
-    let series_code = |code: u64| code - u64::from(dimensions.label_number(code, date_level)) * stride;
+    let series_code =
+        |code: u64| code - u64::from(dimensions.label_number(code, date_level)) * stride;
 
     // the documents before the date filter's start, per series, with the period they are in
     let mut before_start: HashMap<(usize, u64), (i64, MeasureTotals)> = HashMap::new();
@@ -893,7 +940,8 @@ fn to_date_measures(
             .chain(std::iter::once((plan.groups.len(), scan.totals_by_group)));
         for (depth, totals_by_code) in scan_groups.filter(|(depth, _)| *depth > date_level) {
             for (code, totals) in totals_by_code {
-                let Some(period_index) = period_of_label(dimensions.label_number(code, date_level)) else {
+                let Some(period_index) = period_of_label(dimensions.label_number(code, date_level))
+                else {
                     continue;
                 };
                 before_start
@@ -905,14 +953,24 @@ fn to_date_measures(
         }
     }
 
-    for series in relations.series_per_level.get(date_level).into_iter().flatten() {
+    for series in relations
+        .series_per_level
+        .get(date_level)
+        .into_iter()
+        .flatten()
+    {
         let mut so_far: Option<(i64, MeasureTotals)> = None;
         for &group in series {
             let result_group = &result_groups[group];
-            let Some(period_index) = period_of_label(dimensions.label_number(result_group.code, date_level)) else {
+            let Some(period_index) =
+                period_of_label(dimensions.label_number(result_group.code, date_level))
+            else {
                 continue; // the blank date group
             };
-            if so_far.as_ref().is_none_or(|(current_period, _)| *current_period != period_index) {
+            if so_far
+                .as_ref()
+                .is_none_or(|(current_period, _)| *current_period != period_index)
+            {
                 // a new year (quarter, month): start from what came before the filter's start, if it's this one
                 let carried = before_start
                     .get(&(result_group.depth, series_code(result_group.code)))

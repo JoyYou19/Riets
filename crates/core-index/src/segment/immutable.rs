@@ -230,7 +230,6 @@ impl ImmutableSegment {
         &self.array_row_index
     }
 
-
     #[must_use]
     pub fn lookup(&self, term: &str, xpath: XPathId) -> Option<&PostingList> {
         self.terms.get(&TermKey::new(term, xpath))

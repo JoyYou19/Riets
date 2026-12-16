@@ -43,15 +43,25 @@ impl TimeScan {
 pub(crate) fn planned_time_scans(calculations: &[Calculation]) -> Vec<TimeScan> {
     let mut time_scans = Vec::new();
     for calculation in calculations {
-        let CalculationRule::InTimeContext { context, date_level, .. } = calculation.rule else {
+        let CalculationRule::InTimeContext {
+            context,
+            date_level,
+            ..
+        } = calculation.rule
+        else {
             continue;
         };
         let time_scan = match context {
             TimeContext::SamePeriodLastYear => TimeScan::LastYear { date_level },
             TimeContext::PreviousPeriod => TimeScan::PreviousPeriod { date_level },
-            TimeContext::ToDate { period, fiscal_year_start_month } => {
-                TimeScan::BeforeFilterStart { date_level, period, fiscal_year_start_month }
-            }
+            TimeContext::ToDate {
+                period,
+                fiscal_year_start_month,
+            } => TimeScan::BeforeFilterStart {
+                date_level,
+                period,
+                fiscal_year_start_month,
+            },
         };
         if !time_scans.contains(&time_scan) {
             time_scans.push(time_scan);
@@ -90,21 +100,30 @@ pub struct TimeScanSetup {
 }
 
 /// One setup per `plan.time_scans`; None where the scan has nothing to read.
-pub(crate) fn scan_setups(plan: &AggregatePlan, dimensions: &Dimensions) -> Vec<Option<TimeScanSetup>> {
+pub(crate) fn scan_setups(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+) -> Vec<Option<TimeScanSetup>> {
     plan.time_scans
         .iter()
         .map(|&time_scan| scan_setup(plan, dimensions, time_scan))
         .collect()
 }
 
-fn scan_setup(plan: &AggregatePlan, dimensions: &Dimensions, time_scan: TimeScan) -> Option<TimeScanSetup> {
+fn scan_setup(
+    plan: &AggregatePlan,
+    dimensions: &Dimensions,
+    time_scan: TimeScan,
+) -> Option<TimeScanSetup> {
     let date_level = time_scan.date_level();
     let field = match plan.groups.get(date_level)? {
-        PlannedLevel::DateHistogram { field, .. } | PlannedLevel::AutoDateHistogram { field, .. } => *field,
+        PlannedLevel::DateHistogram { field, .. }
+        | PlannedLevel::AutoDateHistogram { field, .. } => *field,
         _ => return None,
     };
     // no document had a date: there are no buckets to compare
-    let BucketRule::DateHistogram { unit, timezone, .. } = dimensions.lookups.get(date_level)? else {
+    let BucketRule::DateHistogram { unit, timezone, .. } = dimensions.lookups.get(date_level)?
+    else {
         return None;
     };
     let date_filter = date_filter_of(plan.filters.as_ref(), field);
@@ -115,7 +134,12 @@ fn scan_setup(plan: &AggregatePlan, dimensions: &Dimensions, time_scan: TimeScan
                 _ => CalendarShift::one_bucket(*unit),
             };
             let filters = match date_filter {
-                Some(_) => Some(with_date_filter_moved(plan.filters.as_ref()?, field, shift.backwards(), *timezone)?),
+                Some(_) => Some(with_date_filter_moved(
+                    plan.filters.as_ref()?,
+                    field,
+                    shift.backwards(),
+                    *timezone,
+                )?),
                 None => plan.filters.clone(),
             };
             Some(TimeScanSetup {
@@ -125,7 +149,11 @@ fn scan_setup(plan: &AggregatePlan, dimensions: &Dimensions, time_scan: TimeScan
                 skip_outside_buckets: date_filter.is_none(),
             })
         }
-        TimeScan::BeforeFilterStart { period, fiscal_year_start_month, .. } => {
+        TimeScan::BeforeFilterStart {
+            period,
+            fiscal_year_start_month,
+            ..
+        } => {
             // without a date filter every document of the year is already in the buckets
             let filter_start = date_filter_start(date_filter?)?;
             let NumericValue::Int(filter_start_millis) = filter_start.value else {
@@ -140,12 +168,22 @@ fn scan_setup(plan: &AggregatePlan, dimensions: &Dimensions, time_scan: TimeScan
                 return None; // the filter starts on the period's first day: nothing before it
             }
             let before_start = NumericRange {
-                lo: Some(NumericBound { value: NumericValue::Int(period_start_millis), inclusive: true }),
-                hi: Some(NumericBound { value: filter_start.value, inclusive: !filter_start.inclusive }),
+                lo: Some(NumericBound {
+                    value: NumericValue::Int(period_start_millis),
+                    inclusive: true,
+                }),
+                hi: Some(NumericBound {
+                    value: filter_start.value,
+                    inclusive: !filter_start.inclusive,
+                }),
             };
             Some(TimeScanSetup {
                 time_scan,
-                filters: Some(with_date_filter_replaced(plan.filters.as_ref()?, field, &before_start)),
+                filters: Some(with_date_filter_replaced(
+                    plan.filters.as_ref()?,
+                    field,
+                    &before_start,
+                )),
                 date_move: DateMove::UpTo(filter_start_millis),
                 skip_outside_buckets: false,
             })
@@ -173,7 +211,12 @@ fn date_filter_start(query: &Query) -> Option<NumericBound> {
     }
 }
 
-fn with_date_filter_moved(filters: &Filters, field: XPathId, shift: CalendarShift, time_zone: Tz) -> Option<Filters> {
+fn with_date_filter_moved(
+    filters: &Filters,
+    field: XPathId,
+    shift: CalendarShift,
+    time_zone: Tz,
+) -> Option<Filters> {
     let mut moved_filters = filters.clone();
     for field_query in moved_filters.values_mut() {
         if field_query.ctx.xpath == field {
@@ -197,7 +240,10 @@ fn with_date_filter_replaced(filters: &Filters, field: XPathId, range: &NumericR
 fn shifted_query(query: &Query, shift: CalendarShift, time_zone: Tz) -> Option<Query> {
     let shifted_bound = |bound: Option<NumericBound>| -> Option<Option<NumericBound>> {
         match bound {
-            Some(NumericBound { value: NumericValue::Int(millis), inclusive }) => Some(Some(NumericBound {
+            Some(NumericBound {
+                value: NumericValue::Int(millis),
+                inclusive,
+            }) => Some(Some(NumericBound {
                 value: NumericValue::Int(calendar::shifted(millis, shift, time_zone)?),
                 inclusive,
             })),
@@ -205,10 +251,16 @@ fn shifted_query(query: &Query, shift: CalendarShift, time_zone: Tz) -> Option<Q
         }
     };
     let shifted_parts = |parts: &[Query]| -> Option<Vec<Query>> {
-        parts.iter().map(|part| shifted_query(part, shift, time_zone)).collect()
+        parts
+            .iter()
+            .map(|part| shifted_query(part, shift, time_zone))
+            .collect()
     };
     Some(match query {
-        Query::Range(range) => Query::Range(NumericRange { lo: shifted_bound(range.lo)?, hi: shifted_bound(range.hi)? }),
+        Query::Range(range) => Query::Range(NumericRange {
+            lo: shifted_bound(range.lo)?,
+            hi: shifted_bound(range.hi)?,
+        }),
         Query::And(parts) => Query::And(shifted_parts(parts)?),
         Query::Or(parts) => Query::Or(shifted_parts(parts)?),
         Query::Not(inner) => Query::Not(Box::new(shifted_query(inner, shift, time_zone)?)),

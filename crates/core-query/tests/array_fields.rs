@@ -58,10 +58,19 @@ fn same_as_evaluate(query: &Query) -> Vec<u64> {
     let mut index = MemIndex::new();
     let mut allocator = ArrayRowAllocator::new();
     let documents = [
-        (1, r#"{"title":"space race","cast":[{"name":"tom hanks","role":"pilot"},{"name":"tom hardy","role":"doctor"},{"name":"anna smith","role":"tom"}]}"#),
+        (
+            1,
+            r#"{"title":"space race","cast":[{"name":"tom hanks","role":"pilot"},{"name":"tom hardy","role":"doctor"},{"name":"anna smith","role":"tom"}]}"#,
+        ),
         (2, r#"{"title":"tom and the sea","cast":[]}"#),
-        (3, r#"{"title":"quiet town","cast":[{"name":"anna hanks","role":"pilot"}]}"#),
-        (4, r#"{"title":"pilot","cast":[{"name":"hanks tom","role":"driver"},{"name":"john ray","role":"pilot"}]}"#),
+        (
+            3,
+            r#"{"title":"quiet town","cast":[{"name":"anna hanks","role":"pilot"}]}"#,
+        ),
+        (
+            4,
+            r#"{"title":"pilot","cast":[{"name":"hanks tom","role":"driver"},{"name":"john ray","role":"pilot"}]}"#,
+        ),
     ];
     for (doc_id, json) in documents {
         let parsed = parse_into_node(&owned(json), &policy).unwrap();
@@ -71,7 +80,10 @@ fn same_as_evaluate(query: &Query) -> Vec<u64> {
 
     let groups = compile_query(&owned(r#""tom""#), None, &analyzers, &policy, None, true).unwrap();
     let group = &groups[0];
-    assert!(group.ctxs.iter().any(|ctx| ctx.row_keyed), "cast must be an array field");
+    assert!(
+        group.ctxs.iter().any(|ctx| ctx.row_keyed),
+        "cast must be an array field"
+    );
     let executor = QueryExecutor::new(&index, &group.analyzer);
 
     let found: BTreeMap<u64, f32> = executor

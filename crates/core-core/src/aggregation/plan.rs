@@ -8,8 +8,10 @@ use core_index::{
 };
 use core_protocol::{
     command_response_definitions::{
-        AggregateCommand, DistinctCountSpec, EdgeDirection, EdgeStep, GroupLevel, Measure, MeasureSpec, OrderSpec, PercentileSpec, SortDirection,
-    }, errors::CorelamoError,
+        AggregateCommand, DistinctCountSpec, EdgeDirection, EdgeStep, GroupLevel, Measure,
+        MeasureSpec, OrderSpec, PercentileSpec, SortDirection,
+    },
+    errors::CorelamoError,
 };
 use core_query::resolver::{FieldQuery, resolve_filters};
 use indexmap::IndexMap;
@@ -17,7 +19,11 @@ use moka::ops::compute::Op;
 use simd_json::{OwnedValue, base::ValueAsObject};
 use std::collections::HashMap as StdHashMap;
 
-use crate::aggregation::{calculate, calendar::CalendarUnit, time_scan::{self, TimeScan}};
+use crate::aggregation::{
+    calculate,
+    calendar::CalendarUnit,
+    time_scan::{self, TimeScan},
+};
 //max steps in edge path, each step can multipyly the docs reached
 const MAX_PATH_STEPS: usize = 3;
 /// Groups when the request gives no `size`.
@@ -64,7 +70,7 @@ pub(crate) enum MeasureSource {
         by: XPathId,
     },
     //Median/percentile
-    KeptValues(usize)
+    KeptValues(usize),
 }
 pub(crate) struct KeptValueList {
     pub(crate) field: XPathId,
@@ -153,19 +159,18 @@ pub struct AggregatePlan {
     pub(crate) measures: Vec<PlannedMeasure>,
     //distinct measure filters
     pub(crate) measure_filters: Vec<MeasureFilter>,
-    pub(crate) kept_value_lists:Vec<KeptValueList>,
+    pub(crate) kept_value_lists: Vec<KeptValueList>,
     /// A name per group_by entry, used as the key in the response.
     pub(crate) group_by: Vec<String>,
     /// The names in the response: the measures in request order, then the named calculations.
     pub(crate) names: Vec<String>,
     /// In evaluation order, helpers included.
     pub(crate) calculations: Vec<calculate::Calculation>,
-    pub(crate) time_scans:Vec<TimeScan>,
+    pub(crate) time_scans: Vec<TimeScan>,
     /// Subtotal groups are kept during the scan: asked for, or needed by parent().
     pub(crate) subtotals: bool,
     /// Subtotal groups go into the response: only when asked for.
     pub(crate) show_subtotals: bool,
-   
 }
 
 impl AggregatePlan {
@@ -179,10 +184,16 @@ impl AggregatePlan {
         let date_levels: Vec<bool> = cmd
             .group_by
             .iter()
-            .map(|level| matches!(level, GroupLevel::DateHistogram { .. } | GroupLevel::AutoDateHistogram { .. }))
+            .map(|level| {
+                matches!(
+                    level,
+                    GroupLevel::DateHistogram { .. } | GroupLevel::AutoDateHistogram { .. }
+                )
+            })
             .collect();
-        let calculations = calculate::compile_calcs(&cmd.calculations, &cmd.measures, &group_by, &date_levels)?;
-        let time_scans=time_scan::planned_time_scans(&calculations);
+        let calculations =
+            calculate::compile_calcs(&cmd.calculations, &cmd.measures, &group_by, &date_levels)?;
+        let time_scans = time_scan::planned_time_scans(&calculations);
         // filters on the documents themselves
         let filters = match &cmd.filters {
             Some(raw_filters) if !raw_filters.is_empty() => {
@@ -514,7 +525,7 @@ impl AggregatePlan {
                 }
             }
         }
-        let mut kept_value_lists:Vec<KeptValueList> =Vec::new();
+        let mut kept_value_lists: Vec<KeptValueList> = Vec::new();
         let mut measures = Vec::with_capacity(cmd.measures.len());
         let mut measure_filters: Vec<MeasureFilter> = Vec::new();
         // the same filter written twice is compiled once
@@ -539,9 +550,15 @@ impl AggregatePlan {
                     },
                 ),
             };
-            if let MeasureSpec::Sum(field) | MeasureSpec::Avg(field) | MeasureSpec::Min(field) | MeasureSpec::Max(field)
-                | MeasureSpec::Median(field) | MeasureSpec::Percentile(PercentileSpec { field, .. }) = &measure.spec
-                && policy.field_by_path(field).is_some_and(|field_policy| field_policy.row_keyed)
+            if let MeasureSpec::Sum(field)
+            | MeasureSpec::Avg(field)
+            | MeasureSpec::Min(field)
+            | MeasureSpec::Max(field)
+            | MeasureSpec::Median(field)
+            | MeasureSpec::Percentile(PercentileSpec { field, .. }) = &measure.spec
+                && policy
+                    .field_by_path(field)
+                    .is_some_and(|field_policy| field_policy.row_keyed)
             {
                 return Err(bad(format!(
                     "measure '{name}': '{field}' is a list inside a struct list; only count_rows and count_missing work on it yet"
@@ -607,7 +624,8 @@ impl AggregatePlan {
                         by: number_or_date_xpath(policy, &ordered.by, &context)?,
                     }
                 }
-                MeasureSpec::Median(field) | MeasureSpec::Percentile(PercentileSpec { field, .. }) => {
+                MeasureSpec::Median(field)
+                | MeasureSpec::Percentile(PercentileSpec { field, .. }) => {
                     if let MeasureSpec::Percentile(percentile) = &measure.spec
                         && !(0.0..=100.0).contains(&percentile.percent)
                     {
@@ -627,7 +645,7 @@ impl AggregatePlan {
                     MeasureSource::KeptValues(list)
                 }
             };
-            
+
             measures.push(PlannedMeasure {
                 spec: measure.spec.clone(),
                 source,
@@ -639,7 +657,11 @@ impl AggregatePlan {
             .measures
             .keys()
             .cloned()
-            .chain(calculations.iter().filter_map(|calculation| calculation.name.clone()))
+            .chain(
+                calculations
+                    .iter()
+                    .filter_map(|calculation| calculation.name.clone()),
+            )
             .collect();
         let uses_parent = calculate::uses_parent(&calculations);
         Ok(Self {
@@ -654,7 +676,7 @@ impl AggregatePlan {
             calculations,
             subtotals: cmd.totals.subtotals || uses_parent,
             show_subtotals: cmd.totals.subtotals,
-            time_scans
+            time_scans,
         })
     }
 }
@@ -879,4 +901,3 @@ fn auto_bucket_count(buckets: Option<usize>, context: &str) -> Result<usize, Cor
     }
     Ok(buckets)
 }
-
