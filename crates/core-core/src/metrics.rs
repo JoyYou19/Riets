@@ -171,8 +171,6 @@ pub struct DbStats {
     reindex_outstanding: AtomicUsize,
     reindex_failed: AtomicBool,
     backup: Arc<BackupProgress>,
-    backup_outstanding: AtomicUsize,
-    backup_failed: AtomicBool,
     restore: Arc<BackupProgress>,
     /// Where the database-wide embedding rate is measured from (all shards share one model);
     /// reset when every shard has its vectors, so the next run measures its own rate.
@@ -274,8 +272,6 @@ impl DbStats {
             reindex_outstanding: AtomicUsize::new(0),
             reindex_failed: AtomicBool::new(false),
             backup: BackupProgress::new(),
-            backup_outstanding: AtomicUsize::new(0),
-            backup_failed: AtomicBool::new(false),
             restore: BackupProgress::new(),
             embedding_rate: Mutex::new(None),
         })
@@ -391,27 +387,14 @@ impl DbStats {
 
     // ---- backup lifecycle ----
 
-    pub fn begin_backup(&self, shard_count: usize) -> bool {
+    pub fn begin_backup(&self) -> bool {
         if !self.backup.try_begin() {
             return false;
         }
-        self.backup_failed.store(false, Relaxed);
-        self.backup_outstanding.store(shard_count, Relaxed);
         true
     }
 
-    pub fn finish_shard_backup(&self, ok: bool) {
-        if !ok {
-            self.backup_failed.store(true, Relaxed);
-        }
-        if self.backup_outstanding.fetch_sub(1, Relaxed) == 1 {
-            self.backup.set_phase(if self.backup_failed.load(Relaxed) {
-                BackupPhase::Failed
-            } else {
-                BackupPhase::Complete
-            });
-        }
-    }
+ 
 
     // ---- reads ----
 

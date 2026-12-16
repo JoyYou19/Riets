@@ -168,4 +168,40 @@ impl ShardManager {
         }
         Ok(merged)
     }
+    /// Runs `call_shard` on every shard at the same time and waits for all of them. Returns the
+    /// outputs in shard order, or the error of the first shard that failed.
+    async fn on_every_shard<Output, CallShard, ShardFuture>(
+        &self,
+        call_shard: CallShard,
+    ) -> Result<Vec<Output>, CorelamoError>
+    where
+        Output: Send + 'static,
+        CallShard: Fn(usize, ShardHandle) -> ShardFuture,
+        ShardFuture: Future<Output = Result<Output, CorelamoError>> + Send + 'static,
+    {
+        let mut running = Vec::with_capacity(self.shards.len());
+        for (shard_index, shard) in self.shards.iter().enumerate() {
+            running.push(tokio::spawn(call_shard(shard_index, shard.clone())));
+        }
+        let mut outputs = Vec::with_capacity(running.len());
+        let mut first_error = None;
+        for task in running {
+            let result = match task.await {
+                Ok(result) => result,
+                Err(panic) => Err(CorelamoError::Internal(format!(
+                    "shard task panicked: {panic}"
+                ))),
+            };
+            match result {
+                Ok(output) => outputs.push(output),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(outputs),
+        }
+    }
 }

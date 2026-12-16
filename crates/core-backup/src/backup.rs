@@ -10,7 +10,7 @@ use slog::{Logger, error, info};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+
 const COPY_BUF_SIZE: usize = 1024 * 1024;
 
 //so panic messages are not dropped like now
@@ -153,18 +153,9 @@ impl BackupManager {
                 }
             } else {
                 // State file doesn't exist; scan disk for latest backup
-                let best = fs::read_dir(&backup_dir)
+                let best = read_shard_manifests(&backup_dir, &shard_name)
                     .ok()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Result::ok)
-                    .filter_map(|e| {
-                        let manifest_path = e.path().join(&shard_name).join("manifest.json");
-                        let text = fs::read_to_string(&manifest_path).ok()?;
-                        let mut buf = text.into_bytes();
-                        simd_json::from_slice::<BackupManifest>(&mut buf).ok()
-                    })
-                    .max_by_key(|m| m.created_at);
+                    .and_then(|mut manifests| manifests.pop());
 
                 match best {
                     Some(m) => (
@@ -372,7 +363,7 @@ impl BackupManager {
 
             let manifest = BackupManifest {
                 backup_id: backup_id.to_owned(),
-                created_at: chrono::Utc::now().timestamp().cast_unsigned(),
+                created_at: chrono::Utc::now().timestamp_millis().cast_unsigned(),
                 backup_type: BackupType::Incremental,
                 start_offset: self.last_segment_offset,
                 document_count,
@@ -578,18 +569,8 @@ impl BackupManager {
     pub fn cleanup_after_restore(&mut self, restored_backup_id: &str) -> Result<(), BackupError> {
         let restored_manifest = self.load_manifest(restored_backup_id)?;
 
-        // Collect every backup on disk.
-        let all_manifests: Vec<BackupManifest> = fs::read_dir(&self.backup_dir)?
-            .filter_map(Result::ok)
-            .filter_map(|e| {
-                let manifest_path = e.path().join(&self.shard_name).join("manifest.json");
-                let text = fs::read_to_string(&manifest_path).ok()?;
-                let mut buf = text.into_bytes();
-                simd_json::from_slice(&mut buf).ok()
-            })
-            .collect();
-        // Delete any incremental whose start_offset is >= the restored point.
-        // These were built on state that no longer exists after the restore.
+        let all_manifests = self.list_backups()?;
+      
         for manifest in all_manifests {
             if manifest.backup_type == BackupType::Incremental
                 && manifest.start_offset >= restored_manifest.last_backup_offset
@@ -617,36 +598,9 @@ impl BackupManager {
     }
     #[timed(backup)]
     pub fn list_backups(&self) -> Result<Vec<BackupManifest>, BackupError> {
-        let mut all: Vec<BackupManifest> = fs::read_dir(&self.backup_dir)?
-            .filter_map(Result::ok)
-            .filter_map(|e| {
-                let text =
-                    fs::read_to_string(e.path().join(&self.shard_name).join("manifest.json"))
-                        .ok()?;
-                let mut buf = text.into_bytes();
-                simd_json::from_slice(&mut buf).ok()
-            })
-            .collect();
-        all.sort_by_key(|m| m.created_at);
-        Ok(all)
+        Ok(read_shard_manifests(&self.backup_dir, &self.shard_name)?)
     }
-    #[timed(backup)]
-    pub fn delete_backups_old(&self, cutoff: SystemTime) -> Result<(), BackupError> {
-        let cutoff_ms = u64::try_from(
-            cutoff
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis(),
-        )
-        .unwrap_or(u64::MAX);
 
-        for backup in self.list_backups()? {
-            if backup.created_at < cutoff_ms {
-                fs::remove_dir_all(self.shard_backup_path(&backup.backup_id))?;
-            }
-        }
-        Ok(())
-    }
     //when segments rewritten
     pub fn require_full_backup(&mut self) -> Result<(), BackupError> {
         self.last_backup_id = None;
@@ -806,4 +760,21 @@ fn write_manifest_atomic(backup_path: &Path, manifest: &BackupManifest) -> Resul
     fs::rename(&tmp, &dst)?;
     sync_dir(backup_path)?; // the rename itself
     Ok(())
+}
+/// Every backup manifest of one shard, oldest first. Folders without a readable manifest
+/// are skipped.
+pub fn read_shard_manifests(
+    backup_dir: &Path,
+    shard_name: &str,
+) -> io::Result<Vec<BackupManifest>> {
+    let mut manifests: Vec<BackupManifest> = fs::read_dir(backup_dir)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let manifest_path = entry.path().join(shard_name).join("manifest.json");
+            let mut bytes = fs::read(manifest_path).ok()?;
+            simd_json::from_slice(&mut bytes).ok()
+        })
+        .collect();
+    manifests.sort_by_key(|manifest| manifest.created_at);
+    Ok(manifests)
 }

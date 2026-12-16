@@ -10,10 +10,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime};
-use std::{fs, io};
+use std::time::Duration;
+use std::io;
 
-use core_backup::backup::BackupManifest;
+use core_backup::backup::{BackupManifest, read_shard_manifests};
 use core_index::analyzer::Analyzer;
 use core_index::fuzzy::{FuzzyExpansion, FuzzySpec};
 use core_index::lsm::IndexSnapshot;
@@ -179,10 +179,7 @@ pub enum ShardCmd {
         backup_id: String,
         resp: oneshot::Sender<Result<(), CorelamoError>>,
     },
-    DeleteBackupAuto {
-        cutoff: SystemTime,
-        resp: oneshot::Sender<Result<(), CorelamoError>>,
-    },
+
     PlanSegmentCompaction {
         dead_ratio_threshold: f64,
         reply: Sender<io::Result<Option<SegmentCompactionJob>>>,
@@ -1007,6 +1004,7 @@ impl ShardHandle {
         })
         .await?
     }
+  
     #[timed(backup)]
     pub fn list_backups(&self) -> Result<Vec<BackupManifest>, CorelamoError> {
         let backup_dir = self
@@ -1024,18 +1022,8 @@ impl ShardHandle {
             .and_then(|n| n.to_str())
             .ok_or_else(|| CorelamoError::Internal("invalid shard root path".into()))?;
 
-        let mut all: Vec<BackupManifest> = fs::read_dir(&backup_dir)
-            .map_err(|e| CorelamoError::Internal(e.to_string()))?
-            .filter_map(Result::ok)
-            .filter_map(|e| {
-                let text =
-                    fs::read_to_string(e.path().join(shard_name).join("manifest.json")).ok()?;
-                let mut buf = text.into_bytes();
-                simd_json::from_slice(&mut buf).ok()
-            })
-            .collect();
-        all.sort_by_key(|m| m.created_at);
-        Ok(all)
+        read_shard_manifests(&backup_dir, shard_name)
+            .map_err(|e| CorelamoError::Internal(e.to_string()))
     }
     #[timed(backup)]
     pub async fn backup_incremental(
@@ -1065,12 +1053,6 @@ impl ShardHandle {
             resp,
         })
         .await?
-    }
-
-    #[timed(backup)]
-    pub async fn delete_backups_old(&self, cutoff: SystemTime) -> Result<(), CorelamoError> {
-        self.call(|resp| ShardCmd::DeleteBackupAuto { cutoff, resp })
-            .await?
     }
 
     #[timed(restore)]
@@ -1349,11 +1331,6 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared: &Arc<SharedShardStat
             } => {
                 drop(resp.send(shard.delete_backup(&backup_id, user)));
             }
-
-            ShardCmd::DeleteBackupAuto { cutoff, resp } => {
-                drop(resp.send(shard.delete_backups_old(cutoff)));
-            }
-
             ShardCmd::PlanSegmentCompaction {
                 dead_ratio_threshold,
                 reply,

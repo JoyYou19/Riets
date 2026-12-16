@@ -303,35 +303,17 @@ pub struct DocLocation {
 
 impl BinaryDocumentStore {
     #[timed(database_lifecycle)]
-    #[timed(database_lifecycle)]
     pub fn open(path: impl AsRef<Path>, doc_cache_budget_bytes: u64) -> io::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        let segment_ids = Self::prepare_dir(&path)?;
-        // provisional: replaced by `begin_appending` once the load knows which files are append segments
-        let current_segment = segment_ids.last().copied().unwrap_or(0);
-        let next_segment_id = segment_ids
-            .iter()
-            .max()
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(1);
-        let store = Self {
+        let docs = Cache::builder()
+            .weigher(doc_cache_weigher)
+            .max_capacity(doc_cache_budget_bytes)
+            .build();
+        Self::open_with_maps(
             path,
-            current_segment: AtomicU32::new(current_segment),
-            docs: Cache::builder()
-                .weigher(doc_cache_weigher)
-                .max_capacity(doc_cache_budget_bytes)
-                .build(),
-            internal_to_external: Arc::new(DashMap::new()),
-            locations: Arc::new(DashMap::new()),
-            next_segment_id: AtomicU32::new(next_segment_id),
-            unsynced_from: AtomicU32::new(current_segment),
-            highest_id: AtomicU64::new(0),
-        };
-
-        store.load()?;
-        store.begin_appending()?;
-        Ok(store)
+            docs,
+            Arc::new(DashMap::new()),
+            Arc::new(DashMap::new()),
+        )
     }
 
     /// Creates the directory and the first segment when there is none; returns the segment ids.

@@ -17,12 +17,9 @@ use std::{
 
 use core_embed::{Embedder, ModelRegistry};
 use core_index::{
-    background::background_pool,
-    lsm::{
-        compaction::{CompactionConfig, run_compaction_cycle},
-        index_worker::{IndexCommand, ReindexProgress},
-    },
-    vector::{GraphBuildParams, build_graph_file, hnsw_file_path},
+    background::background_pool, lsm::{
+        compaction::{CompactionConfig, run_compaction_cycle}, index_worker::{IndexCommand, ReindexProgress, ask},
+    }, vector::{GraphBuildParams, build_graph_file, hnsw_file_path},
 };
 use core_protocol::errors::CorelamoError;
 use core_storage::binary_store::run_segment_compaction;
@@ -538,22 +535,14 @@ impl BackgroundLoop {
         if total > 0 && missing.saturating_mul(compaction.size_ratio.max(1)) < total {
             return Ok(false);
         }
-        let (reply, rx) = std::sync::mpsc::channel();
-        self.config
-            .index
-            .send(IndexCommand::Settling {
+        ask(
+            &self.config.index,
+            |reply| IndexCommand::Settling {
                 config: compaction,
                 reply,
-            })
-            .map_err(|_stopped| {
-                io::Error::new(io::ErrorKind::BrokenPipe, "index worker stopped")
-            })?;
-        rx.recv().map_err(|_dropped| {
-            io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "index worker dropped settling reply",
-            )
-        })
+            },
+            "index worker dropped settling reply",
+        )
     }
 
     fn measure(&mut self, vector_id: &str, dims: usize) {

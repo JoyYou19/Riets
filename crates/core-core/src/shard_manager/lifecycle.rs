@@ -249,63 +249,22 @@ impl ShardManager {
         *self.policy.write() = Arc::new(policy.clone());
         *self.options.write() = options.clone();
 
-        let mut set = JoinSet::new();
-        for h in &self.shards {
-            let handle = h.clone();
+        self.on_every_shard(|_, shard| {
             let (policy, options) = (policy.clone(), options.clone());
-            set.spawn(async move { handle.start(policy, options).await });
-        }
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    first_err.get_or_insert(e);
-                }
-                Err(je) => {
-                    first_err.get_or_insert_with(|| {
-                        CorelamoError::Internal(format!("shard task panicked: {je}"))
-                    });
-                }
-            }
-        }
-        if let Some(error) = first_err {
-            return Err(error);
-        }
+            async move { shard.start(policy, options).await }
+        })
+        .await?;
         self.rebuild_graph().await
     }
 
     #[timed(database_lifecycle)]
     pub async fn stop(&self) -> Result<(), CorelamoError> {
-        let mut set = JoinSet::new();
-        for h in &self.shards {
-            let handle = h.clone();
-            set.spawn(async move { handle.stop().await });
-        }
-        // fewer WAL records to replay on the next start; the WAL is complete either way
-        let snapshot_result = self.snapshot_graph().await;
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        match first_err {
-            Some(e) => Err(e),
-            None => snapshot_result.map(|_written| ()),
-        }
+        let (stopped, snapshot_result) = tokio::join!(
+            self.on_every_shard(|_, shard| async move { shard.stop().await }),
+            self.snapshot_graph(),
+        );
+        stopped?;
+        snapshot_result.map(|_written| ())
     }
 
     #[timed(database_lifecycle)]
@@ -372,7 +331,7 @@ impl ShardManager {
 
     #[timed(database_lifecycle)]
     pub async fn clear_all(&self) -> Result<(), CorelamoError> {
-        let mut set = JoinSet::new();
+
         let all_fields = AllFields::new();
         all_fields.save(&self.root)?;
         *self.all_fields.write() = all_fields;
@@ -382,33 +341,9 @@ impl ShardManager {
             self.graph_journal.clear()?;
             *graph = GraphStore::new();
         }
-        for h in &self.shards {
-            let handle = h.clone();
-            set.spawn(async move { handle.clear().await });
-        }
-
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        self.on_every_shard(|_, shard| async move { shard.clear().await })
+            .await?;
+        Ok(())
     }
 
     // --- logs ---

@@ -9,7 +9,7 @@ use core_index::{
     document::IndexPolicy,
     lsm::{
         LsmIndex,
-        index_worker::{IndexCommand, IndexingStats, ReindexProgress, ReindexingStats},
+        index_worker::{IndexingStats, ReindexProgress, ReindexingStats},
     },
     search::SearchIndex,
     types::{ARRAY_ROW_FLAG, DocId, ShardId},
@@ -28,8 +28,8 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
-    time::{Duration, Instant, SystemTime},
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -483,18 +483,9 @@ impl ShardDb {
             .iter()
             .map(|entry| entry.value().internal_id)
             .collect();
-        let sender = db.index_sender();
-        let (reply, rx) = mpsc::channel();
-        sender
-            .send(IndexCommand::DiskSegments { reply })
-            .map_err(|_stop| {
-                CorelamoError::Internal("index worker stopped during recovery".into())
-            })?;
-        let segments = rx
-            .recv()
-            .map_err(|_drop| {
-                CorelamoError::Internal("index worker dropped the segment list".into())
-            })?
+        let segments = db
+            .index_worker()
+            .disk_segment_paths()
             .map_err(|e| CorelamoError::Internal(format!("listing segments failed: {e}")))?;
         let snapshot = self.shared.snapshot.get();
         let mut stale: HashSet<DocId> = HashSet::new();
@@ -511,18 +502,8 @@ impl ShardDb {
             }
         }
         if !stale.is_empty() {
-            let (ack, acked) = mpsc::channel();
-            sender
-                .send(IndexCommand::DeleteDocuments {
-                    doc_ids: stale.iter().copied().collect(),
-                    ack: Some(ack),
-                })
-                .map_err(|_stop| {
-                    CorelamoError::Internal("index worker stopped during recovery".into())
-                })?;
-            acked
-                .recv()
-                .map_err(|_drop| CorelamoError::Internal("index worker dropped a delete".into()))?
+            db.index_worker()
+                .delete_documents_wait(stale.iter().copied().collect())
                 .map_err(|e| {
                     CorelamoError::Internal(format!("removing stale entries failed: {e}"))
                 })?;
@@ -1607,13 +1588,7 @@ impl ShardDb {
         info!(self.log, "backup deleted"; "Backup id" => backup_id, "Deleted" => ?deleted, "User" => user);
         Ok(())
     }
-    #[timed(backup)]
-    pub fn delete_backups_old(&self, cutoff: SystemTime) -> Result<(), CorelamoError> {
-        self.backup
-            .delete_backups_old(cutoff)
-            .map_err(|e| CorelamoError::Internal(e.to_string()))?;
-        Ok(())
-    }
+
     /// Deletes the index, the document store and the maps file, and any reindex leftovers.
     fn remove_data_files(&self) -> io::Result<()> {
         for dir in ["index", "documents", "index.new", "index.old"] {

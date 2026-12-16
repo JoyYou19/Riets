@@ -11,7 +11,6 @@ use core_protocol::errors::CorelamoError;
 use core_query::dictionary::DictionaryDocument;
 use core_timing::timed;
 use crossbeam_channel::bounded;
-use tokio::task::JoinSet;
 
 use crate::DatabaseOptions;
 use crate::shard_worker::ShardCmd;
@@ -36,35 +35,15 @@ impl ShardManager {
         }
         policy.resolve(&self.root)?;
 
-        let mut set = JoinSet::new();
-        for h in &self.shards {
-            let handle = h.clone();
-            let p = policy.clone();
-            let user = user.clone();
-            set.spawn(async move { handle.set_policy(p, user).await });
-        }
-
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        let failure = match first_err {
-            Some(e) => Some(e),
-            None => policy.save(&self.root).err().map(CorelamoError::from),
+        let applied = self
+            .on_every_shard(|_, shard| {
+                let (policy, user) = (policy.clone(), user.clone());
+                async move { shard.set_policy(policy, user).await }
+            })
+            .await;
+        let failure = match applied {
+            Ok(_) => policy.save(&self.root).err().map(CorelamoError::from),
+            Err(error) => Some(error),
         };
         if let Some(e) = failure {
             for handle in &self.shards {
@@ -101,38 +80,18 @@ impl ShardManager {
             .validate()
             .map_err(CorelamoError::InvalidData)?;
 
-        let mut set = JoinSet::new();
-        for h in &self.shards {
-            let handle = h.clone();
-            let opt = options.clone();
-            let user = user.clone();
-            set.spawn(async move { handle.set_config(opt, user).await });
-        }
-
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        let failure = match first_err {
-            Some(e) => Some(e),
-            None => options
+        let applied = self
+            .on_every_shard(|_, shard| {
+                let (options, user) = (options.clone(), user.clone());
+                async move { shard.set_config(options, user).await }
+            })
+            .await;
+        let failure = match applied {
+            Ok(_) => options
                 .save_to_file(&self.root)
                 .err()
                 .map(CorelamoError::from),
+            Err(error) => Some(error),
         };
 
         if let Some(e) = failure {

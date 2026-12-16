@@ -159,8 +159,14 @@ pub struct SearchDocumentHit {
 impl<S: DocumentStore> SearchDatabase<S> {
     #[timed(database_lifecycle)]
     pub fn new(store: S, index: LsmIndex, analyzer: Analyzer) -> io::Result<Self> {
-        Self::with_policy(store, index, analyzer, IndexPolicy::default_document())
-    }
+    Self::with_shard_policy(
+        store,
+        index,
+        analyzer,
+        IndexPolicy::default_document(),
+        ShardId(0),
+    )
+}
 
     pub const fn store(&self) -> &S {
         &self.store
@@ -206,53 +212,22 @@ impl<S: DocumentStore> SearchDatabase<S> {
         Ok(())
     }
 
-    // WARN: This is old, must be changed, backwards compatibility here is 0
-    #[timed(database_lifecycle)]
-    pub fn with_policy(
-        store: S,
-        index: LsmIndex,
-        analyzer: Analyzer,
-        policy: IndexPolicy,
-    ) -> io::Result<Self> {
-        Self::with_shard_policy(store, index, analyzer, policy, ShardId(0))
-    }
-
-    /* Each shard must receive a distinct shardId
-    The shard allocates only local sequences and packs them into globally unique document IDs.*/
-    #[timed(database_lifecycle)]
-    pub fn with_shard_policy(
-        store: S,
-        index: LsmIndex,
-        analyzer: Analyzer,
-        policy: IndexPolicy,
-        shard_id: ShardId,
-    ) -> io::Result<Self> {
-        let next_local_id = next_local_id_for_shard(&store, &index, shard_id)?;
-        let next_array_row = ArrayRowId::from_raw(
-            index
-                .max_array_row()
-                .raw()
-                .saturating_add(1)
-                .max(ARRAY_ROW_FLAG),
-        );
-
-        let snapshot = SharedIndexSnapshot::empty();
-        let index_worker = IndexWorker::start(index, analyzer, snapshot)?;
-
-        let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
-
-        Ok(Self {
-            store,
-            index_worker,
-            analyzer_set,
-            policy,
-            shard_id,
-            next_local_id,
-            array_row_allocator: ArrayRowAllocator::starting_at(next_array_row),
-            index_in_flight: VecDeque::new(),
-            retired_ids: VecDeque::new(),
-        })
-    }
+   pub fn with_shard_policy(
+    store: S,
+    index: LsmIndex,
+    analyzer: Analyzer,
+    policy: IndexPolicy,
+    shard_id: ShardId,
+) -> io::Result<Self> {
+    Self::with_shard_policy_and_snapshot(
+        store,
+        index,
+        analyzer,
+        policy,
+        shard_id,
+        SharedIndexSnapshot::empty(),
+    )
+}
 
     #[timed(database_lifecycle)]
     pub fn with_shard_policy_and_snapshot(
@@ -510,7 +485,7 @@ impl<S: DocumentStore> SearchDatabase<S> {
         // Store first: a durable index segment must never reference undurable sources.
         self.store.sync()?;
         let mut acks = std::mem::take(&mut self.index_in_flight);
-        match self.index_worker.flush_deferred() {
+        match self.index_worker.flush() {
             Ok(flush) => acks.push_back(flush),
             Err(e) => {
                 self.index_in_flight = acks;

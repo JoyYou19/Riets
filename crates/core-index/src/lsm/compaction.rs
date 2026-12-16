@@ -6,7 +6,7 @@ use crate::{
         writer::{MergeSource, write_merged_segment},
     },
     document::indexed::BoolField,
-    lsm::index_worker::IndexCommand,
+    lsm::index_worker::{IndexCommand, ask},
     numeric_values::{NumericFields, NumericPoints, unpack},
     posting::DeleteSet,
     segment::{ImmutableSegment, SegmentHandle},
@@ -319,14 +319,11 @@ pub fn run_compaction_cycle(
     stop: &AtomicBool,
     log: &slog::Logger,
 ) -> io::Result<bool> {
-    let (reply, plan_rx) = std::sync::mpsc::channel();
-    sender
-        .send(IndexCommand::PlanCompaction { config, reply })
-        .map_err(|_err| broken_pipe("index worker stopped"))?;
-
-    let Some(job) = plan_rx
-        .recv()
-        .map_err(|_err| broken_pipe("index worker dropped compaction plan reply"))??
+    let Some(job) = ask(
+        sender,
+        |reply| IndexCommand::PlanCompaction { config, reply },
+        "index worker dropped compaction plan reply",
+    )?
     else {
         return Ok(false);
     };
@@ -352,16 +349,14 @@ pub fn run_compaction_cycle(
         }
     };
 
-    let (ack, install_rx) = std::sync::mpsc::channel();
-    sender
-        .send(IndexCommand::InstallCompaction {
+    ask(
+        sender,
+        |ack| IndexCommand::InstallCompaction {
             completed,
             ack: Some(ack),
-        })
-        .map_err(|_err| broken_pipe("index worker stopped"))?;
-    let () = install_rx
-        .recv()
-        .map_err(|_err| broken_pipe("index worker dropped install acknowledgement"))??;
+        },
+        "index worker dropped install acknowledgement",
+    )?;
 
     Ok(true)
 }
@@ -377,9 +372,7 @@ pub fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
     }
 }
 
-fn broken_pipe(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, message)
-}
+
 fn interrupted() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "compaction stopped")
 }
