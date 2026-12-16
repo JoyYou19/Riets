@@ -10,6 +10,7 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
+    array_rows::RowTable,
     disk::{reader::DiskSegment, writer::write_segment},
     fuzzy::{FuzzyExpansion, FuzzyOptions},
     lsm::{
@@ -186,6 +187,21 @@ impl SearchIndex for LsmIndex {
 
     fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap {
         self.snapshot().resolve_array_rows(rows)
+    }
+    fn row_tables(&self) -> Vec<RowTable<'_>> {
+        let mut tables = self.mem.row_tables();
+        for generation in &self.generations {
+            tables.extend(generation.row_tables());
+        }
+        for flush in &self.flush_queue.pending {
+            for generation in flush.generations.iter() {
+                tables.extend(generation.row_tables());
+            }
+        }
+        for segment in self.query_segments.iter() {
+            tables.extend(segment.row_tables());
+        }
+        tables
     }
 
     fn element_index_of_row(&self, row: ArrayRowId) -> Option<u32> {

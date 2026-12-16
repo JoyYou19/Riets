@@ -5,14 +5,14 @@ use crate::{scorer::BoxScorer, wand::FormRef};
 
 pub mod and;
 pub mod or;
+pub mod row;
 pub mod synonym;
 pub mod term;
-
 pub(crate) use and::AndScorer;
 pub(crate) use or::OrScorer;
+pub(crate) use row::RowScorer;
 pub(crate) use synonym::SynonymScorer;
 pub(crate) use term::TermScorer;
-
 // Builds a clause scorer: its forms as `TermScorer`s, the best one per field winning.
 pub(crate) fn clause_scorer<'a, S: SearchStats>(
     stats: &S,

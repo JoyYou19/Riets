@@ -91,6 +91,10 @@ impl ArrayRowIndex {
             self.base.raw() + self.row_to_doc.len() as u64,
             "array rows must be pushed in allocation order"
         );
+        debug_assert!(
+            self.row_to_doc.last().is_none_or(|&last| last <= doc),
+            "array rows must be pushed in document order"
+        );
         self.row_to_doc.push(doc);
         self.parent_row.push(parent.unwrap_or(NO_PARENT_ROW));
         self.element_index.push(element_index);
@@ -173,10 +177,58 @@ impl ArrayRowIndex {
     pub fn array_xpath(&self) -> &[XPathId] {
         &self.array_xpath
     }
+    #[must_use]
+    pub fn table(&self) -> RowTable<'_> {
+        RowTable {
+            base: self.base,
+            documents: &self.row_to_doc,
+        }
+    }
 }
 
 impl Default for ArrayRowIndex {
     fn default() -> Self {
         Self::new(ArrayRowId(0))
+    }
+}
+/// The rows of one segment: row `base + i` belongs to `documents[i]`.
+#[derive(Debug, Clone, Copy)]
+pub struct RowTable<'a> {
+    base: ArrayRowId,
+    documents: &'a [DocId],
+}
+
+/// The rows of every segment, in row order. Both row ids and their documents ascend.
+#[derive(Debug)]
+pub struct RowMap<'a> {
+    tables: Vec<RowTable<'a>>,
+}
+
+impl<'a> RowMap<'a> {
+    #[must_use]
+    pub fn new(mut tables: Vec<RowTable<'a>>) -> Self {
+        tables.retain(|table| !table.documents.is_empty());
+        tables.sort_unstable_by_key(|table| table.base);
+        Self { tables }
+    }
+
+    /// The document that owns `row`.
+    #[must_use]
+    pub fn doc_of(&self, row: u64) -> Option<DocId> {
+        let after = self.tables.partition_point(|table| table.base.raw() <= row);
+        let table = self.tables.get(after.checked_sub(1)?)?;
+        let offset = usize::try_from(row - table.base.raw()).ok()?;
+        table.documents.get(offset).copied()
+    }
+
+    /// The first row of `doc`, or of the next document that has rows.
+    #[must_use]
+    pub fn first_row_from(&self, doc: DocId) -> Option<u64> {
+        let at = self
+            .tables
+            .partition_point(|table| table.documents.last().is_some_and(|&last| last < doc));
+        let table = self.tables.get(at)?;
+        let offset = table.documents.partition_point(|&owner| owner < doc);
+        Some(table.base.raw() + offset as u64)
     }
 }

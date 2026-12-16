@@ -61,10 +61,11 @@ pub(crate) fn bucket_index(epoch_millis: i64, unit: CalendarUnit, time_zone: Tz)
 
 /// The label of a bucket: "2025-03-14", "2025-03-10" (the week's Monday), "2025-03", "2025-Q1", "2025".
 pub(crate) fn bucket_label(bucket_index: i64, unit: CalendarUnit) -> String {
-   
     match unit {
-         CalendarUnit::Day | CalendarUnit::Week => bucket_first_day(bucket_index, unit)
-            .map_or_else(|| bucket_index.to_string(), |date| date.format("%Y-%m-%d").to_string()),
+        CalendarUnit::Day | CalendarUnit::Week => bucket_first_day(bucket_index, unit).map_or_else(
+            || bucket_index.to_string(),
+            |date| date.format("%Y-%m-%d").to_string(),
+        ),
         CalendarUnit::Month => format!(
             "{:04}-{:02}",
             bucket_index.div_euclid(12),
@@ -80,7 +81,9 @@ pub(crate) fn bucket_label(bucket_index: i64, unit: CalendarUnit) -> String {
 }
 pub(crate) fn bucket_first_day(bucket_index: i64, unit: CalendarUnit) -> Option<NaiveDate> {
     let day_from_epoch = |days_since_epoch: i64| {
-        NaiveDate::from_num_days_from_ce_opt(i32::try_from(days_since_epoch).ok()? + UNIX_EPOCH_DAYS_FROM_CE)
+        NaiveDate::from_num_days_from_ce_opt(
+            i32::try_from(days_since_epoch).ok()? + UNIX_EPOCH_DAYS_FROM_CE,
+        )
     };
     let first_of_month = |month_number: i64| {
         NaiveDate::from_ymd_opt(
@@ -105,7 +108,10 @@ pub(crate) struct CalendarShift {
 }
 
 impl CalendarShift {
-    pub(crate) const ONE_YEAR: Self = Self { months: 12, days: 0 };
+    pub(crate) const ONE_YEAR: Self = Self {
+        months: 12,
+        days: 0,
+    };
 
     /// One bucket of `unit`: from a bucket to the one after it.
     pub(crate) const fn one_bucket(unit: CalendarUnit) -> Self {
@@ -114,12 +120,18 @@ impl CalendarShift {
             CalendarUnit::Week => Self { months: 0, days: 7 },
             CalendarUnit::Month => Self { months: 1, days: 0 },
             CalendarUnit::Quarter => Self { months: 3, days: 0 },
-            CalendarUnit::Year => Self { months: 12, days: 0 },
+            CalendarUnit::Year => Self {
+                months: 12,
+                days: 0,
+            },
         }
     }
 
     pub(crate) const fn backwards(self) -> Self {
-        Self { months: -self.months, days: -self.days }
+        Self {
+            months: -self.months,
+            days: -self.days,
+        }
     }
 }
 
@@ -145,12 +157,20 @@ fn local_epoch_millis(local: NaiveDateTime, time_zone: Tz) -> Option<i64> {
     time_zone
         .from_local_datetime(&local)
         .earliest()
-        .or_else(|| time_zone.from_local_datetime(&(local + TimeDelta::hours(1))).earliest())
+        .or_else(|| {
+            time_zone
+                .from_local_datetime(&(local + TimeDelta::hours(1)))
+                .earliest()
+        })
         .map(|moment| moment.timestamp_millis())
 }
 /// The date of a moment in `time_zone`.
 pub(crate) fn local_date(epoch_millis: i64, time_zone: Tz) -> Option<NaiveDate> {
-    Some(DateTime::from_timestamp_millis(epoch_millis)?.with_timezone(&time_zone).date_naive())
+    Some(
+        DateTime::from_timestamp_millis(epoch_millis)?
+            .with_timezone(&time_zone)
+            .date_naive(),
+    )
 }
 
 /// Local midnight at the start of `date`, in epoch milliseconds.
@@ -160,7 +180,11 @@ pub(crate) fn local_midnight_millis(date: NaiveDate, time_zone: Tz) -> Option<i6
 
 /// The year / quarter / month a date belongs to, as one number: consecutive periods have
 /// consecutive numbers. Years and quarters start in `fiscal_year_start_month` (1 = January).
-pub(crate) fn period_index(date: NaiveDate, period: CalendarPeriod, fiscal_year_start_month: u32) -> i64 {
+pub(crate) fn period_index(
+    date: NaiveDate,
+    period: CalendarPeriod,
+    fiscal_year_start_month: u32,
+) -> i64 {
     let month_number = i64::from(date.year()) * 12 + i64::from(date.month0());
     let fiscal_month_number = month_number - i64::from(fiscal_year_start_month - 1);
     match period {
@@ -171,7 +195,11 @@ pub(crate) fn period_index(date: NaiveDate, period: CalendarPeriod, fiscal_year_
 }
 
 /// The first day of the period a date belongs to.
-pub(crate) fn period_first_day(date: NaiveDate, period: CalendarPeriod, fiscal_year_start_month: u32) -> Option<NaiveDate> {
+pub(crate) fn period_first_day(
+    date: NaiveDate,
+    period: CalendarPeriod,
+    fiscal_year_start_month: u32,
+) -> Option<NaiveDate> {
     let index = period_index(date, period, fiscal_year_start_month);
     let first_month_number = match period {
         CalendarPeriod::Year => index * 12 + i64::from(fiscal_year_start_month - 1),

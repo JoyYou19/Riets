@@ -303,7 +303,7 @@ pub fn order_blended(
     //          }
     //         relevance + field
     //     }).zip(items.drain(..)).collect();
-    
+
     scored.sort_unstable_by(|(a_blend, (a, _)), (b_blend, (b, _))| {
         b_blend
             .total_cmp(a_blend)

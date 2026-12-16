@@ -263,7 +263,10 @@ impl MeasureTotals {
                         .map_or(MeasureValue::Empty, |(_, value)| {
                             MeasureValue::Number(value)
                         }),
-                        (MeasureSpec::Median(_) | MeasureSpec::Percentile(_), MeasureSource::KeptValues(list)) => {
+                    (
+                        MeasureSpec::Median(_) | MeasureSpec::Percentile(_),
+                        MeasureSource::KeptValues(list),
+                    ) => {
                         let percent = match &planned_measure.spec {
                             MeasureSpec::Percentile(PercentileSpec { percent, .. }) => *percent,
                             _ => 50.0,

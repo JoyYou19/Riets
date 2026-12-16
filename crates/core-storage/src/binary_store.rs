@@ -173,7 +173,7 @@ impl StoreSnapshot {
             .iter()
             .map(|entry| (entry.key().clone(), *entry.value()))
             .collect();
-        entries.sort_unstable_by_key(|(_, location)| (location.segment, location.offset));
+        entries.sort_unstable_by_key(|(_, location)| location.internal_id);
         Self {
             dir,
             entries,

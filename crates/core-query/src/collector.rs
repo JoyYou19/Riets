@@ -370,10 +370,17 @@ pub(crate) fn collect_all<S: Scorer + ?Sized>(
 ) -> Vec<WandHit> {
     let mut heap = BinaryHeap::<HeapHit>::with_capacity(k + 1);
     while let Some(doc) = scorer.doc() {
-        if restrict.is_none_or(|docs| docs.contains(doc)) {
-            let score = scorer.score(stats, doc);
-            push_top_k(&mut heap, doc, score, score, 1, k);
+        if let Some(allowed) = restrict
+            && !allowed.contains(doc)
+        {
+            let Some(next) = next_allowed(allowed, doc) else {
+                break;
+            };
+            scorer.advance_to(next);
+            continue;
         }
+        let score = scorer.score(stats, doc);
+        push_top_k(&mut heap, doc, score, score, 1, k);
         scorer.next();
     }
     finish_heap(heap)

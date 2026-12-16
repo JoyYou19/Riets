@@ -101,11 +101,9 @@ impl Embedder {
     /// A free bulk model copy if there is one, otherwise waits for the first.
     pub fn lease(&self) -> io::Result<EmbedLease<'_>> {
         if let Some(lease) = self.try_lease()? {
-            
             return Ok(lease);
-        
         }
-        
+
         let first = self
             .bulk
             .first()

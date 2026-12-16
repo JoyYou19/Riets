@@ -14,7 +14,7 @@ use memmap2::Mmap;
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::{ArrayRowIndex, NO_PARENT_ROW},
+    array_rows::{ArrayRowIndex, NO_PARENT_ROW, RowTable},
     bkd::{Bkd, Slots},
     disk::{
         SegmentBytes,
@@ -340,7 +340,9 @@ impl SearchIndex for DiskSegment {
             .filter_map(|raw| self.array_row_index.doc_of(ArrayRowId::from_raw(raw)))
             .collect()
     }
-
+    fn row_tables(&self) -> Vec<RowTable<'_>> {
+        vec![self.array_row_index.table()]
+    }
     fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {
         self.array_row_index.parent_of(row)
     }

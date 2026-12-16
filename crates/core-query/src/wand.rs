@@ -79,7 +79,7 @@ fn block_skip_target(
             block_bound = block_bound.saturating_add(term.upper_bound);
             continue;
         };
-       let &(_, _, avg_doc_len) = field_stats.get(term.field)?;
+        let &(_, _, avg_doc_len) = field_stats.get(term.field)?;
         block_bound = block_bound.saturating_add(bm25_score_scaled(
             entry.max_tf,
             entry.max_weight,
@@ -126,7 +126,7 @@ fn score_pivot<S: SearchStats>(
             term.cursor.weight(),
             doc_len,
             avg_doc_len,
-           term.idf,
+            term.idf,
         ));
         matched_terms += 1;
     }
@@ -261,7 +261,7 @@ pub fn wand_top_k_multi_field<'a, S: SearchStats>(
 /// The terms of one field that must all occur in the same document, advanced in step.
 struct FieldConjunction<'a> {
     xpath: XPathId,
-   
+
     avg_doc_len: f64,
     terms: Vec<WandTerm<'a>>,
     started: bool,
@@ -277,7 +277,7 @@ impl<'a> FieldConjunction<'a> {
         let doc_count = stats.doc_count(field.xpath);
         Some(Self {
             xpath: field.xpath,
-           
+
             avg_doc_len: stats.avg_doc_len(field.xpath),
             terms: field
                 .terms

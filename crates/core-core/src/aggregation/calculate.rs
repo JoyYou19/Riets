@@ -219,7 +219,7 @@ enum Callable {
     Formula(Function),
     Window(WindowName),
     Time(TimeName),
-    Growth
+    Growth,
 }
 
 const FUNCTIONS: [(&str, Callable); 20] = [
@@ -405,7 +405,7 @@ impl<'text> Parser<'text> {
             Callable::Formula(function) => formula_call(name, function, arguments),
             Callable::Window(window_name) => window_call(name, window_name, arguments),
             Callable::Time(time_name) => time_call(name, time_name, arguments),
-            Callable::Growth => growth_call(name,arguments)
+            Callable::Growth => growth_call(name, arguments),
         }
     }
 }
@@ -521,9 +521,8 @@ impl CalculationCompiler<'_> {
                 for argument in arguments {
                     self.compile(argument, steps)?;
                 }
-               
-                    steps.push(function_step(*function, arguments.len()));
-                
+
+                steps.push(function_step(*function, arguments.len()));
             }
             Expression::Window {
                 function,
@@ -1248,11 +1247,26 @@ fn time_call(
 fn growth_call(name: &str, arguments: Vec<Argument>) -> Result<Expression, String> {
     let (formulas, level) = values_and_level(name, arguments)?;
     if let Some(level_name) = level {
-        return Err(format!("{name}() doesn't take a level name ('{level_name}')"));
+        return Err(format!(
+            "{name}() doesn't take a level name ('{level_name}')"
+        ));
     }
-    let [current, previous]: [Expression; 2] = formulas.try_into().map_err(|_wrong_count: Vec<Expression>| {
-        format!("{name}() takes 2 values, e.g. growth(revenue, same_period_last_year(revenue))")
-    })?;
-    let change = Expression::Binary(CalcStep::Subtract, Box::new(current), Box::new(previous.clone()));
-    Ok(Expression::Binary(CalcStep::Divide, Box::new(change), Box::new(previous)))
+    let [current, previous]: [Expression; 2] =
+        formulas
+            .try_into()
+            .map_err(|_wrong_count: Vec<Expression>| {
+                format!(
+                    "{name}() takes 2 values, e.g. growth(revenue, same_period_last_year(revenue))"
+                )
+            })?;
+    let change = Expression::Binary(
+        CalcStep::Subtract,
+        Box::new(current),
+        Box::new(previous.clone()),
+    );
+    Ok(Expression::Binary(
+        CalcStep::Divide,
+        Box::new(change),
+        Box::new(previous),
+    ))
 }

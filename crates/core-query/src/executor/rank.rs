@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 
 use ahash::{HashSet, HashSetExt};
 use core_index::analyzer::text_analyzer::{NAME_KEY, QUALIFIED_NAME_KEY};
+use core_index::array_rows::RowMap;
 use core_index::posting::Posting;
 use core_index::posting::cursor::TermCursor;
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
@@ -14,6 +15,7 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::ast::{PhraseTerm, Query};
+use crate::executor::retrieval::{BuiltScorer, has_scorer_tree};
 use crate::planner::{RankPlan, Tier};
 use crate::ranking::{ANY_POOL_SIZE, MAX_CLAUSES, MIN_COVERAGE, POOL_SIZE, RankedGroup, finalize};
 use crate::resolver::FieldCtx;
@@ -156,9 +158,10 @@ where
                 }
             }
             MatchMode::CrossFields => {
+                let flat_fields = ctxs.iter().all(|ctx| !ctx.row_keyed);
                 // for "any word" queries both modes score the same (each field's match adds up), so
                 // take WAND top-k instead of scoring every document that has one of the words
-                if matches!(query, Query::Wand(_) | Query::Term(_)) {
+                if flat_fields && matches!(query, Query::Wand(_) | Query::Term(_)) {
                     return self.rank_retrieve(
                         Some(query),
                         ctxs,
@@ -170,7 +173,7 @@ where
                 // fuzzy over plain fields: one clause per word, its expansions in every field, a
                 // document needing every word somewhere (the same rule `execute_scored_fuzzy`
                 // applies), walked to the top k instead of scoring every match
-                if matches!(query, Query::Fuzzy(..)) && ctxs.iter().all(|ctx| !ctx.row_keyed) {
+                if flat_fields && matches!(query, Query::Fuzzy(..)) {
                     let xpaths: Vec<XPathId> = ctxs.iter().map(|ctx| ctx.xpath).collect();
                     if let Some(hits) = self.execute_top_k_retrieval(query, &xpaths, k, restrict) {
                         return hits.into_iter().map(wand_hit_to_search_hit).collect();
@@ -178,26 +181,29 @@ where
                 }
                 // flat queries (words and synonym groups, all of them or any of them): one
                 // document at a time, instead of scoring every match and cutting to k after
-                if ctxs.iter().all(|ctx| !ctx.row_keyed)
+                if flat_fields
                     && let Some(hits) = self
                         .execute_grouped_retrieval(query, ctxs, k, restrict, true, None, None, None)
                 {
                     return hits.into_iter().map(wand_hit_to_search_hit).collect();
                 }
 
-                // nested shapes: build a scorer tree instead of scoring every match
-                if ctxs.iter().all(|ctx| !ctx.row_keyed) {
-                    let stats = self.stats();
-                    let mut leaves: Vec<LeafForms<'a>> = Vec::new();
-                    self.collect_leaves(query, ctxs, &mut leaves);
-                    let mut at = 0usize;
-                    if let Some(mut root) = self.build_scorer(query, &leaves, &mut at, &stats) {
+                // nested shapes and array fields: a scorer tree instead of scoring every match
+                let stats = self.stats();
+                let rows = RowMap::new(self.index.row_tables());
+                let mut leaves: Vec<LeafForms<'a>> = Vec::new();
+                self.collect_leaves(query, ctxs, &mut leaves);
+                let mut at = 0usize;
+                match self.build_scorer(query, ctxs, &leaves, &mut at, &rows, &stats) {
+                    BuiltScorer::Scorer(mut root) => {
                         return root
                             .top_k(&stats, k, restrict)
                             .into_iter()
                             .map(wand_hit_to_search_hit)
                             .collect();
                     }
+                    BuiltScorer::NoMatch => return Vec::new(),
+                    BuiltScorer::Unsupported => {}
                 }
                 return top_k_from_hits(self.cross_field_hits(query, ctxs, restrict), k);
             }
@@ -284,7 +290,7 @@ where
             MatchMode::CrossFields => plan.tiers.iter().find_map(|tier| match tier {
                 Tier::All(query)
                     if !(matches!(query, Query::Wand(_) | Query::Term(_))
-                        || (flat_fields && grouped_parts(query, false).is_some())) =>
+                        || has_scorer_tree(query, flat_fields)) =>
                 {
                     Some(query)
                 }
@@ -1043,19 +1049,24 @@ where
             let mut leaves: Vec<LeafForms<'a>> = Vec::new();
             self.collect_leaves(query, &[ctx], &mut leaves);
             let mut at = 0usize;
-            if let Some(mut root) = self.build_scorer(query, &leaves, &mut at, &stats) {
-                for h in root.top_k(&stats, k, restrict) {
-                    let hit = wand_hit_to_search_hit(h);
-                    by_doc
-                        .entry(hit.doc_id)
-                        .and_modify(|e| {
-                            e.score += hit.score;
-                            e.matched_terms = e.matched_terms.saturating_add(hit.matched_terms);
-                            e.distance_factor = e.distance_factor.max(hit.distance_factor);
-                        })
-                        .or_insert(hit);
+            let rows = RowMap::new(self.index.row_tables());
+            match self.build_scorer(query, &[ctx], &leaves, &mut at, &rows, &stats) {
+                BuiltScorer::Scorer(mut root) => {
+                    for h in root.top_k(&stats, k, restrict) {
+                        let hit = wand_hit_to_search_hit(h);
+                        by_doc
+                            .entry(hit.doc_id)
+                            .and_modify(|e| {
+                                e.score += hit.score;
+                                e.matched_terms = e.matched_terms.saturating_add(hit.matched_terms);
+                                e.distance_factor = e.distance_factor.max(hit.distance_factor);
+                            })
+                            .or_insert(hit);
+                    }
+                    return;
                 }
-                return;
+                BuiltScorer::NoMatch => return,
+                BuiltScorer::Unsupported => {}
             }
         }
 
