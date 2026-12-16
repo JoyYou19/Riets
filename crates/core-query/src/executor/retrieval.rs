@@ -631,6 +631,24 @@ fn empty_means_no_match(query: &Query) -> bool {
         _ => false,
     }
 }
+/// Whether `build_scorer` can handle the whole query, so nothing has to score every match.
+pub(super) fn has_scorer_tree(query: &Query, flat_fields: bool) -> bool {
+    match query {
+        Query::And(parts) | Query::Or(parts) | Query::Wand(parts) => {
+            parts.iter().all(|part| has_scorer_tree(part, flat_fields))
+        }
+        Query::Term(_) | Query::Prefix(_) | Query::Wildcard(_) | Query::Phrase(_) => true,
+        // in an array field, a form's words may be in different rows
+        Query::Synonym(forms) => {
+            grouped_parts(query, false).is_some()
+                && (flat_fields
+                    || forms
+                        .iter()
+                        .all(|form| !matches!(form.query, Query::And(_) | Query::Exact(_))))
+        }
+        _ => false,
+    }
+}
 fn additive_terms(query: &Query) -> Option<Vec<&str>> {
     match query {
         Query::Term(term) => Some(vec![term.as_str()]),

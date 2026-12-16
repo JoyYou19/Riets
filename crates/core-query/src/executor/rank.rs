@@ -15,7 +15,7 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::ast::{PhraseTerm, Query};
-use crate::executor::retrieval::BuiltScorer;
+use crate::executor::retrieval::{BuiltScorer, has_scorer_tree};
 use crate::planner::{RankPlan, Tier};
 use crate::ranking::{ANY_POOL_SIZE, MAX_CLAUSES, MIN_COVERAGE, POOL_SIZE, RankedGroup, finalize};
 use crate::resolver::FieldCtx;
@@ -290,7 +290,7 @@ where
             MatchMode::CrossFields => plan.tiers.iter().find_map(|tier| match tier {
                 Tier::All(query)
                     if !(matches!(query, Query::Wand(_) | Query::Term(_))
-                        || (flat_fields && grouped_parts(query, false).is_some())) =>
+                        || has_scorer_tree(query, flat_fields)) =>
                 {
                     Some(query)
                 }
