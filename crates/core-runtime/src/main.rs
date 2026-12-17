@@ -317,7 +317,7 @@ async fn run() -> io::Result<()> {
     //logging izmantojot slog lib
     let cli_overrides = corelamo_settings::parse_args()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let settings = corelamo_settings::load_or_init_settings(cli_overrides)?;
+    let settings = corelamo_settings::load_or_init_settings(&cli_overrides)?;
     corelamo_settings::validate_settings(&settings)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
@@ -427,7 +427,10 @@ async fn run() -> io::Result<()> {
     let state_for_shutdown = state.clone();
 
     //login
-    let public_routes = Router::new().route("/api/login", post(handlers::login_handler));
+   let public_routes = Router::new()
+    .route("/api/login", post(handlers::login_handler))
+    // anyone can reach these without an account, and a login is only a name and a password
+    .layer(DefaultBodyLimit::max(64 * 1024));
     //pec login
     //god forbid someone breaks this
     let protected_routes = Router::new()
@@ -702,7 +705,7 @@ async fn run() -> io::Result<()> {
     // kept the process alive forever; after the drain timeout the remaining ones are cut
     let mut deadline_rx = stop_rx;
     tokio::select! {
-        served = &mut server => served?,
+        served_server = &mut server => served_server?,
         () = async {
             drop(deadline_rx.wait_for(|stop| *stop).await);
             tokio::time::sleep(HTTP_DRAIN_TIMEOUT).await;

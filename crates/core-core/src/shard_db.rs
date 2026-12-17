@@ -47,14 +47,10 @@ use core_storage::{
     binary_store::{
         BinaryDocumentStore, CompletedSegmentCompaction, DEFAULT_SEGMENT_SIZE,
         SegmentCompactionJob, StoreSnapshot, save_maps,
-    },
-    document_store::{DocumentStore, StoredDocument},
-    json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node},
-    search_database::{
+    }, document_store::{DocumentStore, StoredDocument}, json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node}, search_database::{
         DeleteReport, DocumentInput, FlushTicket, IndexMode, InsertReport, ReplaceReport,
         SearchDatabase,
-    },
-    wal::{SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
+    }, wal::{MAX_ENTRY_SIZE, SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
 };
 
 use crate::embed::EmbeddingJob;
@@ -739,8 +735,15 @@ impl ShardDb {
             .map_err(|e| CorelamoError::Internal(format!("wal append failed: {e}")))
     }
     fn wal_encode_record(record: &WalRecordRef<'_>) -> Result<Vec<u8>, CorelamoError> {
-        bincode::encode_to_vec(record, bincode::config::standard())
-            .map_err(|e| CorelamoError::Internal(format!("wal encode failed: {e}")))
+        let encoded = bincode::encode_to_vec(record, bincode::config::standard())
+            .map_err(|e| CorelamoError::Internal(format!("wal encode failed: {e}")))?;
+        // checked here, before the WAL is touched: a failed append marks the shard as failed
+        if encoded.len() > MAX_ENTRY_SIZE as usize {
+            return Err(CorelamoError::InvalidData(
+                "request too large for one write, split it into smaller ones".into(),
+            ));
+        }
+        Ok(encoded)
     }
     fn wal_append_encoded(&self, encoded: &[u8]) -> Result<u64, CorelamoError> {
         self.wal

@@ -33,7 +33,7 @@ pub struct IndexSnapshot {
     /// Per field, how many deleted documents have it and their total length. Worked out on the
     /// first query that asks; a delete publishes a new snapshot, which starts empty.
     deleted_totals: DeletedTotals,
-  
+
     #[allow(
         clippy::rc_buffer,
         reason = "shared with LsmIndex, which mutates it via Arc::make_mut"
@@ -411,8 +411,10 @@ impl SearchStats for IndexSnapshot {
         if let Some(len) = self.mem.doc_len(doc_id, xpath) {
             return Some(len);
         }
+        let is_array_row = doc_id & ARRAY_ROW_FLAG != 0;
         for segment in self.segments.iter().rev() {
-            if let Some((lo, hi)) = segment.doc_range()
+            if !is_array_row
+                && let Some((lo, hi)) = segment.doc_range()
                 && (doc_id < lo || doc_id > hi)
             {
                 continue;

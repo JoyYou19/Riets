@@ -13,7 +13,7 @@ const RECORD_MARKER: [u8; 8] = [0xC0, 0x7E, 0x1A, 0x40, 0x9D, 0xF3, 0x5B, 0xE6];
 const HEADER_SIZE: u64 = 16;
 const HEADER_LEN: usize = 16;
 const SEARCH_CHUNK_SIZE: u64 = 1 << 20;
-const MAX_ENTRY_SIZE: u32 = 1024 * 1024 * 1024;
+pub const MAX_ENTRY_SIZE: u32 = 1024 * 1024 * 1024;
 /// Record header: payload length (u32) and CRC (u32)
 const MIN_RECORD_SIZE: u64 = HEADER_SIZE + 1;
 /// File extension of WAL segments.
