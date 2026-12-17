@@ -49,7 +49,7 @@ pub(crate) async fn search_handler(
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
@@ -145,7 +145,7 @@ pub(crate) async fn did_you_mean_handler(
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
@@ -222,7 +222,7 @@ pub(crate) async fn info_words_handler(
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }

@@ -10,7 +10,7 @@
 //+ check what happens on movies * 10000 + status + search something off about searching
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, metadata},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
@@ -27,14 +27,13 @@ use core_timing::timed;
 use dashmap::DashMap;
 use moka::sync::Cache;
 
-//                 hihi haha part 2
-const MAGIC: &[u8; 8] = b"BANANA_F";
+const MAGIC: &[u8; 8] = b"BANANA_G";
 /// The header of a segment written by store compaction. Until the maps file lists it, such a
 /// segment is an unfinished install: its documents are copies, and the old segments still hold them.
-const COMPACTED_MAGIC: &[u8; 8] = b"BANANA_D";
+const COMPACTED_MAGIC: &[u8; 8] = b"BANANA_H";
 /// The header of the maps file. A file without it is from before segment end offsets were
 /// recorded, and is ignored: the store is scanned instead.
-const MAPS_MAGIC: &[u8; 8] = b"CLMAPS02";
+const MAPS_MAGIC: &[u8; 8] = b"CLMAPS03";
 const OP_PUT: u8 = 1;
 const OP_DELETE: u8 = 2;
 /// One shared allocation per external id, held by both `locations` and `internal_to_external`.
@@ -60,6 +59,10 @@ const MAX_CONCURRENT_COMPACTIONS: usize = 2;
 
 static COMPACTION_SLOTS: (std::sync::Mutex<usize>, std::sync::Condvar) =
     (std::sync::Mutex::new(0), std::sync::Condvar::new());
+/// The most memory reserved for a record before its bytes have been read.
+const READ_RESERVE: usize = 1 << 20;
+/// How far the store was safely on disk at the last sync: segment id, offset and a CRC.
+const SYNCED_END_FILE: &str = "synced_end.bin";
 struct CompactionPermit;
 
 impl CompactionPermit {
@@ -179,9 +182,6 @@ impl StoreSnapshot {
             entries,
             highest_id,
         }
-    }
-    fn current_internal_id(&self, _external_id: &str) -> io::Result<Option<DocId>> {
-        Err(read_only())
     }
 }
 fn read_only() -> io::Error {
@@ -303,35 +303,17 @@ pub struct DocLocation {
 
 impl BinaryDocumentStore {
     #[timed(database_lifecycle)]
-    #[timed(database_lifecycle)]
     pub fn open(path: impl AsRef<Path>, doc_cache_budget_bytes: u64) -> io::Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        let segment_ids = Self::prepare_dir(&path)?;
-        // provisional: replaced by `begin_appending` once the load knows which files are append segments
-        let current_segment = segment_ids.last().copied().unwrap_or(0);
-        let next_segment_id = segment_ids
-            .iter()
-            .max()
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(1);
-        let store = Self {
+        let docs = Cache::builder()
+            .weigher(doc_cache_weigher)
+            .max_capacity(doc_cache_budget_bytes)
+            .build();
+        Self::open_with_maps(
             path,
-            current_segment: AtomicU32::new(current_segment),
-            docs: Cache::builder()
-                .weigher(doc_cache_weigher)
-                .max_capacity(doc_cache_budget_bytes)
-                .build(),
-            internal_to_external: Arc::new(DashMap::new()),
-            locations: Arc::new(DashMap::new()),
-            next_segment_id: AtomicU32::new(next_segment_id),
-            unsynced_from: AtomicU32::new(current_segment),
-            highest_id: AtomicU64::new(0),
-        };
-
-        store.load()?;
-        store.begin_appending()?;
-        Ok(store)
+            docs,
+            Arc::new(DashMap::new()),
+            Arc::new(DashMap::new()),
+        )
     }
 
     /// Creates the directory and the first segment when there is none; returns the segment ids.
@@ -438,7 +420,7 @@ impl BinaryDocumentStore {
 
     fn maybe_rotate_segment(&self) -> io::Result<()> {
         let seg_path = self.current_segment_path();
-        let size = std::fs::metadata(&seg_path)
+        let size = metadata(&seg_path)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {}", seg_path.display(), e)))?
             .len();
         if size < DEFAULT_SEGMENT_SIZE {
@@ -449,6 +431,8 @@ impl BinaryDocumentStore {
         let mut file = File::create(&next_path)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {}", next_path.display(), e)))?;
         file.write_all(MAGIC)?;
+        file.sync_all()?;
+        File::open(&self.path)?.sync_all()?;
         self.current_segment.store(next_id, Ordering::Relaxed);
         Ok(())
     }
@@ -475,7 +459,7 @@ impl BinaryDocumentStore {
                 continue;
             }
             let seg_path = self.path.join(Self::segment_filename(id));
-            let file_len = match std::fs::metadata(&seg_path) {
+            let file_len = match metadata(&seg_path) {
                 Ok(meta) => meta.len(),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     continue;
@@ -595,7 +579,8 @@ impl BinaryDocumentStore {
         let seg_path = self.path.join(Self::segment_filename(id));
         // only append segments can end in a record cut off by a crash; compaction outputs are
         // written whole and renamed into place, so a short record there is real damage
-        let may_end_torn = segment_magic(&seg_path)? == *MAGIC;
+        let is_append = segment_magic(&seg_path)? == *MAGIC;
+
         let mut file = File::open(&seg_path).map_err(|e| with_path(&e, &seg_path))?;
         let start = if let Some(offset) = from {
             file.seek(SeekFrom::Start(offset))?;
@@ -613,15 +598,20 @@ impl BinaryDocumentStore {
         };
         let mut reader = CountingReader::new(BufReader::new(file));
         let mut record_start = start;
+        let synced_end = read_synced_end(&self.path)?;
         loop {
             let op = match read_u8(&mut reader) {
                 Ok(op) => op,
                 Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                    if is_append && id == synced_end.0 && record_start < synced_end.1 {
+                        return Err(with_path(
+                            &damaged("segment is shorter than when it was synced"),
+                            &seg_path,
+                        ));
+                    }
                     return Ok(());
                 }
-                Err(err) => {
-                    return Err(err);
-                }
+                Err(err) => return Err(err),
             };
             let applied = match op {
                 OP_PUT => {
@@ -632,35 +622,29 @@ impl BinaryDocumentStore {
                         self.apply_put(id, &doc, doc_offset, len, deleted_versions);
                     })
                 }
-                OP_DELETE => read_string(&mut reader).and_then(|external_id| {
-                    let deleted = read_u64(&mut reader)?;
+                OP_DELETE => read_delete(&mut reader).map(|(external_id, deleted)| {
                     self.apply_delete(&external_id, deleted, deleted_versions);
-                    Ok(())
                 }),
-                other => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "{}: unknown document op {other} at {record_start}",
-                            seg_path.display()
-                        ),
-                    ));
-                }
+                other => Err(damaged(&format!("unknown op {other} at {record_start}"))),
             };
+            // written after the last sync: the WAL still has it, so a damaged end is cut off
+            let in_wal = is_append && (id, record_start) >= synced_end;
             match applied {
-                Ok(()) => {
-                    record_start = start + reader.position();
-                }
-                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof && may_end_torn => {
+                Ok(()) => record_start = start + reader.position(),
+                Err(err)
+                    if in_wal
+                        && matches!(
+                            err.kind(),
+                            io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                        ) =>
+                {
                     OpenOptions::new()
                         .write(true)
                         .open(&seg_path)?
                         .set_len(record_start)?;
                     return Ok(());
                 }
-                Err(err) => {
-                    return Err(with_path(&err, &seg_path));
-                }
+                Err(err) => return Err(with_path(&err, &seg_path)),
             }
         }
     }
@@ -730,8 +714,10 @@ impl BinaryDocumentStore {
     /// when the file is missing, from an older version, or does not match the segments on disk;
     /// the maps are then left empty for a full scan.
     fn load_from_maps(&self) -> io::Result<bool> {
-        let Some(saved) = read_maps(&self.path) else {
-            return Ok(false);
+        let saved = match read_maps(&self.path) {
+            Ok(Some(saved)) => saved,
+            Ok(None) => return Ok(false),
+            Err(e) => return self.scan_instead(&e.to_string()),
         };
         let ids = Self::list_segment_ids(&self.path)?;
 
@@ -740,13 +726,11 @@ impl BinaryDocumentStore {
         let mut tails: Vec<(u32, u64)> = Vec::new();
         for &(id, end) in &saved.segment_ends {
             let seg_path = self.path.join(Self::segment_filename(id));
-            match std::fs::metadata(&seg_path) {
+            match metadata(&seg_path) {
                 Ok(meta) if meta.len() >= end => tails.push((id, end)),
                 // deleted by compaction after the snapshot, and nothing points into it
                 Err(e) if e.kind() == io::ErrorKind::NotFound && !in_use.contains(&id) => {}
-                _ => {
-                    return Ok(false);
-                }
+                _ => return self.scan_instead("a segment doesn't match the maps file"),
             }
         }
 
@@ -758,7 +742,8 @@ impl BinaryDocumentStore {
                 .insert(loc.internal_id, Arc::clone(&external_id));
             self.locations.insert(external_id, loc);
         }
-
+        self.highest_id
+            .fetch_max(saved.highest_id, Ordering::Relaxed);
         // 4. what was written after the snapshot
         let mut deleted_versions: HashMap<String, DocId> = HashMap::new();
         for (id, end) in tails {
@@ -783,7 +768,16 @@ impl BinaryDocumentStore {
     fn read_document_at(&self, segment_id: u32, offset: u64) -> io::Result<StoredDocument> {
         read_document_at_path(&self.path, segment_id, offset)
     }
-
+    /// The maps file can't be used. A full scan can replace it only while no segment was
+    /// compacted: compaction drops DELETE records, so a scan would bring deleted documents back.
+    fn scan_instead(&self, reason: &str) -> io::Result<bool> {
+        for id in Self::list_segment_ids(&self.path)? {
+            if segment_magic(&self.path.join(Self::segment_filename(id)))? == *COMPACTED_MAGIC {
+                return Err(damaged(&format!("{reason}; restore a backup")));
+            }
+        }
+        Ok(false)
+    }
     #[timed(writing_files)]
     fn append_put(&self, doc: &StoredDocument) -> io::Result<DocLocation> {
         let segment = self.current_segment.load(Ordering::Acquire);
@@ -808,26 +802,6 @@ impl BinaryDocumentStore {
             segment,
             len,
         })
-    }
-    fn current_internal_id(&self, external_id: &str) -> io::Result<Option<DocId>> {
-        Ok(self
-            .locations
-            .get(external_id)
-            .map(|location| location.internal_id))
-    }
-    #[timed(writing_files)]
-    fn append_delete(&self, external_id: &str, internal_id: DocId) -> io::Result<()> {
-        let file = OpenOptions::new()
-            .append(true)
-            .open(self.current_segment_path())?;
-        let mut writer = BufWriter::new(file);
-
-        write_u8(&mut writer, OP_DELETE)?;
-        write_string(&mut writer, external_id)?;
-        write_u64(&mut writer, internal_id)?;
-        writer.flush()?;
-        self.maybe_rotate_segment()?;
-        Ok(())
     }
 }
 
@@ -918,18 +892,36 @@ impl DocumentStore for BinaryDocumentStore {
 
     #[timed(modifying_documents)]
     fn delete(&mut self, external_id: &str) -> io::Result<()> {
-        let Some(internal_id) = self.locations.get(external_id).map(|loc| loc.internal_id) else {
-            return Ok(());
-        };
-        self.append_delete(external_id, internal_id)?;
-        if let Some((_, loc)) = self.locations.remove(external_id) {
-            self.internal_to_external.remove(&loc.internal_id);
-        }
-        self.docs.invalidate(external_id);
-        self.highest_id.fetch_max(internal_id, Ordering::Relaxed);
-        Ok(())
+        self.delete_batch(&[external_id])
     }
+    #[timed(modifying_documents)]
+    fn delete_batch(&mut self, external_ids: &[&str]) -> io::Result<()> {
+        let seg_path = self.current_segment_path();
+        let file = OpenOptions::new()
+            .append(true)
+            .open(&seg_path)
+            .map_err(|e| with_path(&e, &seg_path))?;
+        let mut writer = BufWriter::new(file);
+        let mut deleted = Vec::with_capacity(external_ids.len());
+        for &external_id in external_ids {
+            let Some(internal_id) = self.locations.get(external_id).map(|loc| loc.internal_id)
+            else {
+                continue;
+            };
+            write_u8(&mut writer, OP_DELETE)?;
+            write_delete(&mut writer, external_id, internal_id)?;
+            deleted.push((external_id, internal_id));
+        }
+        writer.flush()?;
 
+        for (external_id, internal_id) in deleted {
+            self.highest_id.fetch_max(internal_id, Ordering::Relaxed);
+            self.locations.remove(external_id);
+            self.internal_to_external.remove(&internal_id);
+            self.docs.invalidate(external_id);
+        }
+        self.maybe_rotate_segment()
+    }
     fn max_internal_id(&self) -> DocId {
         self.highest_id.load(Ordering::Relaxed)
     }
@@ -989,8 +981,7 @@ impl DocumentStore for BinaryDocumentStore {
                         }
                     }
                     Ok(OP_DELETE) => {
-                        let _external_id = read_string(&mut reader)?;
-                        let _internal_id = read_u64(&mut reader)?;
+                        read_delete(&mut reader)?;
                     }
                     Ok(other) => {
                         return Err(io::Error::new(
@@ -1027,6 +1018,7 @@ impl DocumentStore for BinaryDocumentStore {
     fn sync(&self) -> io::Result<()> {
         let from = self.unsynced_from.load(Ordering::Acquire);
         let current = self.current_segment.load(Ordering::Acquire);
+        let synced_len = metadata(self.current_segment_path())?.len();
         for id in from..=current {
             let path = self.path.join(Self::segment_filename(id));
             match File::open(&path) {
@@ -1043,45 +1035,132 @@ impl DocumentStore for BinaryDocumentStore {
             // A rotation created at least one new file: persist its directory entry.
             File::open(&self.path)?.sync_all()?;
         }
+        write_synced_end(&self.path, current, synced_len)?;
         self.unsynced_from.store(current, Ordering::Release);
         Ok(())
     }
 }
 
-fn write_document(writer: &mut impl Write, doc: &StoredDocument) -> io::Result<()> {
-    write_string(writer, &doc.external_id)?;
-    write_u64(writer, doc.internal_id)?;
-    write_u8(writer, doc.format.into())?;
-    write_bytes(writer, &doc.source)?;
+fn damaged(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("damaged document store: {what}"),
+    )
+}
 
+fn body_crc(op: u8, body_len: u32, parts: &[&[u8]]) -> u32 {
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&[op]);
+    crc.update(&body_len.to_le_bytes());
+    for part in parts {
+        crc.update(part);
+    }
+    crc.finalize()
+}
+
+/// What follows the op byte of a record: body length, CRC over (op, length, body), body.
+fn write_checked(writer: &mut impl Write, op: u8, parts: &[&[u8]]) -> io::Result<()> {
+    let body_len = len_u32(parts.iter().map(|part| part.len()).sum())?;
+    write_u32(writer, body_len)?;
+    write_u32(writer, body_crc(op, body_len, parts))?;
+    for part in parts {
+        writer.write_all(part)?;
+    }
     Ok(())
 }
 
-fn read_document(reader: &mut impl Read) -> io::Result<StoredDocument> {
-    let external_id = read_string(reader)?;
-    let internal_id = read_u64(reader)?;
-    let format = Format::try_from(read_u8(reader)?).map_err(io::Error::from)?;
-    let source = read_bytes(reader)?;
+fn read_checked(reader: &mut impl Read, op: u8) -> io::Result<Vec<u8>> {
+    let body_len = read_u32(reader)?;
+    let stored_crc = read_u32(reader)?;
+    let expected_len = body_len as usize;
+    // a damaged length must not reserve gigabytes: the buffer grows only as bytes arrive
+    let mut body = Vec::with_capacity(expected_len.min(READ_RESERVE));
+    reader.take(u64::from(body_len)).read_to_end(&mut body)?;
+    if body.len() != expected_len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "record cut short",
+        ));
+    }
+    if body_crc(op, body_len, &[&body]) != stored_crc {
+        return Err(damaged("checksum mismatch"));
+    }
+    Ok(body)
+}
 
+fn take_bytes<'a>(fields: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+    let len = read_u32(fields)? as usize;
+    let (value, rest) = fields
+        .split_at_checked(len)
+        .ok_or_else(|| damaged("field longer than its record"))?;
+    *fields = rest;
+    Ok(value)
+}
+
+fn take_string(fields: &mut &[u8]) -> io::Result<String> {
+    String::from_utf8(take_bytes(fields)?.to_vec()).map_err(|_invalid| damaged("invalid utf8 id"))
+}
+
+fn write_document(writer: &mut impl Write, doc: &StoredDocument) -> io::Result<()> {
+    let mut head = Vec::with_capacity(doc.external_id.len() + 17);
+    write_string(&mut head, &doc.external_id)?;
+    write_u64(&mut head, doc.internal_id)?;
+    write_u8(&mut head, doc.format.into())?;
+    write_u32(&mut head, len_u32(doc.source.len())?)?;
+    write_checked(writer, OP_PUT, &[&head, &doc.source])
+}
+
+fn read_document(reader: &mut impl Read) -> io::Result<StoredDocument> {
+    let body = read_checked(reader, OP_PUT)?;
+    let mut fields = body.as_slice();
     Ok(StoredDocument {
-        external_id,
-        internal_id,
-        source: Arc::from(source),
-        format,
+        external_id: take_string(&mut fields)?,
+        internal_id: read_u64(&mut fields)?,
+        format: Format::try_from(read_u8(&mut fields)?).map_err(io::Error::from)?,
+        source: Arc::from(take_bytes(&mut fields)?),
     })
 }
 
-fn write_bytes(writer: &mut impl Write, value: &[u8]) -> io::Result<()> {
-    write_u32(writer, len_u32(value.len())?)?;
-    writer.write_all(value)
+fn write_delete(writer: &mut impl Write, external_id: &str, internal_id: DocId) -> io::Result<()> {
+    let mut body = Vec::with_capacity(external_id.len() + 12);
+    write_string(&mut body, external_id)?;
+    write_u64(&mut body, internal_id)?;
+    write_checked(writer, OP_DELETE, &[&body])
 }
 
-fn read_bytes(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let len = read_u32(reader)? as usize;
-    let mut bytes = vec![0u8; len];
+fn read_delete(reader: &mut impl Read) -> io::Result<(String, DocId)> {
+    let body = read_checked(reader, OP_DELETE)?;
+    let mut fields = body.as_slice();
+    Ok((take_string(&mut fields)?, read_u64(&mut fields)?))
+}
 
-    reader.read_exact(&mut bytes)?;
-    Ok(bytes)
+fn write_synced_end(dir: &Path, segment: u32, end: u64) -> io::Result<()> {
+    let mut bytes = Vec::with_capacity(16);
+    write_u32(&mut bytes, segment)?;
+    write_u64(&mut bytes, end)?;
+    let crc = crc32fast::hash(&bytes);
+    write_u32(&mut bytes, crc)?;
+    let tmp = dir.join("synced_end.tmp");
+    let mut file = File::create(&tmp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, dir.join(SYNCED_END_FILE))?;
+    File::open(dir)?.sync_all()
+}
+
+fn read_synced_end(dir: &Path) -> io::Result<(u32, u64)> {
+    let bytes = match std::fs::read(dir.join(SYNCED_END_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e),
+    };
+    let (mut body, mut stored_crc) = bytes
+        .split_at_checked(12)
+        .ok_or_else(|| damaged(SYNCED_END_FILE))?;
+    if read_u32(&mut stored_crc)? != crc32fast::hash(body) {
+        return Err(damaged(SYNCED_END_FILE));
+    }
+    Ok((read_u32(&mut body)?, read_u64(&mut body)?))
 }
 
 fn write_string(writer: &mut impl Write, value: &str) -> io::Result<()> {
@@ -1166,19 +1245,12 @@ pub fn run_segment_compaction(job: SegmentCompactionJob) -> io::Result<Completed
         reader.read_exact(&mut record)?;
         *position += u64::from(location.len);
 
-        let id_bytes = external_id.as_bytes();
-        let stored_id_len = record
-            .first_chunk::<4>()
-            .map(|prefix| u32::from_le_bytes(*prefix) as usize);
-        let id_end = 4usize.saturating_add(id_bytes.len());
-        if stored_id_len != Some(id_bytes.len()) || record.get(4..id_end) != Some(id_bytes) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "segment {} offset {}: record does not belong to '{}'",
-                    location.segment, location.offset, external_id
-                ),
-            ));
+        let stored = read_document(&mut record.as_slice())?;
+        if *stored.external_id != **external_id || stored.internal_id != location.internal_id {
+            return Err(damaged(&format!(
+                "segment {} offset {}: record does not belong to '{external_id}'",
+                location.segment, location.offset
+            )));
         }
 
         write_u8(&mut writer, OP_PUT)?;
@@ -1294,7 +1366,7 @@ pub fn save_maps(
         let seg_path = path.join(BinaryDocumentStore::segment_filename(id));
         segment_ends.push((
             id,
-            std::fs::metadata(&seg_path)
+            metadata(&seg_path)
                 .map_err(|e| with_path(&e, &seg_path))?
                 .len(),
         ));
@@ -1307,10 +1379,12 @@ pub fn save_maps(
             .collect(),
         highest_id,
     };
-    let mut bytes = MAPS_MAGIC.to_vec();
-    bincode::encode_into_std_write(&file_contents, &mut bytes, bincode::config::standard())
+    let body = bincode::encode_to_vec(&file_contents, bincode::config::standard())
         .map_err(|e| io::Error::other(format!("failed to encode maps: {e}")))?;
-
+    let mut bytes = Vec::with_capacity(body.len() + 12);
+    bytes.extend_from_slice(MAPS_MAGIC);
+    bytes.extend_from_slice(&crc32fast::hash(&body).to_le_bytes());
+    bytes.extend_from_slice(&body);
     let map_tmp = path.with_extension(MAPS_TMP_EXTENTION);
     let map_dst = path.with_extension(MAPS_EXTENTION);
     let mut file = File::create(&map_tmp).map_err(|e| with_path(&e, &map_tmp))?;
@@ -1323,14 +1397,23 @@ pub fn save_maps(
     Ok(())
 }
 
-fn read_maps(path: &Path) -> Option<MapsFile> {
-    let bytes = std::fs::read(path.with_extension(MAPS_EXTENTION)).ok()?;
-    let body = bytes.strip_prefix(MAPS_MAGIC.as_slice())?;
+fn read_maps(path: &Path) -> io::Result<Option<MapsFile>> {
+    let bytes = match std::fs::read(path.with_extension(MAPS_EXTENTION)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let (stored_crc, body) = bytes
+        .strip_prefix(MAPS_MAGIC.as_slice())
+        .and_then(|rest| rest.split_first_chunk::<4>())
+        .ok_or_else(|| damaged("maps file header"))?;
+    if u32::from_le_bytes(*stored_crc) != crc32fast::hash(body) {
+        return Err(damaged("maps file checksum mismatch"));
+    }
     bincode::decode_from_slice(body, bincode::config::standard())
-        .ok()
-        .map(|(maps, _)| maps)
+        .map(|(maps, _)| Some(maps))
+        .map_err(|e| damaged(&format!("maps file: {e}")))
 }
-
 fn segment_magic(seg_path: &Path) -> io::Result<[u8; 8]> {
     let mut magic = [0u8; 8];
     File::open(seg_path)

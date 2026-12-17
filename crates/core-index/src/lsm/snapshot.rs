@@ -22,10 +22,9 @@ use crate::{
     wildcard::WildcardPattern,
 };
 
-/*
- * This is a stable view of a current mem + query segments + deletes, so things like querying should
- * go through here
- */
+/// Per field, how many deleted documents have it and their total length.
+pub type DeletedTotals = Arc<Mutex<HashMap<XPathId, (u64, u64)>>>;
+
 #[derive(Default, Clone)]
 pub struct IndexSnapshot {
     mem: Arc<MemIndex>,
@@ -33,7 +32,8 @@ pub struct IndexSnapshot {
     deleted: Arc<DeleteSet>,
     /// Per field, how many deleted documents have it and their total length. Worked out on the
     /// first query that asks; a delete publishes a new snapshot, which starts empty.
-    deleted_totals: Arc<Mutex<HashMap<XPathId, (u64, u64)>>>,
+    deleted_totals: DeletedTotals,
+
     #[allow(
         clippy::rc_buffer,
         reason = "shared with LsmIndex, which mutates it via Arc::make_mut"
@@ -411,8 +411,10 @@ impl SearchStats for IndexSnapshot {
         if let Some(len) = self.mem.doc_len(doc_id, xpath) {
             return Some(len);
         }
+        let is_array_row = doc_id & ARRAY_ROW_FLAG != 0;
         for segment in self.segments.iter().rev() {
-            if let Some((lo, hi)) = segment.doc_range()
+            if !is_array_row
+                && let Some((lo, hi)) = segment.doc_range()
                 && (doc_id < lo || doc_id > hi)
             {
                 continue;
@@ -451,16 +453,17 @@ impl SearchStats for IndexSnapshot {
 }
 
 impl IndexSnapshot {
-    pub fn new(
+    pub(crate) fn new(
         mem: Arc<MemIndex>,
         segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
         deleted: Arc<DeleteSet>,
+        deleted_totals: DeletedTotals,
     ) -> Self {
         Self {
             mem,
             segments,
             deleted,
-            deleted_totals: Arc::default(),
+            deleted_totals,
             vectors: Arc::default(),
         }
     }
@@ -587,6 +590,7 @@ impl IndexSnapshot {
         self.vectors = vectors;
         self
     }
+
     /// Vector files of the published segments.
     #[must_use]
     pub fn vectors(&self) -> &[SegmentVectors] {

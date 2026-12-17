@@ -8,23 +8,23 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// Largest payload of a single record (1 GiB).
-const MAX_ENTRY_SIZE: u32 = 1024 * 1024 * 1024;
-/// Record header: payload length (u32) and CRC (u32).
-const HEADER_SIZE: u64 = 8;
-const HEADER_LEN: usize = 8;
+const RECORD_MARKER: [u8; 8] = [0xC0, 0x7E, 0x1A, 0x40, 0x9D, 0xF3, 0x5B, 0xE6];
+/// Record header: marker, payload length (u32) and CRC (u32).
+const HEADER_SIZE: u64 = 16;
+const HEADER_LEN: usize = 16;
+const SEARCH_CHUNK_SIZE: u64 = 1 << 20;
+pub const MAX_ENTRY_SIZE: u32 = 1024 * 1024 * 1024;
+/// Record header: payload length (u32) and CRC (u32)
 const MIN_RECORD_SIZE: u64 = HEADER_SIZE + 1;
 /// File extension of WAL segments.
 const SEGMENT_EXTENSION: &str = "wal";
-const _: () = assert!(HEADER_LEN == 8 && HEADER_SIZE == 8);
 
-/// `(payload length, crc)` from a record header.
-const fn parse_header(header: [u8; HEADER_LEN]) -> (u32, u32) {
-    let [l0, l1, l2, l3, c0, c1, c2, c3] = header;
-    (
-        u32::from_le_bytes([l0, l1, l2, l3]),
-        u32::from_le_bytes([c0, c1, c2, c3]),
-    )
+/// `(payload length, crc)` from a record header; None when it doesn't start with the marker.
+fn parse_header(header: [u8; HEADER_LEN]) -> Option<(u32, u32)> {
+    let (marker, rest) = header.split_first_chunk::<8>()?;
+    let (length, crc) = rest.split_first_chunk::<4>()?;
+    let crc = crc.first_chunk::<4>()?;
+    (*marker == RECORD_MARKER).then(|| (u32::from_le_bytes(*length), u32::from_le_bytes(*crc)))
 }
 
 fn record_crc(offset: u64, len: u32, payload: &[u8]) -> u32 {
@@ -38,6 +38,7 @@ fn record_crc(offset: u64, len: u32, payload: &[u8]) -> u32 {
 /// One record: length, CRC over (offset, length, payload), payload.
 fn encode_record(offset: u64, len: u32, payload: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(HEADER_LEN.saturating_add(payload.len()));
+    buf.extend_from_slice(&RECORD_MARKER);
     buf.extend_from_slice(&len.to_le_bytes());
     buf.extend_from_slice(&record_crc(offset, len, payload).to_le_bytes());
     buf.extend_from_slice(payload);
@@ -168,7 +169,8 @@ impl SegmentRecords {
             .ok_or_else(truncated)?;
         let mut header = [0u8; HEADER_LEN];
         self.reader.read_exact(&mut header)?;
-        let (len, crc) = parse_header(header);
+        let (len, crc) = parse_header(header)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "record marker missing"))?;
         let stop = header_end
             .checked_add(u64::from(len))
             .ok_or_else(truncated)?;
@@ -432,25 +434,59 @@ fn valid_end(file: &mut File) -> io::Result<u64> {
         };
         pos = next;
     }
-    if pos < file_len {
-        let mut probe = pos.saturating_add(1);
-        while has_room(probe, file_len) {
-            if read_record_at(file, probe, file_len)?.is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "wal corruption at offset {pos}: valid record found at {probe}, \
-                         refusing to truncate {} bytes",
-                        file_len.saturating_sub(pos)
-                    ),
-                ));
-            }
-            probe = probe.saturating_add(1);
+    if pos == 0 && has_room(0, file_len) {
+        let mut start = [0u8; RECORD_MARKER.len()];
+        file.seek(SeekFrom::Start(0))?;
+        file.read_exact(&mut start)?;
+        // a torn write can leave only part of the marker, with zeros after it
+        let torn_marker = start
+            .iter()
+            .zip(RECORD_MARKER)
+            .skip_while(|&(&byte, expected)| byte == expected)
+            .all(|(&byte, _)| byte == 0);
+        if !torn_marker {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not a WAL segment of this version, refusing to truncate it",
+            ));
         }
+    }
+    if let Some(found) = find_valid_record(file, pos.saturating_add(1), file_len)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "wal corruption at offset {pos}: valid record found at {found}, \
+             refusing to truncate {} bytes",
+                file_len.saturating_sub(pos)
+            ),
+        ));
     }
     Ok(pos)
 }
-
+/// Offset of the first valid record at `from` or later.
+fn find_valid_record(file: &mut File, from: u64, file_len: u64) -> io::Result<Option<u64>> {
+    let overlap = RECORD_MARKER.len() - 1;
+    let mut chunk = Vec::new();
+    let mut chunk_start = from;
+    while has_room(chunk_start, file_len) {
+        chunk.clear();
+        file.seek(SeekFrom::Start(chunk_start))?;
+        Read::by_ref(file)
+            .take(SEARCH_CHUNK_SIZE)
+            .read_to_end(&mut chunk)?;
+        for (position, window) in chunk.windows(RECORD_MARKER.len()).enumerate() {
+            if window == RECORD_MARKER {
+                let candidate = chunk_start.saturating_add(position as u64);
+                if read_record_at(file, candidate, file_len)?.is_some() {
+                    return Ok(Some(candidate));
+                }
+            }
+        }
+        // the next chunk starts a little earlier, for a marker cut in two by the chunk's end
+        chunk_start = chunk_start.saturating_add(chunk.len().saturating_sub(overlap) as u64);
+    }
+    Ok(None)
+}
 /// `Some(end)` when a valid record starts at `pos`.
 fn read_record_at(file: &mut File, pos: u64, file_len: u64) -> io::Result<Option<u64>> {
     file.seek(SeekFrom::Start(pos))?;
@@ -458,7 +494,9 @@ fn read_record_at(file: &mut File, pos: u64, file_len: u64) -> io::Result<Option
     if file.read_exact(&mut header).is_err() {
         return Ok(None);
     }
-    let (len, stored_crc) = parse_header(header);
+    let Some((len, stored_crc)) = parse_header(header) else {
+        return Ok(None);
+    };
     let Some(end) = pos
         .checked_add(HEADER_SIZE)
         .and_then(|header_end| header_end.checked_add(u64::from(len)))

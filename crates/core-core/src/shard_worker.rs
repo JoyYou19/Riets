@@ -6,14 +6,14 @@ use roaring::RoaringTreemap;
 use simd_json::OwnedValue;
 
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime};
-use std::{fs, io};
+use std::time::Duration;
 
-use core_backup::backup::BackupManifest;
+use core_backup::backup::{BackupManifest, read_shard_manifests};
 use core_index::analyzer::Analyzer;
 use core_index::fuzzy::{FuzzyExpansion, FuzzySpec};
 use core_index::lsm::IndexSnapshot;
@@ -179,10 +179,7 @@ pub enum ShardCmd {
         backup_id: String,
         resp: oneshot::Sender<Result<(), CorelamoError>>,
     },
-    DeleteBackupAuto {
-        cutoff: SystemTime,
-        resp: oneshot::Sender<Result<(), CorelamoError>>,
-    },
+
     PlanSegmentCompaction {
         dead_ratio_threshold: f64,
         reply: Sender<io::Result<Option<SegmentCompactionJob>>>,
@@ -1007,6 +1004,7 @@ impl ShardHandle {
         })
         .await?
     }
+
     #[timed(backup)]
     pub fn list_backups(&self) -> Result<Vec<BackupManifest>, CorelamoError> {
         let backup_dir = self
@@ -1024,18 +1022,8 @@ impl ShardHandle {
             .and_then(|n| n.to_str())
             .ok_or_else(|| CorelamoError::Internal("invalid shard root path".into()))?;
 
-        let mut all: Vec<BackupManifest> = fs::read_dir(&backup_dir)
-            .map_err(|e| CorelamoError::Internal(e.to_string()))?
-            .filter_map(Result::ok)
-            .filter_map(|e| {
-                let text =
-                    fs::read_to_string(e.path().join(shard_name).join("manifest.json")).ok()?;
-                let mut buf = text.into_bytes();
-                simd_json::from_slice(&mut buf).ok()
-            })
-            .collect();
-        all.sort_by_key(|m| m.created_at);
-        Ok(all)
+        read_shard_manifests(&backup_dir, shard_name)
+            .map_err(|e| CorelamoError::Internal(e.to_string()))
     }
     #[timed(backup)]
     pub async fn backup_incremental(
@@ -1065,12 +1053,6 @@ impl ShardHandle {
             resp,
         })
         .await?
-    }
-
-    #[timed(backup)]
-    pub async fn delete_backups_old(&self, cutoff: SystemTime) -> Result<(), CorelamoError> {
-        self.call(|resp| ShardCmd::DeleteBackupAuto { cutoff, resp })
-            .await?
     }
 
     #[timed(restore)]
@@ -1264,16 +1246,6 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared: &Arc<SharedShardStat
                 shared.is_backing_up.store(true, Ordering::Release);
                 let result = shard.backup_full(&user, &shard_backup_path, &backup_id);
                 shared.is_backing_up.store(false, Ordering::Release);
-                if let Ok(manifest) = &result {
-                    *shared
-                        .last_backup_id
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(manifest.backup_id.clone());
-                    shared
-                        .last_backup_at
-                        .store(manifest.created_at, Ordering::Release);
-                }
                 drop(resp.send(result));
             }
             ShardCmd::BackupIncremental {
@@ -1282,32 +1254,11 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared: &Arc<SharedShardStat
                 user,
                 resp,
             } => {
-                if shared
-                    .last_backup_id
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_none()
-                {
-                    drop(resp.send(Err(CorelamoError::Internal(
-                        "no previous backup found for incremental backup".into(),
-                    ))));
-                    continue;
-                }
                 shared.is_backing_up.store(true, Ordering::Release);
                 let segment_dir = shard.root().join("documents");
                 let result =
                     shard.backup_incremental(&shard_backup_path, &backup_id, user, &segment_dir);
                 shared.is_backing_up.store(false, Ordering::Release);
-                if let Ok(Some(manifest)) = &result {
-                    *shared
-                        .last_backup_id
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(manifest.backup_id.clone());
-                    shared
-                        .last_backup_at
-                        .store(manifest.created_at, Ordering::Release);
-                }
                 drop(resp.send(result));
             }
 
@@ -1349,11 +1300,6 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared: &Arc<SharedShardStat
             } => {
                 drop(resp.send(shard.delete_backup(&backup_id, user)));
             }
-
-            ShardCmd::DeleteBackupAuto { cutoff, resp } => {
-                drop(resp.send(shard.delete_backups_old(cutoff)));
-            }
-
             ShardCmd::PlanSegmentCompaction {
                 dead_ratio_threshold,
                 reply,

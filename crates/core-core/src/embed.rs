@@ -12,7 +12,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Sender},
+        mpsc::Sender,
     },
     time::{Duration, Instant},
 };
@@ -22,7 +22,10 @@ use core_embed::EmbedLease;
 use core_index::{
     disk::reader::DiskSegment,
     document::IndexPolicy,
-    lsm::{index_worker::IndexCommand, snapshot::IndexSnapshot},
+    lsm::{
+        index_worker::{IndexCommand, ask},
+        snapshot::IndexSnapshot,
+    },
     search::SearchIndex,
     types::{DocId, XPathId},
     vector::{
@@ -694,20 +697,6 @@ pub fn write_fold(task: &FoldTask, log: &Logger) -> io::Result<()> {
             "segment" => %task.segment.display(), "xpath" => task.xpath, "error" => %e);
     }
     Ok(())
-}
-
-/// Installs a fold written by `write_fold`; false when the segment was merged away meanwhile.
-/// Sends the command `make` builds and waits for the index worker's reply.
-fn ask<T>(
-    sender: &Sender<IndexCommand>,
-    make: impl FnOnce(Sender<io::Result<T>>) -> IndexCommand,
-    dropped_reply: &'static str,
-) -> io::Result<T> {
-    let (reply, rx) = mpsc::channel();
-    sender
-        .send(make(reply))
-        .map_err(|_stopped| broken_pipe("index worker stopped"))?;
-    rx.recv().map_err(|_dropped| broken_pipe(dropped_reply))?
 }
 
 /// Installs a fold written by `write_fold`; false when the segment was merged away meanwhile.

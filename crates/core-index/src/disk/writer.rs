@@ -34,7 +34,7 @@ use crate::{
     segment::ImmutableSegment,
     segment::compute_doc_id_range,
     term_dict::{TermDict, TermMeta},
-    types::{DocId, TermKey, XPathId},
+    types::{DocId, XPathId},
 };
 
 /// One input's postings for one term: a disk region (copied undecoded when possible) or a

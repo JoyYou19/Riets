@@ -20,7 +20,7 @@ use core_index::{
     background::background_pool,
     lsm::{
         compaction::{CompactionConfig, run_compaction_cycle},
-        index_worker::{IndexCommand, ReindexProgress},
+        index_worker::{IndexCommand, ReindexProgress, ask},
     },
     vector::{GraphBuildParams, build_graph_file, hnsw_file_path},
 };
@@ -271,7 +271,13 @@ impl BackgroundLoop {
             .set_activity(BackgroundActivity::Reindexing);
 
         let built = build_staging_index(&params, store, &progress, &stats);
-
+        let built = built.and_then(|done| {
+            if progress.is_cancelled() {
+                Err(CorelamoError::Internal("reindex cancelled".into()))
+            } else {
+                Ok(done)
+            }
+        });
         self.config.stats.set_activity(BackgroundActivity::Idle);
         if let Ok(mut current) = self.current.lock() {
             *current = None;
@@ -538,22 +544,14 @@ impl BackgroundLoop {
         if total > 0 && missing.saturating_mul(compaction.size_ratio.max(1)) < total {
             return Ok(false);
         }
-        let (reply, rx) = std::sync::mpsc::channel();
-        self.config
-            .index
-            .send(IndexCommand::Settling {
+        ask(
+            &self.config.index,
+            |reply| IndexCommand::Settling {
                 config: compaction,
                 reply,
-            })
-            .map_err(|_stopped| {
-                io::Error::new(io::ErrorKind::BrokenPipe, "index worker stopped")
-            })?;
-        rx.recv().map_err(|_dropped| {
-            io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "index worker dropped settling reply",
-            )
-        })
+            },
+            "index worker dropped settling reply",
+        )
     }
 
     fn measure(&mut self, vector_id: &str, dims: usize) {

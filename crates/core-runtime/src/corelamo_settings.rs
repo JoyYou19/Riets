@@ -19,7 +19,7 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("format", "json"),
     ("pretty", "true"),
     ("auth", "true"),
-    ("max_payload_size", "1024"),
+    ("max_payload_size", "100"),
     ("max_request_timeout", "240"),
     ("embedding-model", "bge-m3"),
     ("embedding-device", "auto"),
@@ -140,7 +140,7 @@ pub(crate) fn parse_args() -> Result<HashMap<String, String>, String> {
 //config wins over cli, cli wins over hardcoded defaults
 //unless overwrite_config is true, then cli wins over config AND gets written to file
 pub(crate) fn load_or_init_settings(
-    cli_overrides: HashMap<String, String>,
+    cli_overrides: &HashMap<String, String>,
 ) -> io::Result<HashMap<String, String>> {
     //root path is either default or specified cause we dont know where it is lmao
     let root_path_str = cli_overrides
@@ -242,7 +242,7 @@ pub(crate) fn get_usize(settings: &HashMap<String, String>, key: &str) -> usize 
 }
 
 pub(crate) fn validate_settings(settings: &HashMap<String, String>) -> Result<(), String> {
-    let max_payload_size: usize = get(settings, "max_payload_size").parse().map_err(|_| {
+    let max_payload_size: usize = get(settings, "max_payload_size").parse().map_err(|_error| {
         format!(
             "invalid max_payload_size '{}': must be a valid integer",
             get(settings, "max_payload_size")
@@ -256,10 +256,10 @@ pub(crate) fn validate_settings(settings: &HashMap<String, String>) -> Result<()
     }
 
     let max_request_timeout: usize =
-        get(settings, "max_request_timeout").parse().map_err(|_| {
+        get(settings, "max_request_timeout").parse().map_err(|_error| {
             format!(
                 "invalid max_request_timeout '{}': must be a valid integer",
-                get(settings, "max_payload_size")
+                get(settings, "max_request_timeout")
             )
         })?;
 
@@ -284,7 +284,7 @@ pub(crate) fn init_synonyms(settings: &HashMap<String, String>) -> Result<(), St
     info!(log, "synonym dictionary loaded"; "template_path" => %registry.template_path().display());
     SYNONYM_REGISTRY
         .set(registry)
-        .map_err(|_| "synonym registry initialised twice".to_owned())
+        .map_err(|_error| "synonym registry initialised twice".to_owned())
 }
 
 pub(crate) fn synonym_registry() -> &'static SynonymRegistry {

@@ -205,6 +205,12 @@ impl GraphJournal {
         fs::rename(self.restore_prepared_path(), self.restore_committed_path())?;
         sync_folder(&self.folder)
     }
+    pub fn resotre_is_comitted(database_root: &Path) -> bool {
+        database_root
+            .join(GRAPH_FOLDER_NAME)
+            .join(RESTORE_COMMITTED_FILE_NAME)
+            .exists()
+    }
 
     /// Drops a restore before any shard committed. Removes the committed file too, in case
     /// the rename succeeded but the folder sync failed. Never call it after a shard commit.

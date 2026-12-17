@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ahash::{HashMap, HashMapExt};
 use core_backup::backup::{BackupManifest, BackupType, compress_file, is_valid_backup_id};
@@ -13,9 +13,9 @@ use core_index::document::all_fields::AllFields;
 use core_protocol::errors::CorelamoError;
 use core_query::dictionary::DATABASE_FILE_NAME;
 use core_timing::timed;
-use tokio::task::JoinSet;
 
 use crate::DatabaseOptions;
+use crate::graph_journal::GraphJournal;
 
 use super::ShardManager;
 
@@ -24,10 +24,25 @@ impl ShardManager {
 
     #[timed(backup)]
     pub fn try_start_backup(&self) -> Result<(), CorelamoError> {
-        if !self.db_stats.begin_backup(self.shards.len()) {
+        if !self.db_stats.begin_backup() {
             return Err(CorelamoError::Busy("backup already in progress".into()));
         }
         Ok(())
+    }
+    async fn discard_failed_backup(
+        &self,
+        backup_id: &str,
+        backup_root: &std::path::Path,
+        user: &str,
+    ) {
+        for shard in &self.shards {
+            drop(
+                shard
+                    .delete_backup(backup_id.to_owned(), user.to_owned())
+                    .await,
+            );
+        }
+        drop(fs::remove_dir_all(backup_root));
     }
 
     pub fn finish_backup(&self, ok: bool) {
@@ -36,7 +51,10 @@ impl ShardManager {
 
     #[timed(backup)]
     pub async fn backup_full(&self, user: String) -> Result<Vec<BackupManifest>, CorelamoError> {
-        let backup_id = format!("full_{}", chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S"));
+        let backup_id = format!(
+            "full_{}",
+            chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S-%3f")
+        );
         let backup_root = self.backup_dir.join(&backup_id);
         fs::create_dir_all(&backup_root).map_err(|e| CorelamoError::Internal(e.to_string()))?;
         for (src, dst) in &[
@@ -56,50 +74,18 @@ impl ShardManager {
             drop(fs::remove_dir_all(&backup_root));
             return Err(graph_backup_error);
         }
-        let mut set = JoinSet::new();
-        for (i, shard) in self.shards.iter().enumerate() {
-            let handle = shard.clone();
-            let shard_backup_path = backup_root.join(format!("shard-{i}"));
-            let bid = backup_id.clone();
-
-            //ko tik cilveks nedariitu lai uzvareetu rusta kompilatoru
-            let user = user.clone();
-
-            set.spawn(async move {
-                handle
-                    .backup_full(shard_backup_path, bid, user.clone())
-                    .await
-            });
+        let backed_up = self
+            .on_every_shard(|shard_index, shard| {
+                let shard_backup_path = backup_root.join(format!("shard-{shard_index}"));
+                let (backup_id, user) = (backup_id.clone(), user.clone());
+                async move { shard.backup_full(shard_backup_path, backup_id, user).await }
+            })
+            .await;
+        if backed_up.is_err() {
+            self.discard_failed_backup(&backup_id, &backup_root, &user)
+                .await;
         }
-        let mut manifests = Vec::with_capacity(self.shards.len());
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok(manifest)) => {
-                    self.db_stats.finish_shard_backup(true);
-                    manifests.push(manifest);
-                }
-                Ok(Err(e)) => {
-                    self.db_stats.finish_shard_backup(false);
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    self.db_stats.finish_shard_backup(false);
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard backup panicked: {je}"
-                        )));
-                    }
-                }
-            }
-        }
-        if let Some(e) = first_err {
-            drop(fs::remove_dir_all(&backup_root));
-            return Err(e);
-        }
-        Ok(manifests)
+        backed_up
     }
 
     #[timed(backup)]
@@ -107,7 +93,10 @@ impl ShardManager {
         &self,
         user: String,
     ) -> Result<Vec<Option<BackupManifest>>, CorelamoError> {
-        let backup_id = format!("incr_{}", chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S"));
+        let backup_id = format!(
+            "incr_{}",
+            chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S-%3f")
+        );
         let backup_root = self.backup_dir.join(&backup_id);
 
         fs::create_dir_all(&backup_root).map_err(|e| CorelamoError::Internal(e.to_string()))?;
@@ -115,50 +104,28 @@ impl ShardManager {
             drop(fs::remove_dir_all(&backup_root));
             return Err(graph_backup_error);
         }
-        let mut set = JoinSet::new();
-        for (i, shard) in self.shards.iter().enumerate() {
-            let handle = shard.clone();
-            let shard_backup_path = backup_root.join(format!("shard-{i}"));
-            let bid = backup_id.clone();
-            let user = user.clone();
-            set.spawn(async move {
-                handle
-                    .backup_incremental(user, shard_backup_path, bid)
-                    .await
-            });
-        }
-
-        let mut manifests = Vec::with_capacity(self.shards.len());
-        let mut first_err = None;
-
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok(manifest)) => manifests.push(manifest),
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
+        let backed_up = self
+            .on_every_shard(|shard_index, shard| {
+                let shard_backup_path = backup_root.join(format!("shard-{shard_index}"));
+                let (backup_id, user) = (backup_id.clone(), user.clone());
+                async move {
+                    shard
+                        .backup_incremental(user, shard_backup_path, backup_id)
+                        .await
                 }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard incremental backup panicked: {je}"
-                        )));
-                    }
-                }
+            })
+            .await;
+        match &backed_up {
+            Ok(manifests) if manifests.iter().all(Option::is_none) => {
+                drop(fs::remove_dir_all(&backup_root));
+            }
+            Ok(_) => {}
+            Err(_) => {
+                self.discard_failed_backup(&backup_id, &backup_root, &user)
+                    .await;
             }
         }
-
-        if let Some(e) = first_err {
-            drop(fs::remove_dir_all(&backup_root));
-            return Err(e);
-        }
-
-        // Nothing to back up (no shard produced a manifest): remove the empty directory.
-        if manifests.iter().all(Option::is_none) {
-            drop(fs::remove_dir_all(&backup_root));
-        }
-        Ok(manifests)
+        backed_up
     }
 
     async fn write_graph_backup(&self, backup_root: &std::path::Path) -> Result<(), CorelamoError> {
@@ -221,29 +188,20 @@ impl ShardManager {
     }
 
     #[timed(backup)]
-    pub fn delete_backups_old(&self, lifetime: Duration) -> Result<(), CorelamoError> {
-        let cutoff = SystemTime::now() - lifetime;
-        let entries =
-            fs::read_dir(&self.backup_dir).map_err(|e| CorelamoError::Internal(e.to_string()))?;
-        for entry in entries.flatten() {
-            let meta = entry
-                .metadata()
-                .map_err(|e| CorelamoError::Internal(e.to_string()))?;
-            if meta.is_dir() {
-                let modified = meta
-                    .modified()
-                    .map_err(|e| CorelamoError::Internal(e.to_string()))?;
-                if modified < cutoff {
-                    fs::remove_dir_all(entry.path())
-                        .map_err(|e| CorelamoError::Internal(e.to_string()))?;
-                }
-            }
+    pub async fn delete_backups_old(&self, lifetime: Duration) -> Result<(), CorelamoError> {
+        let lifetime_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX);
+        let cutoff_ms = chrono::Utc::now()
+            .timestamp_millis()
+            .cast_unsigned()
+            .saturating_sub(lifetime_ms);
+
+        for chain_start in expired_chains(&self.list_backups()?, cutoff_ms) {
+            // also deletes every incremental built on it
+            self.delete_backup(chain_start, "System".to_owned()).await?;
         }
         Ok(())
     }
 
-    /// Removes backup folders with no `shard-*` part left. Skipped while a backup runs,
-    /// since a new backup's folder has no shard part yet.
     fn remove_backup_folders_without_shard_parts(&self) {
         if self.db_stats.backup_progress().is_running() {
             return;
@@ -283,6 +241,11 @@ impl ShardManager {
 
     #[timed(restore)]
     pub fn try_start_restore(&self) -> Result<(), CorelamoError> {
+        if GraphJournal::resotre_is_comitted(&self.root) {
+            return Err(CorelamoError::Busy(
+                "a restore was interrupted; restart the server to finish it".into(),
+            ));
+        }
         if self.db_stats.backup_progress().is_running() {
             return Err(CorelamoError::Busy("backup in progress".into()));
         }
@@ -345,15 +308,6 @@ impl ShardManager {
         if !failures.is_empty() {
             // the copies are complete and fsynced: the shards' startup check finishes their
             // swap, and GraphJournal::open finishes the graph's (its commit marker is written)
-            return Err(CorelamoError::Internal(format!(
-                "restore commit failed on {} of {} shards; restart to finish it: {}",
-                failures.len(),
-                self.shards.len(),
-                failures.join("; ")
-            )));
-        }
-        if !failures.is_empty() {
-            // the copies are complete and fsynced; the startup check finishes the swap
             return Err(CorelamoError::Internal(format!(
                 "restore commit failed on {} of {} shards; restart to finish it: {}",
                 failures.len(),
@@ -457,8 +411,41 @@ impl ShardManager {
                 };
                 this.finish_backup(ok);
                 let lifetime = this.options.read().backup_lifetime;
-                drop(this.delete_backups_old(lifetime));
+                drop(this.delete_backups_old(lifetime).await);
             }
         });
     }
+}
+/// The first backup of every chain whose newest backup was made before `cutoff_ms`.
+fn expired_chains(backups: &[BackupManifest], cutoff_ms: u64) -> Vec<String> {
+    let backups_by_id: HashMap<&str, &BackupManifest> = backups
+        .iter()
+        .map(|backup| (backup.backup_id.as_str(), backup))
+        .collect();
+
+    let mut newest_in_chain: HashMap<&str, u64> = HashMap::new();
+    for backup in backups {
+        // walk up to the first backup of the chain; the step limit stops a broken manifest looping
+        let mut chain_start = backup;
+        for _ in 0..backups.len() {
+            let parent = chain_start
+                .parent_backup_id
+                .as_deref()
+                .and_then(|parent_id| backups_by_id.get(parent_id));
+            let Some(parent) = parent else {
+                break;
+            };
+            chain_start = parent;
+        }
+        let newest = newest_in_chain
+            .entry(chain_start.backup_id.as_str())
+            .or_insert(0);
+        *newest = (*newest).max(backup.created_at);
+    }
+
+    newest_in_chain
+        .into_iter()
+        .filter(|&(_, newest)| newest < cutoff_ms)
+        .map(|(chain_start, _)| chain_start.to_owned())
+        .collect()
 }

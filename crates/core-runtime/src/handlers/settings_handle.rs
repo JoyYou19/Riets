@@ -6,8 +6,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use core_auth::{Permission, Principal};
 use core_core::DatabaseOptions;
-use core_index::lsm::index_worker::ReindexStatus;
-use core_protocol::command_response_definitions::Command;
 use core_protocol::errors::CorelamoError;
 use core_query::dictionary::DictionaryDocument;
 use core_timing::timed;
@@ -54,7 +52,7 @@ pub(crate) async fn set_policy_handler(
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
@@ -298,12 +296,12 @@ pub(crate) async fn abort_reindex_handler(
         }
     };
 
-    if handle.stats().reindexing.status == ReindexStatus::Cancelled {
-        return HttpOk::new(format!("reindex already aborted for '{db_name}'"), &ctx)
-            .into_response();
-    }
-    handle.abort_reindex();
-    HttpOk::new(format!("reindex aborted for '{db_name}'"), &ctx).into_response()
+    let message = if handle.abort_reindex() {
+        format!("reindex is stopping for '{db_name}'")
+    } else {
+        format!("no reindex is running for '{db_name}'")
+    };
+    HttpOk::new(message, &ctx).into_response()
 }
 
 #[derive(Serialize)]

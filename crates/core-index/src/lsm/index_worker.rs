@@ -107,10 +107,23 @@ pub enum IndexCommand {
     /// Whether a load is still settling into its final segment (`LsmIndex::settling`).
     Settling {
         config: CompactionConfig,
-        reply: Sender<bool>,
+        reply: Sender<io::Result<bool>>,
     },
 
     Shutdown,
+}
+/// Sends the command `make_command` builds and waits for the index worker's reply.
+/// For threads that only hold a `Sender`; `IndexWorker` has a method for most commands.
+pub fn ask<T>(
+    sender: &Sender<IndexCommand>,
+    make_command: impl FnOnce(Sender<io::Result<T>>) -> IndexCommand,
+    dropped_reply: &'static str,
+) -> io::Result<T> {
+    let (reply, answer) = mpsc::channel();
+    sender
+        .send(make_command(reply))
+        .map_err(|_closed| io::Error::new(io::ErrorKind::BrokenPipe, "index worker stopped"))?;
+    receive(&answer, dropped_reply)?
 }
 /// Waits for a reply. A closed channel means the worker is gone and carries no further detail.
 fn receive<T>(rx: &Receiver<T>, message: &'static str) -> io::Result<T> {
@@ -216,14 +229,6 @@ impl IndexWorker {
             .map_err(|_panic| io::Error::other("index worker panicked"))?
     }
 
-    // Fire and forget functions
-    pub fn add_indexed_documents(&self, documents: Vec<AnalyzedDocument>) -> io::Result<()> {
-        self.send(IndexCommand::AddIndexedDocuments {
-            documents: ready(documents),
-            ack: None,
-        })
-    }
-
     pub fn add_indexed_documents_deferred(
         &self,
         documents: Receiver<Vec<AnalyzedDocument>>,
@@ -259,19 +264,6 @@ impl IndexWorker {
         wait_for_acknowledgement(&acknowledged)
     }
 
-    pub fn flush(&self) -> io::Result<()> {
-        self.send(IndexCommand::Flush { ack: None })
-    }
-
-    #[timed(compaction)]
-    pub fn plan_compaction(&self, config: CompactionConfig) -> io::Result<Option<CompactionJob>> {
-        let (reply, rx) = mpsc::channel();
-
-        self.send(IndexCommand::PlanCompaction { config, reply })?;
-
-        receive(&rx, "index worker dropped compaction plan reply")?
-    }
-
     // Waiting functions
     #[timed(indexing_documents)]
     pub fn add_indexed_documents_wait(&self, documents: Vec<AnalyzedDocument>) -> io::Result<()> {
@@ -284,70 +276,23 @@ impl IndexWorker {
 
         wait_for_acknowledgement(&rx)
     }
-
-    #[timed(flushing)]
-    pub fn flush_wait(&self) -> io::Result<PendingAck> {
-        let (ack, rx) = mpsc::channel();
-
-        self.send(IndexCommand::Flush { ack: Some(ack) })?;
-
-        Ok(PendingAck(Mutex::new(rx)))
-    }
     //basically flush that does not need to be waited on
-    pub fn flush_deferred(&self) -> io::Result<PendingAck> {
+    pub fn flush(&self) -> io::Result<PendingAck> {
         let (ack, rx) = mpsc::channel();
         self.send(IndexCommand::Flush { ack: Some(ack) })?;
         Ok(PendingAck(Mutex::new(rx)))
     }
-
-    #[timed(indexing_documents)]
-    pub fn add_segment_wait(
-        &self,
-        segments: Vec<ImmutableSegment>,
-        doc_count: u64,
-    ) -> io::Result<()> {
-        let (ack, rx) = mpsc::channel();
-
-        self.send(IndexCommand::AddSegment {
-            segments,
-            doc_count,
-            ack: Some(ack),
-        })?;
-
-        wait_for_acknowledgement(&rx)
-    }
-
-    pub fn install_compaction(&self, completed: CompletedCompaction) -> io::Result<()> {
-        self.send(IndexCommand::InstallCompaction {
-            completed,
-            ack: None,
-        })
-    }
-
     pub fn segment_count(&self) -> io::Result<usize> {
         let (ack, rx) = mpsc::channel();
         self.send(IndexCommand::SegmentCount { ack })?;
 
         receive(&rx, "index worker dropped segment count reply")?
     }
-    /// Live on-disk segment paths, oldest first.
-    /// VECTOR THINGS
     pub fn disk_segment_paths(&self) -> io::Result<Vec<PathBuf>> {
         let (reply, rx) = mpsc::channel();
         self.send(IndexCommand::DiskSegments { reply })?;
         receive(&rx, "index worker dropped disk segment reply")?
     }
-    /// Attaches a finished vector file. Ok(false) means the segment was merged away meanwhile.
-    pub fn install_vectors(&self, segment: PathBuf, xpath: XPathId) -> io::Result<bool> {
-        let (reply, rx) = mpsc::channel();
-        self.send(IndexCommand::InstallVectors {
-            segment,
-            xpath,
-            reply,
-        })?;
-        receive(&rx, "index worker dropped install vectors reply")?
-    }
-    //stats
     pub fn get_stats(&self) -> io::Result<IndexingStats> {
         let (reply, rx) = mpsc::channel();
         self.send(IndexCommand::GetStats { reply })?;
@@ -550,7 +495,7 @@ fn run_index_worker(
             }
             IndexCommand::Settling { config, reply } => {
                 // A requester that stopped waiting must not stop the index worker.
-                reply.send(index.settling(&config)).unwrap_or_default();
+                drop(reply.send(Ok(index.settling(&config))));
             }
             IndexCommand::DiskSegments { reply } => {
                 // A requester that stopped waiting must not stop the index worker.
@@ -973,6 +918,7 @@ impl ReindexProgress {
         if !claimed {
             return false;
         }
+        self.cancel.store(false, Ordering::Release);
         self.total.store(total, Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
         if let Ok(mut t) = self.first_add.lock() {
@@ -1011,16 +957,6 @@ impl ReindexProgress {
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
-    }
-    pub fn reset(&self) {
-        self.phase.store(Phase::Idle as u8, Ordering::Relaxed);
-        self.total.store(0, Ordering::Relaxed);
-        self.done.store(0, Ordering::Relaxed);
-        self.cancel.store(false, Ordering::Relaxed);
-        *self
-            .first_add
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     pub fn phase(&self) -> Phase {

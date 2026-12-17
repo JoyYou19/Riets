@@ -1,17 +1,14 @@
 //! Policy, config and dictionary changes, and reindexing.
 
-use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
 use core_index::analyzer::text_analyzer::AnalyzerSet;
 use core_index::document::IndexPolicy;
-use core_index::lsm::index_worker::Phase;
 use core_protocol::errors::CorelamoError;
 use core_query::dictionary::DictionaryDocument;
 use core_timing::timed;
 use crossbeam_channel::bounded;
-use tokio::task::JoinSet;
 
 use crate::DatabaseOptions;
 use crate::shard_worker::ShardCmd;
@@ -36,35 +33,15 @@ impl ShardManager {
         }
         policy.resolve(&self.root)?;
 
-        let mut set = JoinSet::new();
-        for h in &self.shards {
-            let handle = h.clone();
-            let p = policy.clone();
-            let user = user.clone();
-            set.spawn(async move { handle.set_policy(p, user).await });
-        }
-
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        let failure = match first_err {
-            Some(e) => Some(e),
-            None => policy.save(&self.root).err().map(CorelamoError::from),
+        let applied = self
+            .on_every_shard(|_, shard| {
+                let (policy, user) = (policy.clone(), user.clone());
+                async move { shard.set_policy(policy, user).await }
+            })
+            .await;
+        let failure = match applied {
+            Ok(_) => policy.save(&self.root).err().map(CorelamoError::from),
+            Err(error) => Some(error),
         };
         if let Some(e) = failure {
             for handle in &self.shards {
@@ -101,38 +78,18 @@ impl ShardManager {
             .validate()
             .map_err(CorelamoError::InvalidData)?;
 
-        let mut set = JoinSet::new();
-        for h in &self.shards {
-            let handle = h.clone();
-            let opt = options.clone();
-            let user = user.clone();
-            set.spawn(async move { handle.set_config(opt, user).await });
-        }
-
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        let failure = match first_err {
-            Some(e) => Some(e),
-            None => options
+        let applied = self
+            .on_every_shard(|_, shard| {
+                let (options, user) = (options.clone(), user.clone());
+                async move { shard.set_config(options, user).await }
+            })
+            .await;
+        let failure = match applied {
+            Ok(_) => options
                 .save_to_file(&self.root)
                 .err()
                 .map(CorelamoError::from),
+            Err(error) => Some(error),
         };
 
         if let Some(e) = failure {
@@ -218,14 +175,11 @@ impl ShardManager {
     }
 
     #[timed(reindex)]
-    pub fn abort_reindex(&self) {
-        for h in &self.shards {
-            h.progress().cancel();
+    pub fn abort_reindex(&self) -> bool {
+        if !self.db_stats.reindex_running() {
+            return false;
         }
-        // staging dirs live under each shard root, not the db root
-        for h in &self.shards {
-            drop(fs::remove_dir_all(h.shard_root().join("index.new")));
-        }
-        self.db_stats.reindex_progress().set_phase(Phase::Cancelled);
+        self.db_stats.reindex_progress().cancel();
+        true
     }
 }

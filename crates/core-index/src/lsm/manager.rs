@@ -17,6 +17,7 @@ use crate::{
         IndexSnapshot,
         compaction::{CompactionConfig, CompactionJob, CompletedCompaction},
         manifest,
+        snapshot::DeletedTotals,
     },
     mem::MemIndex,
     numeric_values::{NumericBound, NumericValue},
@@ -48,6 +49,7 @@ pub struct LsmIndex {
     //flush queue
     flush_queue: FlushQueue,
     deleted: Arc<DeleteSet>,
+    deleted_totals: DeletedTotals,
     delete_generation: u64,
     root: Option<PathBuf>,
     next_segment_id: u64,
@@ -351,6 +353,7 @@ impl LsmIndex {
             flush_threshold,
             flush_queue: FlushQueue::default(),
             deleted: Arc::new(DeleteSet::new()),
+            deleted_totals: Arc::default(),
             delete_generation: 0,
             root: None,
             next_doc_id: 0,
@@ -463,7 +466,8 @@ impl LsmIndex {
             flush_threshold,
             flush_queue: FlushQueue::default(),
             deleted: Arc::new(deleted),
-            delete_generation: 0, //incorrect
+            deleted_totals: Arc::default(),
+            delete_generation: 0,
             root: Some(root),
             next_segment_id,
             next_doc_id,
@@ -571,8 +575,13 @@ impl LsmIndex {
             }));
         }
         segments.extend(self.query_segments.iter().cloned());
-        IndexSnapshot::new(mem, Arc::from(segments), Arc::clone(&self.deleted))
-            .with_vectors(Arc::clone(&self.vectors))
+        IndexSnapshot::new(
+            mem,
+            Arc::from(segments),
+            Arc::clone(&self.deleted),
+            Arc::clone(&self.deleted_totals),
+        )
+        .with_vectors(Arc::clone(&self.vectors))
     }
 
     #[must_use]
@@ -664,6 +673,12 @@ impl LsmIndex {
         }
         drop_flushed_generations(pending.generations);
         outcome
+    }
+    fn nothing_in_memory(&self) -> bool {
+        self.mem.term_count() == 0
+            && self.mem.doc_id_range().is_none()
+            && self.generations.is_empty()
+            && !self.has_pending_flushes()
     }
 
     /// Where a pending flush goes among the segments: before the ones added after it was
@@ -974,8 +989,6 @@ impl LsmIndex {
             return Ok(false);
         }
 
-        // If every live segment was part of this merge, the new segment is
-        // delete-free, so tombstones can be dropped (same as compact_all did).
         let merged_all = positions.len() == self.segment_handles.len();
 
         let disk = DiskSegment::open(&completed.output_path)?;
@@ -996,6 +1009,7 @@ impl LsmIndex {
         );
         let disk: Arc<dyn SearchReader + Send + Sync> = Arc::new(disk);
         segs.insert(insert_pos, disk);
+        self.deleted_totals = Arc::default();
         manifest::compact_manifest(&root, &self.disk_segment_paths())?;
 
         for handle in completed.selected {
@@ -1015,7 +1029,10 @@ impl LsmIndex {
             }
         }
 
-        if merged_all && completed.delete_generation == self.delete_generation {
+        if merged_all
+            && completed.delete_generation == self.delete_generation
+            && self.nothing_in_memory()
+        {
             self.deleted = Arc::new(DeleteSet::new());
             crate::lsm::deletes::clear_deletes(&root)?;
         }
@@ -1037,6 +1054,7 @@ impl LsmIndex {
             deleted.delete(doc_id);
         }
         self.delete_generation += 1;
+        self.deleted_totals = Arc::default();
         Ok(())
     }
 
