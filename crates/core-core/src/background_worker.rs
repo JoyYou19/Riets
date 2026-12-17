@@ -271,7 +271,13 @@ impl BackgroundLoop {
             .set_activity(BackgroundActivity::Reindexing);
 
         let built = build_staging_index(&params, store, &progress, &stats);
-
+        let built = built.and_then(|done| {
+            if progress.is_cancelled() {
+                Err(CorelamoError::Internal("reindex cancelled".into()))
+            } else {
+                Ok(done)
+            }
+        });
         self.config.stats.set_activity(BackgroundActivity::Idle);
         if let Ok(mut current) = self.current.lock() {
             *current = None;

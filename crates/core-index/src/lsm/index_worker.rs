@@ -918,6 +918,7 @@ impl ReindexProgress {
         if !claimed {
             return false;
         }
+        self.cancel.store(false, Ordering::Release);
         self.total.store(total, Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
         if let Ok(mut t) = self.first_add.lock() {
@@ -956,16 +957,6 @@ impl ReindexProgress {
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
-    }
-    pub fn reset(&self) {
-        self.phase.store(Phase::Idle as u8, Ordering::Relaxed);
-        self.total.store(0, Ordering::Relaxed);
-        self.done.store(0, Ordering::Relaxed);
-        self.cancel.store(false, Ordering::Relaxed);
-        *self
-            .first_add
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     pub fn phase(&self) -> Phase {

@@ -373,7 +373,7 @@ impl DbStats {
         }
         if self.reindex_outstanding.fetch_sub(1, Relaxed) == 1 {
             if self.reindex.is_cancelled() {
-                self.reindex.reset();
+                self.reindex.set_phase(Phase::Cancelled);
             } else {
                 self.reindex
                     .set_phase(if self.reindex_failed.load(Relaxed) {
