@@ -12,7 +12,8 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const COPY_BUF_SIZE: usize = 1024 * 1024;
-
+const MAPS_FILE: &str = "documents.maps.bin";
+const MAPS_BACKUP_FILE: &str = "documents.maps.bin.gz";
 //so panic messages are not dropped like now
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
@@ -253,7 +254,11 @@ impl BackupManager {
                     panic_message(&*payload)
                 )))
             })??;
-
+            compress_file(
+                &shard_root.join(MAPS_FILE),
+                &backup_path.join(MAPS_BACKUP_FILE),
+                &BackupProgress::new(),
+            )?;
             let manifest = BackupManifest {
                 backup_id: backup_id.to_owned(),
                 created_at: chrono::Utc::now().timestamp_millis().cast_unsigned(),
@@ -401,7 +406,7 @@ impl BackupManager {
             }
         }
     }
-   
+
     #[timed(backup)]
     fn load_manifest(&self, backup_id: &str) -> Result<BackupManifest, BackupError> {
         let path = self.shard_backup_path(backup_id).join("manifest.json");
@@ -451,10 +456,10 @@ impl BackupManager {
                     return Err(BackupError::IoError(e));
                 }
 
-                let maps_path = target_dir.join("documents.maps.bin");
-                if maps_path.exists() {
-                    drop(fs::remove_file(&maps_path));
-                }
+                let mut saved_maps =
+                    GzDecoder::new(File::open(backup_path.join(MAPS_BACKUP_FILE))?);
+                let mut restored_maps = File::create(target_dir.join(MAPS_FILE))?;
+                io::copy(&mut saved_maps, &mut restored_maps)?;
 
                 info!(self.log, "restore: unpacked full backup"; "target" => %target_dir.display());
             }
@@ -498,10 +503,7 @@ impl BackupManager {
                     }
                 }
 
-                let maps_path = target_dir.join("documents.maps.bin");
-                if maps_path.exists() {
-                    drop(fs::remove_file(&maps_path));
-                }
+             
 
                 info!(self.log, "restore: applied incremental backup"; "target" => %target_dir.display());
             }

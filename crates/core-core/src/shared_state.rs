@@ -12,7 +12,8 @@ use core_index::types::DocId;
 use core_storage::document_store::StoredDocument;
 use moka::sync::Cache;
 use tokio::task;
-
+//how ofter a read starts over bacasue compaction deleted file
+const MAX_READ_RETRIES:u32=3;
 pub struct SharedShardState {
     pub snapshot: SharedIndexSnapshot,
     pub docs: Cache<String, StoredDocument>,
@@ -60,17 +61,64 @@ impl SharedShardState {
         self.internal_to_external.shrink_to_fit();
     }
 
-    #[timed(retrieve_opps)]
+   
     /// Several documents at once, in the order of `external_ids`; None = no such document.
     /// Cached ones come from the cache; every miss is read in one blocking task that opens each
     /// segment file once. Use this rather than many `get_document` calls: those open one file
     /// per document at the same time and can run out of file handles.
+    #[timed(retrieve_opps)]
     pub async fn get_documents(
         &self,
         external_ids: Vec<String>,
     ) -> io::Result<Vec<Option<StoredDocument>>> {
-        let mut documents: Vec<Option<StoredDocument>> = vec![None; external_ids.len()];
-        let mut misses: Vec<(usize, (u32, u64))> = Vec::new();
+        let mut retries_left = MAX_READ_RETRIES;
+        loop {
+            let (mut documents, misses) = self.cached_documents(&external_ids);
+            if misses.is_empty() {
+                return Ok(documents);
+            }
+
+            let path = self.root.join("documents");
+            let locations: Vec<(u32, u64)> = misses.iter().map(|(_, location)| *location).collect();
+            let read_result =
+                task::spawn_blocking(move || read_documents_at_path(&path, &locations))
+                    .await
+                    .map_err(|e| io::Error::other(format!("disk read task panicked: {e}")))?;
+            let read_documents = match read_result {
+                Ok(read_documents) => read_documents,
+                // store compaction moved the documents and deleted the old file after their
+                // locations were read: the new locations are already in the map
+                Err(e) if e.kind() == io::ErrorKind::NotFound && retries_left > 0 => {
+                    retries_left -= 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+
+            for ((position, _), document) in misses.into_iter().zip(read_documents) {
+                if let Some(external_id) = external_ids.get(position)
+                    && self.is_current(external_id, document.internal_id)
+                {
+                    self.docs.insert(external_id.clone(), document.clone());
+                }
+                if let Some(slot) = documents.get_mut(position) {
+                    *slot = Some(document);
+                }
+            }
+            return Ok(documents);
+        }
+    }
+
+    /// The documents found in the cache, and for the others their position in `external_ids`
+    /// with the segment and offset to read. An id that doesn't exist is in neither.
+
+     #[timed(retrieve_opps)]
+    fn cached_documents(
+        &self,
+        external_ids: &[String],
+    ) -> (Vec<Option<StoredDocument>>, Vec<(usize, (u32, u64))>) {
+        let mut documents = vec![None; external_ids.len()];
+        let mut misses = Vec::new();
         for (position, external_id) in external_ids.iter().enumerate() {
             let Some(location) = self
                 .locations
@@ -89,48 +137,16 @@ impl SharedShardState {
             }
             misses.push((position, (location.segment, location.offset)));
         }
-        if misses.is_empty() {
-            return Ok(documents);
-        }
-
-        let path = self.root.join("documents");
-        let locations: Vec<(u32, u64)> = misses.iter().map(|(_, location)| *location).collect();
-        let read_documents =
-            task::spawn_blocking(move || read_documents_at_path(&path, &locations))
-                .await
-                .map_err(|e| io::Error::other(format!("disk read task panicked: {e}")))??;
-
-        for ((position, _), document) in misses.into_iter().zip(read_documents) {
-            if let Some(external_id) = external_ids.get(position) {
-                self.docs.insert(external_id.clone(), document.clone());
-            }
-            if let Some(slot) = documents.get_mut(position) {
-                *slot = Some(document);
-            }
-        }
-        Ok(documents)
+        (documents, misses)
     }
 
-    pub async fn get_document(&self, external_id: &str) -> io::Result<Option<StoredDocument>> {
-        if let Some(doc) = self.docs.get(external_id) {
-            return Ok(Some(doc));
-        }
-
-        let Some(loc) = self.locations.get(external_id).map(|r| *r.value()) else {
-            return Ok(None);
-        };
-
-        //WARN: bellow is a todo comment lmao
-        //TODO: pass this to the shared state in a pretty way, this is a placeholder
-        let path = self.root.join("documents");
-        let doc =
-            task::spawn_blocking(move || read_document_at_path(&path, loc.segment, loc.offset))
-                .await
-                .map_err(|e| io::Error::other(format!("disk read task panicked: {e}")))??;
-
-        self.docs.insert(external_id.to_owned(), doc.clone());
-        Ok(Some(doc))
+    /// False when the document was updated or deleted after it was read.
+    fn is_current(&self, external_id: &str, internal_id: DocId) -> bool {
+        self.locations
+            .get(external_id)
+            .is_some_and(|location| location.internal_id == internal_id)
     }
+
     ///VECTOR THINGS
     /// Synchronous read by internal id for background work. Unlike `get_document` it does not
     /// fill the document cache, so bulk reads do not evict documents that searches use.

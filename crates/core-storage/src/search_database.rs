@@ -434,7 +434,7 @@ impl<S: DocumentStore> SearchDatabase<S> {
         for external_id in external_ids {
             if let Some(old_id) = self.store.current_internal_id(external_id)? {
                 doc_ids.push(old_id);
-                found.push(external_id);
+                found.push(external_id.as_str());
             }
         }
         if doc_ids.is_empty() {
@@ -444,9 +444,7 @@ impl<S: DocumentStore> SearchDatabase<S> {
         self.wait_index_in_flight()?;
         self.index_worker.delete_documents_wait(doc_ids)?;
 
-        for external_id in found {
-            self.store.delete(external_id)?;
-        }
+        self.store.delete_batch(&found)?;
         Ok(())
     }
 

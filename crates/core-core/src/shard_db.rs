@@ -1476,6 +1476,16 @@ impl ShardDb {
                 records.try_fold(0usize, |count, record| record.map(|_| count + 1))
             })
             .map_err(|e| CorelamoError::Internal(format!("failed to replay WAL: {e}")))?;
+        let highest_id = self
+            .db
+            .as_ref()
+            .map_or(0, |db| db.store().max_internal_id());
+        save_maps(
+            &self.root.join("documents"),
+            &self.shared.locations,
+            highest_id,
+        )
+        .map_err(|e| CorelamoError::Internal(format!("failed to save doc maps: {e}")))?;
         let progress = self.stats.backup_progress().clone();
         self.backup
             .create_full_backup(
@@ -1893,12 +1903,9 @@ fn swap_in_restore(root: &Path) -> io::Result<()> {
     // derived from the replaced data; rebuilt from the restored files at start
     remove_dir_if_exists(&root.join("index.new"))?;
     remove_dir_if_exists(&root.join("index.old"))?;
-    match fs::remove_file(root.join("documents.maps.bin")) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(e);
-        }
-        _ => {}
-    }
+    let live_maps = root.join("documents.maps.bin");
+    fs::copy(staging.join("documents.maps.bin"), &live_maps)?;
+    File::open(&live_maps)?.sync_all()?;
     File::open(root)?.sync_all()
 }
 

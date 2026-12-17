@@ -27,6 +27,13 @@ pub trait DocumentStore {
     }
     fn get(&self, external_id: &str) -> io::Result<Option<StoredDocument>>;
     fn delete(&mut self, external_id: &str) -> io::Result<()>;
+
+    fn delete_batch(&mut self, external_ids: &[&str]) -> io::Result<()>{
+        for external_id in external_ids{
+            self.delete(external_id)?;
+        }
+        Ok(())
+    }
     fn max_internal_id(&self) -> DocId;
     fn current_internal_id(&self, external_id: &str) -> io::Result<Option<DocId>>;
     //forgets the internal ids of versions that a rewrite has replaced

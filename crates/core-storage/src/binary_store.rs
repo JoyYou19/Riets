@@ -180,9 +180,7 @@ impl StoreSnapshot {
             highest_id,
         }
     }
-    fn current_internal_id(&self, _external_id: &str) -> io::Result<Option<DocId>> {
-        Err(read_only())
-    }
+
 }
 fn read_only() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "store snapshot is read-only")
@@ -740,7 +738,8 @@ impl BinaryDocumentStore {
                 .insert(loc.internal_id, Arc::clone(&external_id));
             self.locations.insert(external_id, loc);
         }
-
+        self.highest_id
+            .fetch_max(saved.highest_id, Ordering::Relaxed);
         // 4. what was written after the snapshot
         let mut deleted_versions: HashMap<String, DocId> = HashMap::new();
         for (id, end) in tails {
@@ -791,26 +790,7 @@ impl BinaryDocumentStore {
             len,
         })
     }
-    fn current_internal_id(&self, external_id: &str) -> io::Result<Option<DocId>> {
-        Ok(self
-            .locations
-            .get(external_id)
-            .map(|location| location.internal_id))
-    }
-    #[timed(writing_files)]
-    fn append_delete(&self, external_id: &str, internal_id: DocId) -> io::Result<()> {
-        let file = OpenOptions::new()
-            .append(true)
-            .open(self.current_segment_path())?;
-        let mut writer = BufWriter::new(file);
 
-        write_u8(&mut writer, OP_DELETE)?;
-        write_string(&mut writer, external_id)?;
-        write_u64(&mut writer, internal_id)?;
-        writer.flush()?;
-        self.maybe_rotate_segment()?;
-        Ok(())
-    }
 }
 
 impl DocumentStore for BinaryDocumentStore {
@@ -900,18 +880,37 @@ impl DocumentStore for BinaryDocumentStore {
 
     #[timed(modifying_documents)]
     fn delete(&mut self, external_id: &str) -> io::Result<()> {
-        let Some(internal_id) = self.locations.get(external_id).map(|loc| loc.internal_id) else {
-            return Ok(());
-        };
-        self.append_delete(external_id, internal_id)?;
-        if let Some((_, loc)) = self.locations.remove(external_id) {
-            self.internal_to_external.remove(&loc.internal_id);
-        }
-        self.docs.invalidate(external_id);
-        self.highest_id.fetch_max(internal_id, Ordering::Relaxed);
-        Ok(())
+        self.delete_batch(&[external_id])
     }
+    #[timed(modifying_documents)]
+    fn delete_batch(&mut self, external_ids: &[&str]) -> io::Result<()> {
+        let seg_path = self.current_segment_path();
+        let file = OpenOptions::new()
+            .append(true)
+            .open(&seg_path)
+            .map_err(|e| with_path(&e, &seg_path))?;
+        let mut writer = BufWriter::new(file);
+        let mut deleted = Vec::with_capacity(external_ids.len());
+        for &external_id in external_ids {
+            let Some(internal_id) = self.locations.get(external_id).map(|loc| loc.internal_id)
+            else {
+                continue;
+            };
+            write_u8(&mut writer, OP_DELETE)?;
+            write_string(&mut writer, external_id)?;
+            write_u64(&mut writer, internal_id)?;
+            deleted.push((external_id, internal_id));
+        }
+        writer.flush()?;
 
+        for (external_id, internal_id) in deleted {
+            self.highest_id.fetch_max(internal_id, Ordering::Relaxed);
+            self.locations.remove(external_id);
+            self.internal_to_external.remove(&internal_id);
+            self.docs.invalidate(external_id);
+        }
+        self.maybe_rotate_segment()
+    }
     fn max_internal_id(&self) -> DocId {
         self.highest_id.load(Ordering::Relaxed)
     }
