@@ -107,7 +107,7 @@ pub enum IndexCommand {
     /// Whether a load is still settling into its final segment (`LsmIndex::settling`).
     Settling {
         config: CompactionConfig,
-       reply: Sender<io::Result<bool>>,
+        reply: Sender<io::Result<bool>>,
     },
 
     Shutdown,
@@ -228,8 +228,6 @@ impl IndexWorker {
             .join()
             .map_err(|_panic| io::Error::other("index worker panicked"))?
     }
-
-
 
     pub fn add_indexed_documents_deferred(
         &self,

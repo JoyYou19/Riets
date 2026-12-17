@@ -28,6 +28,21 @@ impl ShardManager {
         }
         Ok(())
     }
+    async fn discard_failed_backup(
+        &self,
+        backup_id: &str,
+        backup_root: &std::path::Path,
+        user: &str,
+    ) {
+        for shard in &self.shards {
+            drop(
+                shard
+                    .delete_backup(backup_id.to_owned(), user.to_owned())
+                    .await,
+            );
+        }
+        drop(fs::remove_dir_all(backup_root));
+    }
 
     pub fn finish_backup(&self, ok: bool) {
         self.db_stats.finish_backup(ok);
@@ -35,7 +50,10 @@ impl ShardManager {
 
     #[timed(backup)]
     pub async fn backup_full(&self, user: String) -> Result<Vec<BackupManifest>, CorelamoError> {
-        let backup_id = format!("full_{}", chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S"));
+        let backup_id = format!(
+            "full_{}",
+            chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S-%3f")
+        );
         let backup_root = self.backup_dir.join(&backup_id);
         fs::create_dir_all(&backup_root).map_err(|e| CorelamoError::Internal(e.to_string()))?;
         for (src, dst) in &[
@@ -63,7 +81,8 @@ impl ShardManager {
             })
             .await;
         if backed_up.is_err() {
-            drop(fs::remove_dir_all(&backup_root));
+            self.discard_failed_backup(&backup_id, &backup_root, &user)
+                .await;
         }
         backed_up
     }
@@ -73,7 +92,10 @@ impl ShardManager {
         &self,
         user: String,
     ) -> Result<Vec<Option<BackupManifest>>, CorelamoError> {
-        let backup_id = format!("incr_{}", chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S"));
+        let backup_id = format!(
+            "incr_{}",
+            chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S-%3f")
+        );
         let backup_root = self.backup_dir.join(&backup_id);
 
         fs::create_dir_all(&backup_root).map_err(|e| CorelamoError::Internal(e.to_string()))?;
@@ -92,13 +114,15 @@ impl ShardManager {
                 }
             })
             .await;
-        // failed, or no shard had anything new: the folder is of no use
-        let nothing_saved = match &backed_up {
-            Ok(manifests) => manifests.iter().all(Option::is_none),
-            Err(_) => true,
-        };
-        if nothing_saved {
-            drop(fs::remove_dir_all(&backup_root));
+        match &backed_up {
+            Ok(manifests) if manifests.iter().all(Option::is_none) => {
+                drop(fs::remove_dir_all(&backup_root));
+            }
+            Ok(_) => {}
+            Err(_) => {
+                self.discard_failed_backup(&backup_id, &backup_root, &user)
+                    .await
+            }
         }
         backed_up
     }
@@ -162,9 +186,6 @@ impl ShardManager {
         Ok(())
     }
 
-    /// Deletes every backup chain (a full backup and its incrementals) whose newest backup is
-    /// older than `lifetime`. A chain is deleted whole: an incremental can't be restored without
-    /// the backups before it.
     #[timed(backup)]
     pub async fn delete_backups_old(&self, lifetime: Duration) -> Result<(), CorelamoError> {
         let lifetime_ms = u64::try_from(lifetime.as_millis()).unwrap_or(u64::MAX);
@@ -180,8 +201,6 @@ impl ShardManager {
         Ok(())
     }
 
-    /// Removes backup folders with no `shard-*` part left. Skipped while a backup runs,
-    /// since a new backup's folder has no shard part yet.
     fn remove_backup_folders_without_shard_parts(&self) {
         if self.db_stats.backup_progress().is_running() {
             return;

@@ -17,9 +17,12 @@ use std::{
 
 use core_embed::{Embedder, ModelRegistry};
 use core_index::{
-    background::background_pool, lsm::{
-        compaction::{CompactionConfig, run_compaction_cycle}, index_worker::{IndexCommand, ReindexProgress, ask},
-    }, vector::{GraphBuildParams, build_graph_file, hnsw_file_path},
+    background::background_pool,
+    lsm::{
+        compaction::{CompactionConfig, run_compaction_cycle},
+        index_worker::{IndexCommand, ReindexProgress, ask},
+    },
+    vector::{GraphBuildParams, build_graph_file, hnsw_file_path},
 };
 use core_protocol::errors::CorelamoError;
 use core_storage::binary_store::run_segment_compaction;

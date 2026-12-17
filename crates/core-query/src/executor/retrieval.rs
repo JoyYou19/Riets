@@ -15,7 +15,7 @@ use crate::resolver::FieldCtx;
 use crate::scorer::BoxScorer;
 use crate::scorers::{AndScorer, OrScorer, RowScorer, SynonymScorer, TermScorer};
 use crate::wand::{
-    FieldClauses, FormRef, WandHit, conjunctive_top_k_grouped, conjunctive_top_k_multi_field,
+    FieldClauses, WandHit, conjunctive_top_k_grouped, conjunctive_top_k_multi_field,
     wand_top_k_grouped, wand_top_k_grouped_with_any, wand_top_k_multi_field,
 };
 use crate::{ScoredPosting, SearchHit, TopHit, rank_order};

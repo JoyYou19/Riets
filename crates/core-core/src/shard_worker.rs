@@ -6,12 +6,12 @@ use roaring::RoaringTreemap;
 use simd_json::OwnedValue;
 
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use std::io;
 
 use core_backup::backup::{BackupManifest, read_shard_manifests};
 use core_index::analyzer::Analyzer;
@@ -1004,7 +1004,7 @@ impl ShardHandle {
         })
         .await?
     }
-  
+
     #[timed(backup)]
     pub fn list_backups(&self) -> Result<Vec<BackupManifest>, CorelamoError> {
         let backup_dir = self
@@ -1246,16 +1246,6 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared: &Arc<SharedShardStat
                 shared.is_backing_up.store(true, Ordering::Release);
                 let result = shard.backup_full(&user, &shard_backup_path, &backup_id);
                 shared.is_backing_up.store(false, Ordering::Release);
-                if let Ok(manifest) = &result {
-                    *shared
-                        .last_backup_id
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(manifest.backup_id.clone());
-                    shared
-                        .last_backup_at
-                        .store(manifest.created_at, Ordering::Release);
-                }
                 drop(resp.send(result));
             }
             ShardCmd::BackupIncremental {
@@ -1264,32 +1254,11 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared: &Arc<SharedShardStat
                 user,
                 resp,
             } => {
-                if shared
-                    .last_backup_id
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_none()
-                {
-                    drop(resp.send(Err(CorelamoError::Internal(
-                        "no previous backup found for incremental backup".into(),
-                    ))));
-                    continue;
-                }
                 shared.is_backing_up.store(true, Ordering::Release);
                 let segment_dir = shard.root().join("documents");
                 let result =
                     shard.backup_incremental(&shard_backup_path, &backup_id, user, &segment_dir);
                 shared.is_backing_up.store(false, Ordering::Release);
-                if let Ok(Some(manifest)) = &result {
-                    *shared
-                        .last_backup_id
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(manifest.backup_id.clone());
-                    shared
-                        .last_backup_at
-                        .store(manifest.created_at, Ordering::Release);
-                }
                 drop(resp.send(result));
             }
 

@@ -1,5 +1,4 @@
 use std::io;
-use std::sync::atomic::AtomicU64;
 use std::{path::PathBuf, sync::Arc, sync::atomic::AtomicBool};
 
 use core_storage::binary_store::{
@@ -23,8 +22,7 @@ pub struct SharedShardState {
     pub is_clearing: AtomicBool,
     pub is_backing_up: AtomicBool,
     pub is_restoring: AtomicBool,
-    pub last_backup_at: AtomicU64,
-    pub last_backup_id: std::sync::RwLock<Option<String>>,
+
     pub root: PathBuf,
 }
 
@@ -42,8 +40,7 @@ impl SharedShardState {
             is_clearing: AtomicBool::new(false),
             is_backing_up: AtomicBool::new(false),
             is_restoring: AtomicBool::new(false),
-            last_backup_at: AtomicU64::new(0),
-            last_backup_id: std::sync::RwLock::new(None),
+
             root,
         }
     }
@@ -119,7 +116,7 @@ impl SharedShardState {
             return Ok(Some(doc));
         }
 
-        let Some(loc) = self.locations.get(&*external_id).map(|r| *r.value()) else {
+        let Some(loc) = self.locations.get(external_id).map(|r| *r.value()) else {
             return Ok(None);
         };
 

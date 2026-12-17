@@ -372,7 +372,6 @@ pub fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
     }
 }
 
-
 fn interrupted() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "compaction stopped")
 }

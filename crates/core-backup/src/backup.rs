@@ -191,6 +191,7 @@ impl BackupManager {
         fs::write(&tmp, simd_json::to_string(&state)?)?;
         File::open(&tmp)?.sync_all()?;
         fs::rename(&tmp, &dst)?;
+        sync_dir(&self.backup_dir)?;
         Ok(())
     }
     #[timed(backup)]
@@ -270,15 +271,11 @@ impl BackupManager {
 
         match result {
             Ok(manifest) => {
-                let old_id = self.last_backup_id.clone();
                 self.last_backup_id = Some(backup_id.to_owned());
                 // in create_full_backup, where last_backup_offset is set
                 self.last_segment_offset = last_segment_offset;
                 self.last_segment_id = last_segment;
                 self.save_state()?;
-                if let Some(old_id) = old_id {
-                    self.delete_incremental_chain(&old_id);
-                }
 
                 Ok(manifest)
             }
@@ -329,6 +326,20 @@ impl BackupManager {
         let diff =
             Self::read_segment_diff(segment_dir, self.last_segment_id, self.last_segment_offset)?;
         if diff.is_empty() {
+            // a restore needs a manifest from every shard, also from one with nothing new
+            fs::create_dir_all(backup_path)?;
+            let manifest = BackupManifest {
+                backup_id: backup_id.to_owned(),
+                created_at: chrono::Utc::now().timestamp_millis().cast_unsigned(),
+                backup_type: BackupType::Incremental,
+                start_offset: self.last_segment_offset,
+                document_count,
+                record_count: 0,
+                parent_backup_id: Some(parent_id),
+                last_backup_segment: self.last_segment_id,
+                last_backup_offset: self.last_segment_offset,
+            };
+            write_manifest_atomic(backup_path, &manifest)?;
             return Ok(None);
         }
 
@@ -568,25 +579,6 @@ impl BackupManager {
     #[timed(restore)]
     pub fn cleanup_after_restore(&mut self, restored_backup_id: &str) -> Result<(), BackupError> {
         let restored_manifest = self.load_manifest(restored_backup_id)?;
-
-        let all_manifests = self.list_backups()?;
-      
-        for manifest in all_manifests {
-            if manifest.backup_type == BackupType::Incremental
-                && manifest.start_offset >= restored_manifest.last_backup_offset
-            {
-                let path = self.shard_backup_path(&manifest.backup_id);
-                if let Err(e) = fs::remove_dir_all(&path) {
-                    error!(
-                        self.log,
-                        "failed to delete stale incremental {}: {}",
-                        manifest.backup_id,
-                        e //gnj nepareizi
-                    );
-                }
-            }
-        }
-
         // Reset manager state to the restored point so the next incremental
         // starts from the correct offset.
         self.last_backup_id = Some(restored_backup_id.to_owned());

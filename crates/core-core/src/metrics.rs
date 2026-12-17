@@ -394,8 +394,6 @@ impl DbStats {
         true
     }
 
- 
-
     // ---- reads ----
 
     pub fn metrics(&self) -> DatabaseMetrics {

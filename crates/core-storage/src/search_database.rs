@@ -159,14 +159,14 @@ pub struct SearchDocumentHit {
 impl<S: DocumentStore> SearchDatabase<S> {
     #[timed(database_lifecycle)]
     pub fn new(store: S, index: LsmIndex, analyzer: Analyzer) -> io::Result<Self> {
-    Self::with_shard_policy(
-        store,
-        index,
-        analyzer,
-        IndexPolicy::default_document(),
-        ShardId(0),
-    )
-}
+        Self::with_shard_policy(
+            store,
+            index,
+            analyzer,
+            IndexPolicy::default_document(),
+            ShardId(0),
+        )
+    }
 
     pub const fn store(&self) -> &S {
         &self.store
@@ -212,22 +212,22 @@ impl<S: DocumentStore> SearchDatabase<S> {
         Ok(())
     }
 
-   pub fn with_shard_policy(
-    store: S,
-    index: LsmIndex,
-    analyzer: Analyzer,
-    policy: IndexPolicy,
-    shard_id: ShardId,
-) -> io::Result<Self> {
-    Self::with_shard_policy_and_snapshot(
-        store,
-        index,
-        analyzer,
-        policy,
-        shard_id,
-        SharedIndexSnapshot::empty(),
-    )
-}
+    pub fn with_shard_policy(
+        store: S,
+        index: LsmIndex,
+        analyzer: Analyzer,
+        policy: IndexPolicy,
+        shard_id: ShardId,
+    ) -> io::Result<Self> {
+        Self::with_shard_policy_and_snapshot(
+            store,
+            index,
+            analyzer,
+            policy,
+            shard_id,
+            SharedIndexSnapshot::empty(),
+        )
+    }
 
     #[timed(database_lifecycle)]
     pub fn with_shard_policy_and_snapshot(

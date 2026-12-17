@@ -16,7 +16,6 @@ use core_query::dictionary::SynonymRegistry;
 use core_timing::timed;
 use crossbeam_channel::bounded;
 use parking_lot::{Mutex, RwLock};
-use tokio::task::JoinSet;
 
 use crate::graph_journal::GraphJournal;
 use crate::metrics::DbStats;
@@ -331,7 +330,6 @@ impl ShardManager {
 
     #[timed(database_lifecycle)]
     pub async fn clear_all(&self) -> Result<(), CorelamoError> {
-
         let all_fields = AllFields::new();
         all_fields.save(&self.root)?;
         *self.all_fields.write() = all_fields;

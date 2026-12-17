@@ -12,7 +12,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Sender},
+        mpsc::Sender,
     },
     time::{Duration, Instant},
 };
@@ -20,7 +20,15 @@ use std::{
 use ahash::{HashMap, HashMapExt};
 use core_embed::EmbedLease;
 use core_index::{
-    disk::reader::DiskSegment, document::IndexPolicy, lsm::{index_worker::{IndexCommand, ask}, snapshot::IndexSnapshot}, search::SearchIndex, types::{DocId, XPathId}, vector::{
+    disk::reader::DiskSegment,
+    document::IndexPolicy,
+    lsm::{
+        index_worker::{IndexCommand, ask},
+        snapshot::IndexSnapshot,
+    },
+    search::SearchIndex,
+    types::{DocId, XPathId},
+    vector::{
         GraphBuildParams, MIN_ROWS_FOR_GRAPH, SegmentVectors, VectorFile, VectorFileWriter,
         build_graph_file, extend_graph_file, hnsw_file_path, tail_file_path, vector_file_path,
     },
@@ -690,8 +698,6 @@ pub fn write_fold(task: &FoldTask, log: &Logger) -> io::Result<()> {
     }
     Ok(())
 }
-
-
 
 /// Installs a fold written by `write_fold`; false when the segment was merged away meanwhile.
 pub fn install_fold(
