@@ -242,6 +242,42 @@ async fn shutdown_signal() {
     warn!(log, "Shutting down gracefully..."; "shutdown_signal" => %reason);
 }
 
+/// Raises this process's open-file limit (`ulimit -n`) as far as the system allows. macOS starts
+/// processes at 256, far too few for a database: index segments, WALs, backups and document
+/// reads all hold files. Returns the limit in force afterwards.
+#[cfg(unix)]
+fn raise_open_file_limit() -> io::Result<u64> {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit only writes into the struct it is given, which lives on this stack
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limits) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // macOS refuses a soft limit above kern.maxfilesperproc even when the hard limit is
+    // "unlimited", so try the hard limit first, then smaller common values
+    for wanted_limit in [limits.rlim_max, 1_048_576, 65_536, 10_240] {
+        if wanted_limit <= limits.rlim_cur || wanted_limit > limits.rlim_max {
+            continue;
+        }
+        let raised = libc::rlimit {
+            rlim_cur: wanted_limit,
+            rlim_max: limits.rlim_max,
+        };
+        // SAFETY: setrlimit only reads the struct it is given
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) } == 0 {
+            return Ok(wanted_limit);
+        }
+    }
+    Ok(limits.rlim_cur)
+}
+
+#[cfg(not(unix))]
+fn raise_open_file_limit() -> std::io::Result<u64> {
+    Ok(0)
+}
+
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -281,7 +317,7 @@ async fn run() -> io::Result<()> {
     //logging izmantojot slog lib
     let cli_overrides = corelamo_settings::parse_args()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let settings = corelamo_settings::load_or_init_settings(cli_overrides)?;
+    let settings = corelamo_settings::load_or_init_settings(&cli_overrides)?;
     corelamo_settings::validate_settings(&settings)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
@@ -289,6 +325,10 @@ async fn run() -> io::Result<()> {
     let (log, _guard) = logger::program_logger(&root_path);
     let _slog_guard = slog_scope::set_global_logger(log.clone());
     info!(log, "Riets activated");
+    match raise_open_file_limit() {
+        Ok(open_file_limit) => info!(log, "open file limit"; "limit" => open_file_limit),
+        Err(e) => warn!(log, "could not raise the open file limit"; "error" => %e),
+    }
 
     //held until the process exits; must be taken before any database file is touched
     let _root_lock = lock_root(&root_path).inspect_err(|e| {
@@ -387,7 +427,10 @@ async fn run() -> io::Result<()> {
     let state_for_shutdown = state.clone();
 
     //login
-    let public_routes = Router::new().route("/api/login", post(handlers::login_handler));
+   let public_routes = Router::new()
+    .route("/api/login", post(handlers::login_handler))
+    // anyone can reach these without an account, and a login is only a name and a password
+    .layer(DefaultBodyLimit::max(64 * 1024));
     //pec login
     //god forbid someone breaks this
     let protected_routes = Router::new()
@@ -559,7 +602,10 @@ async fn run() -> io::Result<()> {
             "/api/databases/{db_name}/disk-usage",
             get(handlers::disk_usage_handler),
         )
-        .route("/api/databases/{db_name}/aggregate", post(handlers::aggregate_handler))
+        .route(
+            "/api/databases/{db_name}/aggregate",
+            post(handlers::aggregate_handler),
+        )
         .route(
             "/api/databases/{db_name}/graph/link",
             post(handlers::link_handler),
@@ -571,6 +617,18 @@ async fn run() -> io::Result<()> {
         .route(
             "/api/databases/{db_name}/graph/edges",
             post(handlers::graph_edges_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/traverse",
+            post(handlers::graph_traverse_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/shortest_path",
+            post(handlers::graph_shortest_path_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/verify",
+            post(handlers::graph_verify_handler),
         );
     let protected_routes = if enable_auth {
         protected_routes.layer(from_fn_with_state(
@@ -647,7 +705,7 @@ async fn run() -> io::Result<()> {
     // kept the process alive forever; after the drain timeout the remaining ones are cut
     let mut deadline_rx = stop_rx;
     tokio::select! {
-        served = &mut server => served?,
+        served_server = &mut server => served_server?,
         () = async {
             drop(deadline_rx.wait_for(|stop| *stop).await);
             tokio::time::sleep(HTTP_DRAIN_TIMEOUT).await;

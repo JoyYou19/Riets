@@ -16,5 +16,4 @@ pub enum GraphError {
     DamagedRecord(String),
     #[error("graph snapshot is damaged:{0}")]
     DamagedSnapshot(String),
-   
 }

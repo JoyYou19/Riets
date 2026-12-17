@@ -93,7 +93,7 @@ impl WildcardPattern {
         self.matches_from(0, 0, &chars)
     }
 
-        fn matches_from(&self, token_i: usize, char_i: usize, chars: &[char]) -> bool {
+    fn matches_from(&self, token_i: usize, char_i: usize, chars: &[char]) -> bool {
         let Some(token) = self.tokens.get(token_i) else {
             return char_i == chars.len();
         };
@@ -108,8 +108,9 @@ impl WildcardPattern {
                 window.iter().copied().eq(lit.chars())
                     && self.matches_from(token_i + 1, char_i + len, chars)
             }
-            WildcardToken::Any => (char_i..=chars.len())
-                .any(|next_i| self.matches_from(token_i + 1, next_i, chars)),
+            WildcardToken::Any => {
+                (char_i..=chars.len()).any(|next_i| self.matches_from(token_i + 1, next_i, chars))
+            }
             WildcardToken::One => {
                 !rest.is_empty() && self.matches_from(token_i + 1, char_i + 1, chars)
             }

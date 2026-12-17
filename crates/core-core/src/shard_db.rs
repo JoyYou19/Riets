@@ -9,13 +9,13 @@ use core_index::{
     document::IndexPolicy,
     lsm::{
         LsmIndex,
-        index_worker::{IndexCommand, IndexingStats, ReindexProgress, ReindexingStats},
+        index_worker::{IndexingStats, ReindexProgress, ReindexingStats},
     },
     search::SearchIndex,
     types::{ARRAY_ROW_FLAG, DocId, ShardId},
 };
 use core_protocol::{
-    command_reponse_definitions::{LookupCommand, LookupResponse},
+    command_response_definitions::{LookupCommand, LookupResponse},
     command_response_helpers::apply_merge_patch,
     errors::{CorelamoError, DocFailure, FailReason},
     format::Format,
@@ -24,16 +24,17 @@ use core_timing::timed;
 use indexmap::IndexMap;
 use simd_json::OwnedValue;
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
-    time::{Duration, Instant, SystemTime},
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use crate::{
     background_worker::{BackgroundConfig, BackgroundWorker},
+    graph_journal::GraphJournal,
     metrics::{BackgroundActivity, BackgroundStats, DatabaseMetrics, DbStats, ShardStatsHandle},
     options::DatabaseOptions,
     reindex::{CompletedShardReindex, REINDEX_COMPLETE, ReindexParams, ReindexTask},
@@ -46,14 +47,10 @@ use core_storage::{
     binary_store::{
         BinaryDocumentStore, CompletedSegmentCompaction, DEFAULT_SEGMENT_SIZE,
         SegmentCompactionJob, StoreSnapshot, save_maps,
-    },
-    document_store::{DocumentStore, StoredDocument},
-    json_parse::{parse_into_node, parse_source_into_node},
-    search_database::{
+    }, document_store::{DocumentStore, StoredDocument}, json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node}, search_database::{
         DeleteReport, DocumentInput, FlushTicket, IndexMode, InsertReport, ReplaceReport,
         SearchDatabase,
-    },
-    wal::{SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
+    }, wal::{MAX_ENTRY_SIZE, SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
 };
 
 use crate::embed::EmbeddingJob;
@@ -184,7 +181,8 @@ impl ShardDb {
         let name = root
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("unknown").to_owned();
+            .unwrap_or("unknown")
+            .to_owned();
 
         if !root.exists() {
             return Err(CorelamoError::NotFound(format!(
@@ -201,16 +199,20 @@ impl ShardDb {
             })?;
 
         let log = logger::shard_logger(&root, &name);
-        match recover_interrupted_restore(&root) {
-            Ok(true) => warn!(log, "finished a restore interrupted by a crash"; "shard" => &name),
-            Ok(false) => {}
+        let restore_committed = GraphJournal::resotre_is_comitted(db_root.as_ref());
+        let finished_restore = match recover_interrupted_restore(&root, restore_committed) {
+            Ok(true) => {
+                warn!(log, "finished an interrupted restore"; "shard" => &name);
+                true
+            }
+            Ok(false) => false,
             Err(e) => {
                 return Err(CorelamoError::Internal(format!(
                     "finishing an interrupted restore in {}: {e}",
                     root.display()
                 )));
             }
-        }
+        };
         match recover_interrupted_reindex(&root) {
             Ok(Some(what)) => warn!(log, "{what}"; "shard" => &name),
             Ok(None) => {}
@@ -226,7 +228,13 @@ impl ShardDb {
             .map_err(|e| CorelamoError::Internal(format!("failed to open WAL: {e}")))?;
         let backup_dir = db_root.as_ref().join("backups");
         fs::create_dir_all(&backup_dir)?;
-        let backup = BackupManager::new(backup_dir, name.clone(), 0, 0, log.clone());
+        let mut backup = BackupManager::new(backup_dir, name.clone(), 0, 0, log.clone());
+        if finished_restore {
+            // the saved backup position belongs to the data that was replaced
+            backup
+                .require_full_backup()
+                .map_err(|e| CorelamoError::Internal(e.to_string()))?;
+        }
 
         let doc_cache_budget = options.doc_cache_budget_bytes(shard_count);
         Ok(Self {
@@ -272,7 +280,7 @@ impl ShardDb {
         // `position` counts every record in WAL order; pass 2 walks the same order.
         let mut last_clear: Option<usize> = None;
         let mut to_replay = 0usize;
-        let position = 0usize;
+
         for (mut position, item) in self.wal.records().map_err(replay_err)?.enumerate() {
             let (segment, n, payload) = item.map_err(replay_err)?;
             match bincode::decode_from_slice::<WalRecord, _>(&payload, bincode::config::standard())
@@ -482,14 +490,9 @@ impl ShardDb {
             .iter()
             .map(|entry| entry.value().internal_id)
             .collect();
-        let sender = db.index_sender();
-        let (reply, rx) = mpsc::channel();
-        sender
-            .send(IndexCommand::DiskSegments { reply })
-            .map_err(|_stop| CorelamoError::Internal("index worker stopped during recovery".into()))?;
-        let segments = rx
-            .recv()
-            .map_err(|_drop| CorelamoError::Internal("index worker dropped the segment list".into()))?
+        let segments = db
+            .index_worker()
+            .disk_segment_paths()
             .map_err(|e| CorelamoError::Internal(format!("listing segments failed: {e}")))?;
         let snapshot = self.shared.snapshot.get();
         let mut stale: HashSet<DocId> = HashSet::new();
@@ -506,19 +509,8 @@ impl ShardDb {
             }
         }
         if !stale.is_empty() {
-            let (ack, acked) = mpsc::channel();
-            sender
-                .send(IndexCommand::DeleteDocuments {
-                    doc_ids: stale.iter().copied().collect(),
-                    publish: true,
-                    ack: Some(ack),
-                })
-                .map_err(|_stop| {
-                    CorelamoError::Internal("index worker stopped during recovery".into())
-                })?;
-            acked
-                .recv()
-                .map_err(|_drop| CorelamoError::Internal("index worker dropped a delete".into()))?
+            db.index_worker()
+                .delete_documents_wait(stale.iter().copied().collect())
                 .map_err(|e| {
                     CorelamoError::Internal(format!("removing stale entries failed: {e}"))
                 })?;
@@ -743,8 +735,15 @@ impl ShardDb {
             .map_err(|e| CorelamoError::Internal(format!("wal append failed: {e}")))
     }
     fn wal_encode_record(record: &WalRecordRef<'_>) -> Result<Vec<u8>, CorelamoError> {
-        bincode::encode_to_vec(record, bincode::config::standard())
-            .map_err(|e| CorelamoError::Internal(format!("wal encode failed: {e}")))
+        let encoded = bincode::encode_to_vec(record, bincode::config::standard())
+            .map_err(|e| CorelamoError::Internal(format!("wal encode failed: {e}")))?;
+        // checked here, before the WAL is touched: a failed append marks the shard as failed
+        if encoded.len() > MAX_ENTRY_SIZE as usize {
+            return Err(CorelamoError::InvalidData(
+                "request too large for one write, split it into smaller ones".into(),
+            ));
+        }
+        Ok(encoded)
     }
     fn wal_append_encoded(&self, encoded: &[u8]) -> Result<u64, CorelamoError> {
         self.wal
@@ -1029,7 +1028,7 @@ impl ShardDb {
     #[timed(reindex)]
     pub fn commit_reindex(&mut self, done: &CompletedShardReindex) -> Result<(), CorelamoError> {
         if done.generation != self.generation {
-            drop( fs::remove_dir_all(&done.staging_root));
+            drop(fs::remove_dir_all(&done.staging_root));
             return Err(CorelamoError::Conflict(
                 "reindex result is from a superseded run".into(),
             ));
@@ -1235,11 +1234,14 @@ impl ShardDb {
                     continue;
                 }
             };
+            let mut field_paths = BTreeSet::new();
+            collect_raw_field_paths(&value, "", &mut field_paths);
             inputs.push(DocumentInput {
                 external_id: id,
                 parsed,
                 source,
                 format: Format::JSON,
+                field_paths: field_paths.into_iter().collect(),
             });
         }
         let mut report = if inputs.is_empty() {
@@ -1438,7 +1440,7 @@ impl ShardDb {
     pub fn backup_full(
         &mut self,
         user: &String,
-        shard_backup_path: &PathBuf,
+        shard_backup_path: &Path,
         backup_id: &String,
     ) -> Result<BackupManifest, CorelamoError> {
         if self.wal_reindex.is_some() {
@@ -1467,8 +1469,8 @@ impl ShardDb {
     }
     fn run_full_backup(
         &mut self,
-        shard_backup_path: &PathBuf,
-        backup_id: &String,
+        shard_backup_path: &Path,
+        backup_id: &str,
     ) -> Result<BackupManifest, CorelamoError> {
         let record_count = self
             .wal
@@ -1477,6 +1479,16 @@ impl ShardDb {
                 records.try_fold(0usize, |count, record| record.map(|_| count + 1))
             })
             .map_err(|e| CorelamoError::Internal(format!("failed to replay WAL: {e}")))?;
+        let highest_id = self
+            .db
+            .as_ref()
+            .map_or(0, |db| db.store().max_internal_id());
+        save_maps(
+            &self.root.join("documents"),
+            &self.shared.locations,
+            highest_id,
+        )
+        .map_err(|e| CorelamoError::Internal(format!("failed to save doc maps: {e}")))?;
         let progress = self.stats.backup_progress().clone();
         self.backup
             .create_full_backup(
@@ -1518,7 +1530,7 @@ impl ShardDb {
         user: String,
         segment_dir: &Path,
     ) -> Result<Option<BackupManifest>, CorelamoError> {
-        info!(self.log, "Incremental backup made"; "user"=> user, "backup_id"=> backup_id.clone());
+        info!(self.log, "Incremental backup made"; "user"=> user, "backup_id"=> backup_id);
         let progress = self.stats.backup_progress().clone();
         self.backup
             .create_incremental_backup(
@@ -1541,6 +1553,10 @@ impl ShardDb {
         if let Err(e) = self.backup.restore_chain(backup_id, &staging) {
             drop(fs::remove_dir_all(&staging));
             return Err(CorelamoError::Internal(e.to_string()));
+        }
+        if let Err(e) = sync_tree(&staging).and_then(|()| sync_dir(&self.root)) {
+            drop(fs::remove_dir_all(&staging));
+            return Err(CorelamoError::Internal(format!("restore: {e}")));
         }
         Ok(())
     }
@@ -1591,7 +1607,7 @@ impl ShardDb {
             .map_err(|e| CorelamoError::Internal(e.to_string()))
     }
 
-     #[timed(backup)]
+    #[timed(backup)]
     pub fn delete_backup(&mut self, backup_id: &str, user: String) -> Result<(), CorelamoError> {
         let deleted = self
             .backup
@@ -1600,13 +1616,7 @@ impl ShardDb {
         info!(self.log, "backup deleted"; "Backup id" => backup_id, "Deleted" => ?deleted, "User" => user);
         Ok(())
     }
-    #[timed(backup)]
-    pub fn delete_backups_old(&self, cutoff: SystemTime) -> Result<(), CorelamoError> {
-        self.backup
-            .delete_backups_old(cutoff)
-            .map_err(|e| CorelamoError::Internal(e.to_string()))?;
-        Ok(())
-    }
+
     /// Deletes the index, the document store and the maps file, and any reindex leftovers.
     fn remove_data_files(&self) -> io::Result<()> {
         for dir in ["index", "documents", "index.new", "index.old"] {
@@ -1783,7 +1793,7 @@ impl ShardDb {
         }
         self.stats.set_compaction_enabled(compacting);
 
-       self.background_worker = match BackgroundWorker::start(BackgroundConfig {
+        self.background_worker = match BackgroundWorker::start(BackgroundConfig {
             index: db.index_sender(),
             shard_tx,
             compaction,
@@ -1794,8 +1804,8 @@ impl ShardDb {
             models: Arc::clone(&self.models),
             stats: self.stats.clone(),
             log: self.log.new(slog::o!("component" => "background")),
-        }){
-        Ok(worker) => Some(worker),
+        }) {
+            Ok(worker) => Some(worker),
             Err(e) => {
                 // the shard still serves reads and writes; compaction and embedding wait for the
                 // next restart of the background worker
@@ -1833,6 +1843,8 @@ fn documents_from_wal(
                 parsed,
                 source: doc.source,
                 format: doc.format,
+                // already in all_fields from when the document was first written
+                field_paths: Vec::new(),
             }),
             Err(reason) => warn!(log, "WAL replay: document no longer matches the policy, skipped";
                 "external_id" => %doc.external_id, "reason" => ?reason),
@@ -1876,11 +1888,8 @@ fn swap_in_restore(root: &Path) -> io::Result<()> {
     let staging = root.join(RESTORE_STAGING);
     let old = root.join(RESTORE_OLD);
     if !old.exists() {
-        for dir in RESTORE_DATA_DIRS {
-            sync_tree(&staging.join(dir))?;
-        }
         fs::create_dir(&old)?;
-        File::open(root)?.sync_all()?;
+        sync_dir(root)?;
     }
     for dir in RESTORE_DATA_DIRS {
         let prepared = staging.join(dir);
@@ -1897,12 +1906,9 @@ fn swap_in_restore(root: &Path) -> io::Result<()> {
     // derived from the replaced data; rebuilt from the restored files at start
     remove_dir_if_exists(&root.join("index.new"))?;
     remove_dir_if_exists(&root.join("index.old"))?;
-    match fs::remove_file(root.join("documents.maps.bin")) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(e);
-        }
-        _ => {}
-    }
+    let live_maps = root.join("documents.maps.bin");
+    fs::copy(staging.join("documents.maps.bin"), &live_maps)?;
+    File::open(&live_maps)?.sync_all()?;
     File::open(root)?.sync_all()
 }
 
@@ -1913,14 +1919,21 @@ fn finish_restore_swap(root: &Path) -> io::Result<()> {
     File::open(root)?.sync_all()
 }
 
-fn recover_interrupted_restore(root: &Path) -> io::Result<bool> {
-    if root.join(RESTORE_OLD).exists() {
+fn recover_interrupted_restore(root: &Path, restore_committed: bool) -> io::Result<bool> {
+    let staging = root.join(RESTORE_STAGING);
+    let swap_started = root.join(RESTORE_OLD).exists();
+    // a finished swap has moved these folders out, so an empty staging folder doesn't count
+    let swap_pending = restore_committed
+        && RESTORE_DATA_DIRS
+            .iter()
+            .all(|dir| staging.join(dir).exists());
+    if swap_started || swap_pending {
         swap_in_restore(root)?;
         remove_dir_if_exists(&root.join("wal"))?;
         finish_restore_swap(root)?;
         return Ok(true);
     }
-    remove_dir_if_exists(&root.join(RESTORE_STAGING))?;
+    remove_dir_if_exists(&staging)?;
     Ok(false)
 }
 fn recover_interrupted_reindex(root: &Path) -> io::Result<Option<&'static str>> {

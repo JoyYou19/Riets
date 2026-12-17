@@ -7,13 +7,15 @@ use crate::analyzer::text_analyzer::AnalyzerSet;
 use crate::document::indexed::{BoolPoint, NumericPoint};
 use crate::document::policy::ExactMode;
 use crate::document::{DocumentPart, IndexedDocument};
+use crate::posting::Positions;
+use crate::posting::item::Offsets;
 use crate::types::{ArrayRowId, DocId, XPathId, encode_position, exact_len_marker};
 
 /// One term of one field, ready to become a posting.
 pub struct AnalyzedTerm {
     pub term: String,
-    pub positions: Vec<u32>,
-    pub offsets: Vec<(u32, u32)>,
+    pub positions: Positions,
+    pub offsets: Offsets,
     pub weight: u16,
 }
 
@@ -24,16 +26,22 @@ pub struct AnalyzedField {
     pub doc_len: u32,
     pub terms: Vec<AnalyzedTerm>,
 }
+pub struct TextPoint {
+    pub xpath: XPathId,
+    pub normalized_value: Box<str>,
+}
 
 /// The analyzed content of a document body or of one array row.
 pub struct AnalyzedTarget {
     pub fields: Vec<AnalyzedField>,
     pub numeric_points: Vec<NumericPoint>,
     pub bool_points: Vec<BoolPoint>,
+    pub text_points: Vec<TextPoint>,
 }
 
 pub struct AnalyzedArrayRow {
     pub array_row_id: ArrayRowId,
+    pub array_xpath: XPathId,
     pub parent: Option<ArrayRowId>,
     pub target: AnalyzedTarget,
     pub element_index: u32,
@@ -64,6 +72,7 @@ impl IndexedDocument {
                 .iter()
                 .map(|row| AnalyzedArrayRow {
                     array_row_id: row.array_row_id,
+                    array_xpath: row.array_xpath,
                     parent: row.parent,
                     element_index: row.element_index,
                     target: analyze_target(
@@ -86,6 +95,25 @@ fn analyze_target(
     bool_points: &[BoolPoint],
     is_row_keyed: bool,
 ) -> AnalyzedTarget {
+    let mut text_points = Vec::new();
+    for part in parts {
+        let Some(exact_mode) = part.exact_mode else {
+            continue;
+        };
+        let element_texts: &[String] = if part.is_flattened() {
+            &part.segments
+        } else {
+            std::slice::from_ref(&part.text)
+        };
+        for element_text in element_texts {
+            if let Some(normalized_value) = normalize_whole_value(element_text, exact_mode) {
+                text_points.push(TextPoint {
+                    xpath: part.xpath,
+                    normalized_value,
+                });
+            }
+        }
+    }
     AnalyzedTarget {
         fields: parts
             .iter()
@@ -93,12 +121,13 @@ fn analyze_target(
             .collect(),
         numeric_points: numeric_points.to_vec(),
         bool_points: bool_points.to_vec(),
+        text_points,
     }
 }
 
 //Moved unchanged from `MemIndex::add_weighted` (the half before any index write).
 fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool) -> AnalyzedField {
-    type Occurrences = AHashMap<String, (Vec<u32>, Vec<(u32, u32)>)>;
+    type Occurrences = AHashMap<String, (Positions, Offsets)>;
 
     let field_analyzer = part
         .analyzer
@@ -121,7 +150,11 @@ fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool
     let mut cur_position = 0u32;
 
     let mut push = |term: &str, encoded: u32, offset: (u32, u32)| {
-        let slot = occurrences.entry(term.to_owned()).or_default();
+        let slot = if let Some(slot) = occurrences.get_mut(term) {
+            slot
+        } else {
+            occurrences.entry(term.to_owned()).or_default()
+        };
 
         if slot.0.last() != Some(&encoded) {
             slot.0.push(encoded);
@@ -215,4 +248,18 @@ fn add_weighted(analyzers: &AnalyzerSet, part: &DocumentPart, is_row_keyed: bool
         doc_len: total_words_len,
         terms,
     }
+}
+fn normalize_whole_value(text: &str, exact_mode: ExactMode) -> Option<Box<str>> {
+    let mut normalized_value = String::with_capacity(text.len());
+    for token in text.split_whitespace() {
+        if !normalized_value.is_empty() {
+            normalized_value.push(' ');
+        }
+        if exact_mode.lowercases() {
+            normalized_value.extend(token.chars().flat_map(char::to_lowercase));
+        } else {
+            normalized_value.push_str(token);
+        }
+    }
+    (!normalized_value.is_empty()).then(|| normalized_value.into_boxed_str())
 }

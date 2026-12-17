@@ -4,7 +4,7 @@ use crate::types::{DocId, Position};
 
 pub type Positions = SmallVec<[Position; 4]>;
 
-pub type Offsets = SmallVec<[(u32, u32); 4]>;
+pub type Offsets = SmallVec<[(u32, u32); 2]>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Posting {
@@ -45,5 +45,14 @@ impl Posting {
             offsets: offsets.into(),
             weight,
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posting_stays_small() {
+        assert_eq!(size_of::<Posting>(), 64);
     }
 }

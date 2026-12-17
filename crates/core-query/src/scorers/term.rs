@@ -17,7 +17,7 @@ use crate::{
 pub(crate) struct TermScorer<'a> {
     idf: f32,
     cursors: Vec<TermCursor<'a>>,
-    doc_freqs: Vec<u32>,
+    term_idf: Vec<f64>,
     xpath: XPathId,
     doc_count: u64,
     avg_doc_len: f64,
@@ -50,13 +50,18 @@ impl<'a> TermScorer<'a> {
             .fold(0u64, u64::saturating_add);
         let rarity = |doc_freq: u32| bm25_idf(doc_freq, doc_count);
         let idf = form.lists.iter().map(|list| rarity(list.doc_freq)).sum();
-        let doc_freqs = form.lists.iter().map(|list| list.doc_freq).collect();
+        // let doc_freqs = form.lists.iter().map(|list| list.doc_freq).collect();
+        let term_idf = form
+            .lists
+            .iter()
+            .map(|list| crate::bm25::idf(list.doc_freq, doc_count))
+            .collect();
         let mut scorer = Self {
             idf,
             positions: vec![Vec::new(); form.lists.len()],
             phrase: form.phrase,
             cursors: form.lists.into_iter().map(|list| list.cursor).collect(),
-            doc_freqs,
+            term_idf,
             xpath: form.xpath,
             doc_count,
             avg_doc_len: stats.avg_doc_len(form.xpath),
@@ -159,7 +164,7 @@ impl Scorer for TermScorer<'_> {
     fn score(&mut self, stats: &dyn SearchStats, doc: DocId) -> u64 {
         let doc_len = stats.doc_len(doc, self.xpath);
         let mut score = 0u64;
-        for (cursor, &doc_freq) in self.cursors.iter_mut().zip(&self.doc_freqs) {
+        for (cursor, &term_idf) in self.cursors.iter_mut().zip(&self.term_idf) {
             if cursor.doc_id() != Some(doc) {
                 continue;
             }
@@ -168,8 +173,7 @@ impl Scorer for TermScorer<'_> {
                 cursor.weight(),
                 doc_len,
                 self.avg_doc_len,
-                self.doc_count,
-                doc_freq,
+                term_idf,
             ));
         }
         weighted(score, self.weight)
@@ -189,7 +193,7 @@ impl Scorer for TermScorer<'_> {
     fn block_bound(&self) -> Option<(u64, DocId)> {
         let mut bound = 0u64;
         let mut last: Option<DocId> = None;
-        for (cursor, &doc_freq) in self.cursors.iter().zip(&self.doc_freqs) {
+        for (cursor, &term_idf) in self.cursors.iter().zip(&self.term_idf) {
             // memory lists, unions and unknown document lengths have no block bound
             let entry = cursor.block_entry().filter(|entry| entry.min_doc_len > 0)?;
             bound = bound.saturating_add(bm25_score_scaled(
@@ -197,8 +201,7 @@ impl Scorer for TermScorer<'_> {
                 entry.max_weight,
                 Some(entry.min_doc_len),
                 self.avg_doc_len,
-                self.doc_count,
-                doc_freq,
+                term_idf,
             ));
             last = Some(last.map_or(entry.last_doc_id, |known| known.min(entry.last_doc_id)));
         }

@@ -865,6 +865,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "indexmap",
+ "libc",
  "mimalloc",
  "parking_lot 0.13.0",
  "rayon",

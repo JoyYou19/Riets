@@ -16,12 +16,11 @@ use core_query::dictionary::SynonymRegistry;
 use core_timing::timed;
 use crossbeam_channel::bounded;
 use parking_lot::{Mutex, RwLock};
-use tokio::task::JoinSet;
 
-use crate::{DatabaseOptions, ShardDb};
 use crate::graph_journal::GraphJournal;
 use crate::metrics::DbStats;
 use crate::shard_worker::{self, ShardCmd, ShardHandle};
+use crate::{DatabaseOptions, ShardDb};
 
 use super::ShardManager;
 
@@ -84,7 +83,7 @@ impl ShardManager {
         }
 
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
-        let label_caches = shards.iter().map(|_| Arc::default()).collect();
+
         let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
         Ok(Self {
             shards,
@@ -99,7 +98,7 @@ impl ShardManager {
             backup_dir,
             synonyms,
             models,
-            label_caches,
+
             graph: Arc::new(RwLock::new(GraphStore::new())),
             graph_journal,
         })
@@ -188,6 +187,7 @@ impl ShardManager {
         let all_fields = AllFields::load(&root)?;
         let synonyms = Arc::new(synonym_registry.open_database(&root)?);
         let shards_started_by_workers = options.bootable && manual_load;
+        let finishing_restore = GraphJournal::resotre_is_comitted(&root);
         //TODO: sitaa jobnutaa hujna nenotiek paraleeli, tapec start_database it leens
         for (i, shard_path) in shard_paths.iter().enumerate() {
             let db = ShardDb::load(
@@ -214,9 +214,9 @@ impl ShardManager {
             })??;
         }
         let analyzer_set = AnalyzerSet::from_policy(&policy.analyzers);
-        let label_caches = shards.iter().map(|_| Arc::default()).collect();
+
         let graph_journal = Arc::new(GraphJournal::open(&root, options.sync_mode)?);
-          let manager = Self {
+        let manager = Self {
             shards,
             joins: Mutex::new(joins),
             shutdown_done: AtomicBool::new(false),
@@ -230,85 +230,50 @@ impl ShardManager {
             synonyms,
             models,
 
-            label_caches,
             graph: Arc::new(RwLock::new(GraphStore::new())),
             graph_journal,
         };
         if shards_started_by_workers {
             manager.rebuild_graph_now()?;
+            // an incremental backup holds only documents, so its index has to be rebuilt
+            if finishing_restore && let Err(e) = manager.reindex() {
+                slog::error!(slog_scope::logger(), "reindex after a restore failed"; "error" => %e);
+            }
         }
         Ok(manager)
-    
     }
 
     // --- run ---
 
     #[timed(database_lifecycle)]
     pub async fn start(&self) -> Result<(), CorelamoError> {
+        if GraphJournal::resotre_is_comitted(&self.root) {
+            return Err(CorelamoError::Busy(
+                "a restore was interrupted; restart the server to finish it".into(),
+            ));
+        }
         let policy = IndexPolicy::load(&self.root)?;
         let options = DatabaseOptions::load_from_file(&self.root)?;
 
-        self.clear_label_caches();
         *self.policy.write() = Arc::new(policy.clone());
         *self.options.write() = options.clone();
 
-        let mut set = JoinSet::new();
-        for h in &self.shards {
-            let handle = h.clone();
+        self.on_every_shard(|_, shard| {
             let (policy, options) = (policy.clone(), options.clone());
-            set.spawn(async move { handle.start(policy, options).await });
-        }
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    first_err.get_or_insert(e);
-                }
-                Err(je) => {
-                    first_err.get_or_insert_with(|| {
-                        CorelamoError::Internal(format!("shard task panicked: {je}"))
-                    });
-                }
-            }
-        }
-        if let Some(error) = first_err {
-            return Err(error);
-        }
+            async move { shard.start(policy, options).await }
+        })
+        .await?;
         self.rebuild_graph().await
     }
 
     #[timed(database_lifecycle)]
     pub async fn stop(&self) -> Result<(), CorelamoError> {
-        let mut set = JoinSet::new();
-        for h in &self.shards {
-            let handle = h.clone();
-            set.spawn(async move { handle.stop().await });
-        }
-        // fewer WAL records to replay on the next start; the WAL is complete either way
-        let snapshot_result = self.snapshot_graph().await;
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        match first_err {
-            Some(e) => Err(e),
-            None => snapshot_result.map(|_written| ()),
-        }
+        let (stopped, snapshot_result) = tokio::join!(
+            self.on_every_shard(|_, shard| async move { shard.stop().await }),
+            self.snapshot_graph(),
+        );
+        stopped?;
+        snapshot_result.map(|_written| ())
     }
 
     #[timed(database_lifecycle)]
@@ -375,44 +340,18 @@ impl ShardManager {
 
     #[timed(database_lifecycle)]
     pub async fn clear_all(&self) -> Result<(), CorelamoError> {
-        let mut set = JoinSet::new();
         let all_fields = AllFields::new();
         all_fields.save(&self.root)?;
         *self.all_fields.write() = all_fields;
 
-        self.clear_label_caches();
         {
             let mut graph = self.graph.write();
             self.graph_journal.clear()?;
             *graph = GraphStore::new();
         }
-        for h in &self.shards {
-            let handle = h.clone();
-            set.spawn(async move { handle.clear().await });
-        }
-
-        let mut first_err = None;
-        while let Some(res) = set.join_next().await {
-            match res {
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-                Err(je) => {
-                    if first_err.is_none() {
-                        first_err = Some(CorelamoError::Internal(format!(
-                            "shard task panicked: {je}"
-                        )));
-                    }
-                }
-                Ok(Ok(())) => {}
-            }
-        }
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        self.on_every_shard(|_, shard| async move { shard.clear().await })
+            .await?;
+        Ok(())
     }
 
     // --- logs ---

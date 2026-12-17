@@ -1,25 +1,46 @@
 //WARN: Valter, luudzu piedod es atvicaju es centos Kristianu aptureet - Normunds
 
-use std::{ cmp::Reverse, collections::{BTreeMap, BinaryHeap}, io, path::Path, sync::Arc };
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+    io,
+    path::Path,
+    sync::Arc,
+};
 
-use bitpacking::{ BitPacker, BitPacker4x };
+use bitpacking::{BitPacker, BitPacker4x};
 use core_timing::timed;
 use memmap2::Mmap;
 use roaring::RoaringTreemap;
 
 use crate::{
-    array_rows::{ ArrayRowIndex, NO_PARENT_ROW }, bkd::Bkd, disk::{
-        SegmentBytes, block_cursor::BlockCursor, codec::{ DecodedBlock, decode_block, read_var_u32 }, format::{
-            FOOTER_LEN,
-            HEADER_LEN,
-            MAGIC,
-            SKIP_ENTRY_LEN,
-            SegmentFooter,
-            SkipEntry,
-            VERSION,
-            array_at,
-        }, writer::MergeSource,
-    }, document::indexed::BoolField, document_values::DocValues, fuzzy::{ FuzzyExpansion, FuzzyOptions, rank_candidates }, numeric_values::{ NumericBound, NumericField, NumericFields, NumericKind, NumericValue }, posting::{ Positions, Posting, PostingList, cursor::TermCursor, item::Offsets }, search::{ SearchIndex, SearchNumeric, SearchStats, TermCursorInfo, TermPostings }, segment::build_field_stats, term_dict::{ TERM_META_LEN, TermDict, TermDictionary, TermMeta }, types::{ ArrayRowId, DocId, FieldStats, TermKey, XPathId }, wildcard::MAX_PATTERN_TERMS,
+    array_rows::{ArrayRowIndex, NO_PARENT_ROW, RowTable},
+    bkd::{Bkd, Slots},
+    disk::{
+        SegmentBytes,
+        block_cursor::BlockCursor,
+        codec::{DecodedBlock, decode_block, read_var_u32},
+        format::{
+            FOOTER_LEN, HEADER_LEN, MAGIC, NUMERIC_DENSE, NUMERIC_FIELD_HEADER_LENGTH,
+            NUMERIC_NARROW_SLOTS, SKIP_ENTRY_LEN, SegmentFooter, SkipEntry, TEXT_DENSE,
+            TEXT_FIELD_HEADER_LENGTH, VERSION, array_at,
+        },
+        writer::MergeSource,
+    },
+    document::indexed::BoolField,
+    document_values::{DocValues, presence_word_count, sparse_block_count},
+    fuzzy::{FuzzyExpansion, FuzzyOptions, rank_candidates},
+    numeric_column::{Column, SlotMap, Word},
+    numeric_values::{NumericBound, NumericField, NumericFields, NumericKind, NumericValue},
+    posting::{Positions, Posting, PostingList, cursor::TermCursor, item::Offsets},
+    search::{
+        AggregationValues, SearchIndex, SearchNumeric, SearchStats, TermCursorInfo, TermPostings,
+    },
+    segment::build_field_stats,
+    term_dict::{TERM_META_LEN, TermDict, TermDictionary, TermMeta},
+    text_values::{TextField, TextFields, TextValues},
+    types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId},
+    wildcard::MAX_PATTERN_TERMS,
 };
 
 // Read only disk segment.
@@ -31,6 +52,7 @@ pub struct DiskSegment {
     doc_lengths: DocLengths,
     field_stats: BTreeMap<XPathId, FieldStats>,
     numeric_fields: NumericFields,
+    text_fields: TextFields,
     bool_fields: BTreeMap<XPathId, BoolField>,
     doc_id_range: Option<(DocId, DocId)>,
     array_row_index: ArrayRowIndex,
@@ -55,7 +77,7 @@ impl SearchStats for DiskSegment {
 }
 
 impl SearchNumeric for DiskSegment {
-     fn numeric_range(
+    fn numeric_range(
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
@@ -73,7 +95,7 @@ impl SearchNumeric for DiskSegment {
         &self,
         xpath: XPathId,
         k: usize,
-        descending: bool
+        descending: bool,
     ) -> Vec<(DocId, NumericValue)> {
         self.numeric_fields.top(xpath, k, descending)
     }
@@ -105,14 +127,15 @@ impl DiskSegment {
 
         let dictionary = read_term_dictionary(&mmap, &footer)?;
         let numeric_fields = read_numeric_fields(&mmap, &footer)?;
-
+        let text_fields = read_text_fields(&mmap, &footer)?;
         let bool_fields = read_bool_points(&mmap, &footer)?;
 
-        let doc_id_range = if footer.term_count == 0 && numeric_fields.is_empty() {
-            None
-        } else {
-            Some((footer.min_doc_id, footer.max_doc_id))
-        };
+        let doc_id_range =
+            if footer.term_count == 0 && numeric_fields.is_empty() && text_fields.is_empty() {
+                None
+            } else {
+                Some((footer.min_doc_id, footer.max_doc_id))
+            };
         let array_row_index = read_array_row_index(&mmap, &footer)?;
         Ok(Self {
             mmap,
@@ -120,6 +143,7 @@ impl DiskSegment {
             doc_lengths,
             field_stats,
             numeric_fields,
+            text_fields,
             bool_fields,
             doc_id_range,
             array_row_index,
@@ -144,6 +168,10 @@ impl DiskSegment {
     pub const fn numeric_fields(&self) -> &NumericFields {
         &self.numeric_fields
     }
+    #[must_use]
+    pub const fn text_fields(&self) -> &TextFields {
+        &self.text_fields
+    }
 
     #[must_use]
     pub const fn bool_fields(&self) -> &BTreeMap<XPathId, BoolField> {
@@ -154,12 +182,10 @@ impl DiskSegment {
     pub(crate) fn iter_terms(&self) -> impl Iterator<Item = (TermKey, MergeSource<'_>)> + '_ {
         let this = self;
         self.dictionary.fields().flat_map(move |(xpath, dict)| {
-            dict.entries()
-                .into_iter()
-                .filter_map(move |(term, meta)| {
-                    let bytes = this.term_bytes(meta)?;
-                    Some((TermKey::new(term, xpath), MergeSource::Disk { bytes, meta }))
-                })
+            dict.entries().into_iter().filter_map(move |(term, meta)| {
+                let bytes = this.term_bytes(meta)?;
+                Some((TermKey::new(term, xpath), MergeSource::Disk { bytes, meta }))
+            })
         })
     }
     //Decodes the postings and offsets
@@ -198,7 +224,9 @@ fn read_posting_list_into(bytes: &[u8], meta: TermMeta, out: &mut Vec<Posting>) 
         .ok_or_else(|| invalid("skip table size overflow"))?;
     let truncated = || io::Error::new(io::ErrorKind::UnexpectedEof, "term region truncated");
     let (skip_table, rest) = bytes.split_at_checked(skip_len).ok_or_else(truncated)?;
-    let (blocks, rest) = rest.split_at_checked(meta.block_len as usize).ok_or_else(truncated)?;
+    let (blocks, rest) = rest
+        .split_at_checked(meta.block_len as usize)
+        .ok_or_else(truncated)?;
     let (positions, offsets) = rest
         .split_at_checked(meta.positions_len as usize)
         .ok_or_else(truncated)?;
@@ -218,11 +246,13 @@ fn read_posting_list_into(bytes: &[u8], meta: TermMeta, out: &mut Vec<Posting>) 
             .ok_or_else(|| invalid("block offset past blocks area"))?;
         decode_block(packer, block_bytes, &entry, &mut block)?;
 
-        for ((&doc, &term_freq), &weight) in block.docs
+        for ((&doc, &term_freq), &weight) in block
+            .docs
             .iter()
             .zip(&block.term_freq)
             .zip(&block.weights)
-            .take(block.len) {
+            .take(block.len)
+        {
             let tf = term_freq as usize;
 
             let mut doc_positions = Positions::with_capacity(tf);
@@ -232,12 +262,9 @@ fn read_posting_list_into(bytes: &[u8], meta: TermMeta, out: &mut Vec<Posting>) 
                 doc_positions.push(last_position);
             }
 
-            let present =
-                *offsets
-                    .get(offset_at)
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::UnexpectedEof, "missing offsets flag")
-                    })? != 0;
+            let present = *offsets.get(offset_at).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "missing offsets flag")
+            })? != 0;
             offset_at += 1;
 
             let mut doc_offsets = Offsets::new();
@@ -250,7 +277,12 @@ fn read_posting_list_into(bytes: &[u8], meta: TermMeta, out: &mut Vec<Posting>) 
                 }
             }
 
-            out.push(Posting::with_weight_and_offsets(doc, doc_positions, doc_offsets, weight));
+            out.push(Posting::with_weight_and_offsets(
+                doc,
+                doc_positions,
+                doc_offsets,
+                weight,
+            ));
         }
     }
 
@@ -264,8 +296,12 @@ fn to_usize(value: u64) -> io::Result<usize> {
 }
 
 fn section<'a>(bytes: &'a [u8], offset: u64, len: u64, what: &str) -> io::Result<&'a [u8]> {
-    let bad = ||
-        io::Error::new(io::ErrorKind::InvalidData, format!("{what} outside segment bounds"));
+    let bad = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{what} outside segment bounds"),
+        )
+    };
     let start = to_usize(offset)?;
     let end = start.checked_add(to_usize(len)?).ok_or_else(bad)?;
     if end > bytes.len().saturating_sub(FOOTER_LEN) {
@@ -304,7 +340,9 @@ impl SearchIndex for DiskSegment {
             .filter_map(|raw| self.array_row_index.doc_of(ArrayRowId::from_raw(raw)))
             .collect()
     }
-
+    fn row_tables(&self) -> Vec<RowTable<'_>> {
+        vec![self.array_row_index.table()]
+    }
     fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {
         self.array_row_index.parent_of(row)
     }
@@ -319,7 +357,11 @@ impl SearchIndex for DiskSegment {
 
     fn union_bool_ids(&self, xpath: XPathId, value: bool, out: &mut RoaringTreemap) {
         if let Some(field) = self.bool_fields.get(&xpath) {
-            *out |= if value { &field.true_ids } else { &field.false_ids };
+            *out |= if value {
+                &field.true_ids
+            } else {
+                &field.false_ids
+            };
         }
     }
 
@@ -336,7 +378,9 @@ impl SearchIndex for DiskSegment {
 
     #[timed(search)]
     fn doc_freq(&self, term: &str, xpath: XPathId) -> u32 {
-        self.dictionary.get(xpath, term).map_or(0, |meta| meta.doc_freq)
+        self.dictionary
+            .get(xpath, term)
+            .map_or(0, |meta| meta.doc_freq)
     }
     fn terms(&self, xpath: XPathId) -> Vec<String> {
         self.dictionary
@@ -381,11 +425,11 @@ impl SearchIndex for DiskSegment {
 
         PostingList::from_items(postings)
     }
-     #[timed(search)]
+    #[timed(search)]
     fn lookup_wildcard(
         &self,
         pattern: &crate::wildcard::WildcardPattern,
-        xpath: XPathId
+        xpath: XPathId,
     ) -> PostingList {
         if pattern.is_prefix_only() {
             return self.lookup_prefix(pattern.prefix(), xpath);
@@ -402,7 +446,9 @@ impl SearchIndex for DiskSegment {
             let key = (meta.doc_freq, Reverse(ord));
             // full and not better than the worst kept: skip before running the pattern
             if heap.len() == MAX_PATTERN_TERMS
-                && heap.peek().is_some_and(|Reverse((freq, worst, _))| key <= (*freq, *worst))
+                && heap
+                    .peek()
+                    .is_some_and(|Reverse((freq, worst, _))| key <= (*freq, *worst))
             {
                 return;
             }
@@ -475,10 +521,36 @@ fn validate_footer(bytes: &[u8], footer: &SegmentFooter) -> io::Result<()> {
     if to_usize(footer.numeric_fields_offset)? < HEADER_LEN {
         return Err(invalid("numeric fields start before segment body"));
     }
-    section(bytes, footer.dictionary_offset, footer.dictionary_len, "dictionary")?;
-    section(bytes, footer.numeric_fields_offset, footer.numeric_fields_len, "numeric fields")?;
-    section(bytes, footer.bool_fields_offset, footer.bool_fields_len, "bool fields")?;
-    section(bytes, footer.array_row_index_offset, footer.array_row_index_len, "array row index")?;
+    section(
+        bytes,
+        footer.dictionary_offset,
+        footer.dictionary_len,
+        "dictionary",
+    )?;
+    section(
+        bytes,
+        footer.numeric_fields_offset,
+        footer.numeric_fields_len,
+        "numeric fields",
+    )?;
+    section(
+        bytes,
+        footer.text_fields_offset,
+        footer.text_fields_len,
+        "text fields",
+    )?;
+    section(
+        bytes,
+        footer.bool_fields_offset,
+        footer.bool_fields_len,
+        "bool fields",
+    )?;
+    section(
+        bytes,
+        footer.array_row_index_offset,
+        footer.array_row_index_len,
+        "array row index",
+    )?;
     if footer.term_count == 0 && footer.dictionary_len != 4 {
         return Err(invalid("empty dictionary has invalid length"));
     }
@@ -487,16 +559,25 @@ fn validate_footer(bytes: &[u8], footer: &SegmentFooter) -> io::Result<()> {
 
 fn validate_header(bytes: &[u8]) -> io::Result<()> {
     if bytes.len() < 12 + FOOTER_LEN {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "segment too small"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "segment too small",
+        ));
     }
 
     if bytes.first_chunk::<8>() != Some(&MAGIC) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad segment magic"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bad segment magic",
+        ));
     }
 
     let version = read_u32_at(bytes, 8)?;
     if version != VERSION {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported segment version"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported segment version",
+        ));
     }
 
     Ok(())
@@ -512,13 +593,15 @@ fn read_footer(bytes: &[u8]) -> io::Result<SegmentFooter> {
         dictionary_len: read_u64_at(bytes, start + 24)?,
         numeric_fields_offset: read_u64_at(bytes, start + 32)?,
         numeric_fields_len: read_u64_at(bytes, start + 40)?,
-        term_count: read_u32_at(bytes, start + 48)?,
-        min_doc_id: read_u64_at(bytes, start + 52)?,
-        max_doc_id: read_u64_at(bytes, start + 60)?,
-        bool_fields_offset: read_u64_at(bytes, start + 84)?,
-        bool_fields_len: read_u64_at(bytes, start + 92)?,
-        array_row_index_offset: read_u64_at(bytes, start + 68)?,
-        array_row_index_len: read_u64_at(bytes, start + 76)?,
+        text_fields_offset: read_u64_at(bytes, start + 48)?,
+        text_fields_len: read_u64_at(bytes, start + 56)?,
+        term_count: read_u32_at(bytes, start + 64)?,
+        min_doc_id: read_u64_at(bytes, start + 68)?,
+        max_doc_id: read_u64_at(bytes, start + 76)?,
+        array_row_index_offset: read_u64_at(bytes, start + 84)?,
+        array_row_index_len: read_u64_at(bytes, start + 92)?,
+        bool_fields_offset: read_u64_at(bytes, start + 100)?,
+        bool_fields_len: read_u64_at(bytes, start + 108)?,
     })
 }
 
@@ -532,10 +615,7 @@ pub struct DocLengths {
 
 enum FieldLengths {
     // `u32::MAX`: the document has no such field
-    Dense {
-        first: DocId,
-        lens: Vec<u32>,
-    },
+    Dense { first: DocId, lens: Vec<u32> },
     Sparse(Vec<(DocId, u32)>),
 }
 
@@ -548,24 +628,15 @@ impl DocLengths {
         let fields = by_field
             .into_iter()
             .map(|(xpath, docs)| {
-                let first = docs
-                    .iter()
-                    .map(|&(doc, _)| doc)
-                    .min()
-                    .unwrap_or(0);
-                let last = docs
-                    .iter()
-                    .map(|&(doc, _)| doc)
-                    .max()
-                    .unwrap_or(0);
+                let first = docs.iter().map(|&(doc, _)| doc).min().unwrap_or(0);
+                let last = docs.iter().map(|&(doc, _)| doc).max().unwrap_or(0);
                 let span = last.saturating_sub(first).saturating_add(1);
                 // dense when at least a quarter of the span has the field
                 let lengths = match usize::try_from(span) {
                     Ok(span_len) if span <= (docs.len() as u64).saturating_mul(4) => {
                         let mut lens = vec![u32::MAX; span_len];
                         for (doc, len) in docs {
-                            let slot = usize
-                                ::try_from(doc - first)
+                            let slot = usize::try_from(doc - first)
                                 .ok()
                                 .and_then(|index| lens.get_mut(index));
                             if let Some(slot) = slot {
@@ -591,14 +662,15 @@ impl DocLengths {
     #[must_use]
     pub fn get(&self, doc_id: DocId, xpath: XPathId) -> Option<u32> {
         // built from a BTreeMap, so `fields` is sorted by xpath
-        let at = self.fields.binary_search_by_key(&xpath, |(field, _)| *field).ok()?;
+        let at = self
+            .fields
+            .binary_search_by_key(&xpath, |(field, _)| *field)
+            .ok()?;
         let (_, lengths) = self.fields.get(at)?;
         match lengths {
             FieldLengths::Dense { first, lens } => {
                 let index = usize::try_from(doc_id.checked_sub(*first)?).ok()?;
-                lens.get(index)
-                    .copied()
-                    .filter(|&len| len != u32::MAX)
+                lens.get(index).copied().filter(|&len| len != u32::MAX)
             }
             FieldLengths::Sparse(docs) => {
                 let at = docs.binary_search_by_key(&doc_id, |&(doc, _)| doc).ok()?;
@@ -613,25 +685,28 @@ impl DocLengths {
             |(xpath, lengths)| -> Box<dyn Iterator<Item = ((DocId, XPathId), u32)> + '_> {
                 let xpath = *xpath;
                 match lengths {
-                    FieldLengths::Dense { first, lens } =>
-                        Box::new(
-                            lens
-                                .iter()
-                                .enumerate()
-                                .filter(|&(_, &len)| len != u32::MAX)
-                                .map(move |(index, &len)| ((*first + (index as DocId), xpath), len))
-                        ),
+                    FieldLengths::Dense { first, lens } => Box::new(
+                        lens.iter()
+                            .enumerate()
+                            .filter(|&(_, &len)| len != u32::MAX)
+                            .map(move |(index, &len)| ((*first + (index as DocId), xpath), len)),
+                    ),
                     FieldLengths::Sparse(docs) => {
                         Box::new(docs.iter().map(move |&(doc, len)| ((doc, xpath), len)))
                     }
                 }
-            }
+            },
         )
     }
 }
 
 fn read_doc_lengths(bytes: &[u8], footer: &SegmentFooter) -> io::Result<DocLengths> {
-    let data = section(bytes, footer.doc_lengths_offset, footer.doc_lengths_len, "doc lengths")?;
+    let data = section(
+        bytes,
+        footer.doc_lengths_offset,
+        footer.doc_lengths_len,
+        "doc lengths",
+    )?;
     let mut cursor = Cursor::new(data);
     let count = cursor.read_u32()? as usize;
     // each entry is 16 bytes: a bogus count in a corrupt file must not allocate gigabytes
@@ -648,20 +723,28 @@ fn read_doc_lengths(bytes: &[u8], footer: &SegmentFooter) -> io::Result<DocLengt
 }
 
 fn read_array_row_index(bytes: &[u8], footer: &SegmentFooter) -> io::Result<ArrayRowIndex> {
-    let data = section(bytes, footer.array_row_index_offset, footer.array_row_index_len, "array row index")?;
+    let data = section(
+        bytes,
+        footer.array_row_index_offset,
+        footer.array_row_index_len,
+        "array row index",
+    )?;
     let mut cursor = Cursor::new(data);
     let base = ArrayRowId::from_raw(cursor.read_u64()?);
     let count = cursor.read_u32()? as usize;
     let mut idx = ArrayRowIndex::new(base);
+
     for i in 0..count {
         let doc = cursor.read_u64()?;
         let parent = cursor.read_u64()?;
         let element = cursor.read_u32()?;
+        let array_xpath = cursor.read_u32()?;
         idx.push_row(
             ArrayRowId::from_raw(base.raw() + (i as u64)),
+            array_xpath,
             doc,
             (parent != NO_PARENT_ROW.raw()).then_some(ArrayRowId::from_raw(parent)),
-            element
+            element,
         );
     }
     Ok(idx)
@@ -670,19 +753,22 @@ fn read_array_row_index(bytes: &[u8], footer: &SegmentFooter) -> io::Result<Arra
 // One field is [xpath][term_count][fst_len][fst bytes][TermMeta * term_count].
 // The FST maps term bytes to an ord, and that ord indexes the metas array.
 fn read_term_dictionary(mmap: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<TermDictionary> {
-    let data = section(mmap, footer.dictionary_offset, footer.dictionary_len, "dictionary")?;
+    let data = section(
+        mmap,
+        footer.dictionary_offset,
+        footer.dictionary_len,
+        "dictionary",
+    )?;
     let base = to_usize(footer.dictionary_offset)?;
     let mut cursor = Cursor::new(data);
     let field_count = cursor.read_u32()? as usize;
 
     // Every field costs at least xpath + term_count + fst_len.
     if field_count.saturating_mul(16) > data.len() {
-        return Err(
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "dictionary field count exceeds section size"
-            )
-        );
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "dictionary field count exceeds section size",
+        ));
     }
 
     let mut dictionary = TermDictionary::new();
@@ -702,7 +788,10 @@ fn read_term_dictionary(mmap: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<
         };
 
         let metas_len = field_terms.checked_mul(TERM_META_LEN).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "dictionary term count overflows")
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "dictionary term count overflows",
+            )
         })?;
         let metas_start = base + cursor.offset;
         // fails on a bogus count instead of reading past the section
@@ -718,59 +807,223 @@ fn read_term_dictionary(mmap: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<
     }
 
     if term_count != (footer.term_count as usize) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "dictionary term count mismatch"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "dictionary term count mismatch",
+        ));
     }
 
     Ok(dictionary)
 }
 
-fn read_numeric_fields(bytes: &[u8], footer: &SegmentFooter) -> io::Result<NumericFields> {
-    let data = section(bytes, footer.numeric_fields_offset, footer.numeric_fields_len, "numeric fields")?;
-    let mut cursor = Cursor::new(data);
-    let xpath_count = cursor.read_u32()? as usize;
+/// The numeric section. Every column is a view into the mmap: opening reads only the 48-byte
+/// field headers and copies nothing.
+fn read_numeric_fields(map: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<NumericFields> {
+    let section_bytes = section(
+        map,
+        footer.numeric_fields_offset,
+        footer.numeric_fields_len,
+        "numeric fields",
+    )?;
+    let field_count = read_u32_at(section_bytes, 0)?;
+    let mut columns = ColumnReader {
+        map,
+        section_bytes,
+        section_offset: to_usize(footer.numeric_fields_offset)?,
+        position: 8, // field_count u32 + reserved u32
+    };
     let mut fields = NumericFields::default();
 
-    for _ in 0..xpath_count {
-        let xpath = cursor.read_u32()?;
-        let kind = NumericKind::from_byte(cursor.read_u8()?).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "unknown numeric field kind")
-        })?;
+    for _ in 0..field_count {
+        let header = columns.take_bytes(NUMERIC_FIELD_HEADER_LENGTH)?;
+        let xpath = read_u32_at(header, 0)?;
+        let kind = header
+            .get(4)
+            .copied()
+            .and_then(NumericKind::from_byte)
+            .ok_or_else(|| invalid("unknown numeric field kind"))?;
+        let flags = header.get(5).copied().unwrap_or_default();
+        let point_count = to_usize(read_u64_at(header, 8)?)?;
+        let slot_map = SlotMap {
+            first_doc_id: read_u64_at(header, 16)?,
+            doc_id_span: read_u64_at(header, 24)?,
+            first_row_id: read_u64_at(header, 32)?,
+            row_id_span: read_u64_at(header, 40)?,
+        };
 
-        // BKD: packed value order.
-        let point_count = cursor.read_u32()? as usize;
-        let mut bkd_points = Vec::with_capacity(point_count);
-        for _ in 0..point_count {
-            let packed = cursor.read_u64()?;
-            let doc_id = cursor.read_u64()?;
-            bkd_points.push((packed, doc_id));
+        let narrow_slots = flags & NUMERIC_NARROW_SLOTS != 0;
+        if !slot_map.is_valid() || (narrow_slots && !slot_map.fits_in_u32()) {
+            return Err(invalid("corrupt numeric slot map"));
+        }
+        if point_count > 0 && slot_map.slot_count() == 0 {
+            return Err(invalid("numeric points without slots"));
         }
 
-        // DocValues: doc_id order.
-        let entry_count = cursor.read_u32()? as usize;
-        let mut entries = Vec::with_capacity(entry_count);
-        for _ in 0..entry_count {
-            let doc_id = cursor.read_u64()?;
-            let packed = cursor.read_u64()?;
-            entries.push((doc_id, packed));
-        }
+        let bkd_values = columns.take::<u64>(point_count)?;
+        let bkd_slots = if narrow_slots {
+            let slots = Slots::Narrow(columns.take::<u32>(point_count)?);
+            columns.skip_to_eight_bytes();
+            slots
+        } else {
+            Slots::Wide(columns.take::<u64>(point_count)?)
+        };
+        let bkd = Bkd::from_columns(bkd_values, bkd_slots).map_err(invalid)?;
 
-        let bkd = Bkd::from_packed(kind, bkd_points).map_err(|e|
-            io::Error::new(io::ErrorKind::InvalidData, e)
-        )?;
-        let doc_values = DocValues::from_packed(kind, entries).map_err(|e|
-            io::Error::new(io::ErrorKind::InvalidData, e)
-        )?;
-        fields.insert_field(xpath, NumericField { bkd, doc_values });
+        let doc_values = if flags & NUMERIC_DENSE != 0 {
+            let slot_count = to_usize(slot_map.slot_count())?;
+            // the writer only picks dense at ≥ 50 % full: a bigger span means a corrupt header
+            if slot_count > point_count.saturating_mul(2) {
+                return Err(invalid("dense numeric field larger than its points"));
+            }
+            DocValues::Dense {
+                presence_bits: columns
+                    .take::<u64>(to_usize(presence_word_count(slot_map.slot_count()))?)?,
+                values_by_slot: columns.take::<u64>(slot_count)?,
+                value_count: point_count,
+            }
+        } else {
+            let record_words = point_count
+                .checked_mul(2)
+                .ok_or_else(|| invalid("numeric column length overflow"))?;
+            DocValues::Sparse {
+                records: columns.take::<u64>(record_words)?,
+                block_first_slots: columns.take::<u64>(sparse_block_count(point_count))?,
+            }
+        };
+
+        let field = NumericField::from_parts(kind, slot_map, bkd, doc_values).map_err(invalid)?;
+        fields.insert_field(xpath, field);
     }
 
     Ok(fields)
 }
+/// The text section. Doc value columns are views into the mmap; the dictionary is copied.
+fn read_text_fields(map: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<TextFields> {
+    let section_bytes = section(
+        map,
+        footer.text_fields_offset,
+        footer.text_fields_len,
+        "text fields",
+    )?;
+    let field_count = read_u32_at(section_bytes, 0)?;
+    let mut columns = ColumnReader {
+        map,
+        section_bytes,
+        section_offset: to_usize(footer.text_fields_offset)?,
+        position: 8,
+    };
+    let mut fields = TextFields::default();
+
+    for _ in 0..field_count {
+        let header = columns.take_bytes(TEXT_FIELD_HEADER_LENGTH)?;
+        let xpath = read_u32_at(header, 0)?;
+        let flags = header.get(4).copied().unwrap_or_default();
+        let point_count = to_usize(read_u64_at(header, 8)?)?;
+        let value_count = to_usize(read_u64_at(header, 16)?)?;
+        let slot_map = SlotMap {
+            first_doc_id: read_u64_at(header, 24)?,
+            doc_id_span: read_u64_at(header, 32)?,
+            first_row_id: read_u64_at(header, 40)?,
+            row_id_span: read_u64_at(header, 48)?,
+        };
+        if !slot_map.is_valid() || (point_count > 0 && slot_map.slot_count() == 0) {
+            return Err(invalid("corrupt text slot map"));
+        }
+
+        let value_ends = columns.take::<u64>(value_count)?;
+        let value_bytes_length = to_usize(value_ends.as_slice().last().copied().unwrap_or(0))?;
+        let value_bytes = columns.take_bytes(value_bytes_length)?;
+        columns.skip_to_eight_bytes();
+        let mut dictionary = Vec::with_capacity(value_count);
+        let mut value_start = 0usize;
+        for &value_end in value_ends.as_slice() {
+            let value_end = to_usize(value_end)?;
+            let value = value_bytes
+                .get(value_start..value_end)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .ok_or_else(|| invalid("corrupt text dictionary"))?;
+            dictionary.push(Box::<str>::from(value));
+            value_start = value_end;
+        }
+
+        let doc_values = if flags & TEXT_DENSE != 0 {
+            let slot_count = to_usize(slot_map.slot_count())?;
+            if slot_count > point_count.saturating_mul(2) {
+                return Err(invalid("dense text field larger than its points"));
+            }
+            DocValues::Dense {
+                presence_bits: columns
+                    .take::<u64>(to_usize(presence_word_count(slot_map.slot_count()))?)?,
+                values_by_slot: columns.take::<u64>(slot_count)?,
+                value_count: point_count,
+            }
+        } else {
+            let record_words = point_count
+                .checked_mul(2)
+                .ok_or_else(|| invalid("text column length overflow"))?;
+            DocValues::Sparse {
+                records: columns.take::<u64>(record_words)?,
+                block_first_slots: columns.take::<u64>(sparse_block_count(point_count))?,
+            }
+        };
+
+        let field = TextField::from_parts(slot_map, dictionary, doc_values).map_err(invalid)?;
+        fields.insert_field(xpath, field);
+    }
+    Ok(fields)
+}
+/// Walks the numeric section handing out mapped columns. Each length is checked against the
+/// section before anything is mapped, so a corrupt count fails instead of reading past it.
+struct ColumnReader<'a> {
+    map: &'a Arc<Mmap>,
+    section_bytes: &'a [u8],
+    /// file offset of the section
+    section_offset: usize,
+    /// position inside the section
+    position: usize,
+}
+
+impl<'a> ColumnReader<'a> {
+    fn take_bytes(&mut self, byte_length: usize) -> io::Result<&'a [u8]> {
+        let past_section = || invalid("numeric column past its section");
+        let end = self
+            .position
+            .checked_add(byte_length)
+            .ok_or_else(past_section)?;
+        let bytes = self
+            .section_bytes
+            .get(self.position..end)
+            .ok_or_else(past_section)?;
+        self.position = end;
+        Ok(bytes)
+    }
+
+    fn take<T: Word>(&mut self, length: usize) -> io::Result<Column<T>> {
+        let column_start = self.section_offset + self.position;
+        let byte_length = length
+            .checked_mul(T::BYTES)
+            .ok_or_else(|| invalid("numeric column length overflow"))?;
+        self.take_bytes(byte_length)?;
+        Column::mapped(self.map, column_start, length)
+            .ok_or_else(|| invalid("numeric column outside the segment or misaligned"))
+    }
+
+    /// Skips the zero padding after a u32 column.
+    const fn skip_to_eight_bytes(&mut self) {
+        self.position = self.position.next_multiple_of(8);
+    }
+}
 
 fn read_bool_points(
     bytes: &[u8],
-    footer: &SegmentFooter
+    footer: &SegmentFooter,
 ) -> io::Result<BTreeMap<XPathId, BoolField>> {
-    let data = section(bytes, footer.bool_fields_offset, footer.bool_fields_len, "bool fields")?;
+    let data = section(
+        bytes,
+        footer.bool_fields_offset,
+        footer.bool_fields_len,
+        "bool fields",
+    )?;
     let mut cursor = Cursor::new(data);
     let count = cursor.read_u32()? as usize;
     let mut fields = BTreeMap::new();
@@ -780,10 +1033,13 @@ fn read_bool_points(
         let true_ids = RoaringTreemap::deserialize_from(cursor.take(true_len)?)?;
         let false_len = to_usize(cursor.read_u64()?)?;
         let false_ids = RoaringTreemap::deserialize_from(cursor.take(false_len)?)?;
-        fields.insert(xpath, BoolField {
-            true_ids,
-            false_ids,
-        });
+        fields.insert(
+            xpath,
+            BoolField {
+                true_ids,
+                false_ids,
+            },
+        );
     }
     Ok(fields)
 }
@@ -794,7 +1050,10 @@ fn read_posting_list(bytes: &[u8], meta: TermMeta) -> io::Result<PostingList> {
 
     read_posting_list_into(bytes, meta, &mut postings)?;
 
-    Ok(PostingList::from_sorted_with_max_weight(postings, meta.max_weight))
+    Ok(PostingList::from_sorted_with_max_weight(
+        postings,
+        meta.max_weight,
+    ))
 }
 
 fn read_u32_at(bytes: &[u8], offset: usize) -> io::Result<u32> {
@@ -820,43 +1079,47 @@ impl<'a> Cursor<'a> {
         Self { bytes, offset: 0 }
     }
 
-    // fn read_u16(&mut self) -> io::Result<u16> {
-    //     let value = u16::from_le_bytes(self.take(2)?.try_into().unwrap());
-    //     Ok(value)
-    // }
+    fn read_array<const N: usize>(&mut self) -> io::Result<[u8; N]> {
+        let array = array_at(self.bytes, self.offset)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected eof"))?;
+        self.offset += N;
+        Ok(array)
+    }
 
-   fn read_array<const N: usize>(&mut self) -> io::Result<[u8; N]> {
-    let array = array_at(self.bytes, self.offset)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected eof"))?;
-    self.offset += N;
-    Ok(array)
+    fn read_u8(&mut self) -> io::Result<u8> {
+        self.read_array().map(u8::from_le_bytes)
+    }
+
+    fn read_u32(&mut self) -> io::Result<u32> {
+        self.read_array().map(u32::from_le_bytes)
+    }
+
+    fn read_u64(&mut self) -> io::Result<u64> {
+        self.read_array().map(u64::from_le_bytes)
+    }
+
+    fn take(&mut self, len: usize) -> io::Result<&'a [u8]> {
+        let eof = || io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected eof");
+        let end = self.offset.checked_add(len).ok_or_else(eof)?;
+        let slice = self.bytes.get(self.offset..end).ok_or_else(eof)?;
+        self.offset = end;
+        Ok(slice)
+    }
 }
-
-fn read_u8(&mut self) -> io::Result<u8> {
-    self.read_array().map(u8::from_le_bytes)
-}
-
-// fn read_u16(&mut self) -> io::Result<u16> {
-//     self.read_array().map(u16::from_le_bytes)
-// }
-
-fn read_u32(&mut self) -> io::Result<u32> {
-    self.read_array().map(u32::from_le_bytes)
-}
-
-fn read_u64(&mut self) -> io::Result<u64> {
-    self.read_array().map(u64::from_le_bytes)
-}
-
-fn take(&mut self, len: usize) -> io::Result<&'a [u8]> {
-    let eof = || io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected eof");
-    let end = self.offset.checked_add(len).ok_or_else(eof)?;
-    let slice = self.bytes.get(self.offset..end).ok_or_else(eof)?;
-    self.offset = end;
-    Ok(slice)
-}
-
-    // const fn remaining(&self) -> usize {
-    //     self.bytes.len().saturating_sub(self.offset)
-    // }
+impl AggregationValues for DiskSegment {
+    fn text_values(&self, xpath: XPathId) -> Option<&dyn TextValues> {
+        self.text_fields
+            .field(xpath)
+            .map(|field| field as &dyn TextValues)
+    }
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
+        for (&document, &array_xpath) in self
+            .array_row_index
+            .row_to_doc()
+            .iter()
+            .zip(self.array_row_index.array_xpath())
+        {
+            visit(document, array_xpath);
+        }
+    }
 }

@@ -84,48 +84,43 @@ pub(super) fn quantize_query(query: &[f32]) -> QueryCodes {
 )]
 fn encode_with_scale(values: &[f32], scale: f32, out: &mut Vec<u8>) {
     out.clear();
-    out.extend(
-        values.iter().map(|&v| {
-            let code = if v.is_finite() {
-                (v * scale).round().clamp(-CODE_MAX, CODE_MAX)
-            } else {
-                0.0
-            };
-            (code as i8).cast_unsigned()
-        })
-    );
+    out.extend(values.iter().map(|&v| {
+        let code = if v.is_finite() {
+            (v * scale).round().clamp(-CODE_MAX, CODE_MAX)
+        } else {
+            0.0
+        };
+        (code as i8).cast_unsigned()
+    }));
 }
 
 /// Dot product of two int8 code vectors stored as bytes, in i32.
 /// max |sum| = dims × 127², so it cannot overflow for dims < `130_000`.
 #[inline]
 pub(super) fn dot_i8(a: &[u8], b: &[u8]) -> i32 {
-    debug_assert_eq!(a.len(), b.len(), "dot product of vectors with different dims");
+    debug_assert_eq!(
+        a.len(),
+        b.len(),
+        "dot product of vectors with different dims"
+    );
     #[cfg(target_arch = "x86_64")]
     {
-        if
-            is_x86_feature_detected!("avx512f") &&
-            is_x86_feature_detected!("avx512bw") &&
-            is_x86_feature_detected!("avx512vnni")
+        if is_x86_feature_detected!("avx512f")
+            && is_x86_feature_detected!("avx512bw")
+            && is_x86_feature_detected!("avx512vnni")
         {
             // SAFETY: every feature the kernel enables was just detected.
-            return unsafe {
-                x86::dot_i8_avx512_vnni(a, b)
-            };
+            return unsafe { x86::dot_i8_avx512_vnni(a, b) };
         }
         if is_x86_feature_detected!("avx2") {
             // SAFETY: AVX2 was just detected.
-            return unsafe {
-                x86::dot_i8_avx2(a, b)
-            };
+            return unsafe { x86::dot_i8_avx2(a, b) };
         }
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: this block is compiled only with target_feature = "neon" enabled.
-        return unsafe {
-            neon::dot_i8(a, b)
-        };
+        return unsafe { neon::dot_i8(a, b) };
     }
     #[allow(unreachable_code)]
     dot_i8_portable(a, b)
@@ -167,14 +162,16 @@ pub(super) fn approx_cosine(dot: i32, row_scale: f32, query_scale: f32) -> f32 {
 /// so its own scores are repeatable.
 #[inline]
 pub(super) fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
-    debug_assert_eq!(a.len(), b.len(), "dot product of vectors with different dims");
+    debug_assert_eq!(
+        a.len(),
+        b.len(),
+        "dot product of vectors with different dims"
+    );
     #[cfg(target_arch = "x86_64")]
     {
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
             // SAFETY: AVX2 and FMA were just detected.
-            return unsafe {
-                x86::dot_f32_avx2(a, b)
-            };
+            return unsafe { x86::dot_f32_avx2(a, b) };
         }
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -191,11 +188,7 @@ fn dot_f32_portable(a: &[f32], b: &[f32]) -> f32 {
     let mut lanes = [0f32; DOT_LANES];
     let (a_blocks, a_rest) = a.as_chunks::<DOT_LANES>();
     let (b_blocks, b_rest) = b.as_chunks::<DOT_LANES>();
-    let tail: f32 = a_rest
-        .iter()
-        .zip(b_rest)
-        .map(|(x, y)| x * y)
-        .sum();
+    let tail: f32 = a_rest.iter().zip(b_rest).map(|(x, y)| x * y).sum();
     for (x, y) in a_blocks.iter().zip(b_blocks) {
         for ((lane, xv), yv) in lanes.iter_mut().zip(x).zip(y) {
             *lane += xv * yv;
@@ -208,43 +201,16 @@ fn dot_f32_portable(a: &[f32], b: &[f32]) -> f32 {
 /// `unsafe` to call, and the dispatchers call it only after detecting those features.
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{ dot_f32_portable, dot_i8_portable };
+    use super::{dot_f32_portable, dot_i8_portable};
     use std::arch::x86_64::{
-        __m256,
-        __m256i,
-        __m512i,
-        __mmask64,
-        _mm_add_epi32,
-        _mm_add_ps,
-        _mm_add_ss,
-        _mm_cvtsi128_si32,
-        _mm_cvtss_f32,
-        _mm_movehl_ps,
-        _mm_shuffle_epi32,
-        _mm_shuffle_ps,
-        _mm256_add_epi32,
-        _mm256_add_ps,
-        _mm256_castps256_ps128,
-        _mm256_castsi256_si128,
-        _mm256_extractf128_ps,
-        _mm256_extracti128_si256,
-        _mm256_fmadd_ps,
-        _mm256_loadu_ps,
-        _mm256_loadu_si256,
-        _mm256_madd_epi16,
-        _mm256_maddubs_epi16,
-        _mm256_set1_epi16,
-        _mm256_setzero_ps,
-        _mm256_setzero_si256,
-        _mm256_sign_epi8,
-        _mm512_abs_epi8,
-        _mm512_add_epi32,
-        _mm512_dpbusd_epi32,
-        _mm512_loadu_si512,
-        _mm512_mask_sub_epi8,
-        _mm512_maskz_loadu_epi8,
-        _mm512_movepi8_mask,
-        _mm512_reduce_add_epi32,
+        __m256, __m256i, __m512i, __mmask64, _mm_add_epi32, _mm_add_ps, _mm_add_ss,
+        _mm_cvtsi128_si32, _mm_cvtss_f32, _mm_movehl_ps, _mm_shuffle_epi32, _mm_shuffle_ps,
+        _mm256_add_epi32, _mm256_add_ps, _mm256_castps256_ps128, _mm256_castsi256_si128,
+        _mm256_extractf128_ps, _mm256_extracti128_si256, _mm256_fmadd_ps, _mm256_loadu_ps,
+        _mm256_loadu_si256, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_set1_epi16,
+        _mm256_setzero_ps, _mm256_setzero_si256, _mm256_sign_epi8, _mm512_abs_epi8,
+        _mm512_add_epi32, _mm512_dpbusd_epi32, _mm512_loadu_si512, _mm512_mask_sub_epi8,
+        _mm512_maskz_loadu_epi8, _mm512_movepi8_mask, _mm512_reduce_add_epi32,
         _mm512_setzero_si512,
     };
 
@@ -258,7 +224,10 @@ mod x86 {
         for (x, y) in a_chunks.zip(b_chunks) {
             // SAFETY: each chunk is exactly 32 bytes, and `loadu` accepts unaligned pointers.
             let (xv, yv) = unsafe {
-                (_mm256_loadu_si256(x.as_ptr().cast()), _mm256_loadu_si256(y.as_ptr().cast()))
+                (
+                    _mm256_loadu_si256(x.as_ptr().cast()),
+                    _mm256_loadu_si256(y.as_ptr().cast()),
+                )
             };
             let pairs = _mm256_maddubs_epi16(_mm256_sign_epi8(xv, xv), _mm256_sign_epi8(yv, xv));
             acc = _mm256_add_epi32(acc, _mm256_madd_epi16(pairs, ones));
@@ -283,7 +252,10 @@ mod x86 {
         for (x, y) in a_chunks.zip(b_chunks) {
             // SAFETY: each chunk is exactly 64 bytes, and `loadu` accepts unaligned pointers.
             let (xv, yv) = unsafe {
-                (_mm512_loadu_si512(x.as_ptr().cast()), _mm512_loadu_si512(y.as_ptr().cast()))
+                (
+                    _mm512_loadu_si512(x.as_ptr().cast()),
+                    _mm512_loadu_si512(y.as_ptr().cast()),
+                )
             };
             acc = _mm512_add_epi32(acc, vnni_products(xv, yv));
         }
@@ -373,21 +345,10 @@ mod x86 {
 /// ordinary safe functions.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon {
-    use super::{ dot_f32_portable, dot_i8_portable };
+    use super::{dot_f32_portable, dot_i8_portable};
     use std::arch::aarch64::{
-        vaddq_f32,
-        vaddq_s32,
-        vaddvq_f32,
-        vaddvq_s32,
-        vdupq_n_f32,
-        vdupq_n_s32,
-        vfmaq_f32,
-        vget_low_s8,
-        vld1q_f32,
-        vld1q_s8,
-        vmull_high_s8,
-        vmull_s8,
-        vpadalq_s16,
+        vaddq_f32, vaddq_s32, vaddvq_f32, vaddvq_s32, vdupq_n_f32, vdupq_n_s32, vfmaq_f32,
+        vget_low_s8, vld1q_f32, vld1q_s8, vmull_high_s8, vmull_s8, vpadalq_s16,
     };
 
     /// int8 dot product, 16 bytes per step: widening multiply to i16, then pairwise add into

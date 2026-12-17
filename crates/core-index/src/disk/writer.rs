@@ -9,7 +9,12 @@ use std::{
     path::Path,
 };
 
+use crate::bkd::Slots;
+use crate::disk::format::{NUMERIC_DENSE, NUMERIC_NARROW_SLOTS, TEXT_DENSE};
 use crate::document::indexed::BoolField;
+use crate::document_values::DocValues;
+use crate::numeric_column::Word;
+use crate::text_values::TextFields;
 use crate::tmp_path_for;
 use crate::{
     array_rows::ArrayRowIndex,
@@ -29,7 +34,7 @@ use crate::{
     segment::ImmutableSegment,
     segment::compute_doc_id_range,
     term_dict::{TermDict, TermMeta},
-    types::{DocId, TermKey, XPathId},
+    types::{DocId, XPathId},
 };
 
 /// One input's postings for one term: a disk region (copied undecoded when possible) or a
@@ -91,7 +96,6 @@ impl BlockWriter {
     /// Encodes one term from its sources into this writer's buffers, replacing the previous
     /// term. A disk source is copied as raw bytes when nothing is deleted and the sources follow
     /// each other; otherwise the sources are merged through cursors, dropping deleted docs.
-    #[timed(writing_files)]
     fn write_term(
         &mut self,
         sources: &[MergeSource<'_>],
@@ -108,7 +112,26 @@ impl BlockWriter {
         self.doc_count = 0;
         self.max_weight = 0;
         self.reset_block_stats();
-
+        if memory_lists_in_order(sources) {
+            for source in sources {
+                let MergeSource::Memory(list) = source else {
+                    continue;
+                };
+                for posting in list.items() {
+                    if posting.positions.is_empty() || deleted.contains(posting.doc_id) {
+                        continue;
+                    }
+                    self.push(
+                        posting.doc_id,
+                        &posting.positions,
+                        &posting.offsets,
+                        posting.weight,
+                        doc_len(posting.doc_id),
+                    )?;
+                }
+            }
+            return self.flush_block();
+        }
         // each source's first and last doc, to see whether they follow each other
         let mut ranges = Vec::with_capacity(sources.len());
         for source in sources {
@@ -529,6 +552,8 @@ fn write_footer(out: &mut impl Write, footer: &SegmentFooter) -> io::Result<()> 
     write_u64(out, footer.dictionary_len)?;
     write_u64(out, footer.numeric_fields_offset)?;
     write_u64(out, footer.numeric_fields_len)?;
+    write_u64(out, footer.text_fields_offset)?;
+    write_u64(out, footer.text_fields_len)?;
     write_u32(out, footer.term_count)?;
     write_u64(out, footer.min_doc_id)?;
     write_u64(out, footer.max_doc_id)?;
@@ -555,36 +580,158 @@ fn write_dictionary(out: &mut impl Write, fields: &[(XPathId, TermDict)]) -> io:
     Ok(())
 }
 
-fn write_numeric_fields(out: &mut impl Write, fields: &NumericFields) -> io::Result<()> {
+/// Writes the numeric section and returns its file offset. The section starts on an 8-byte
+/// boundary and every column in it stays on one, so the reader uses the columns in place.
+fn write_numeric_fields(out: &mut (impl Write + Seek), fields: &NumericFields) -> io::Result<u64> {
+    pad_to_eight_bytes(out)?;
+    let section_offset = out.stream_position()?;
+
     write_u32(
         out,
         to_u32(fields.iter().count(), "numeric fields exceed u32")?,
     )?;
+    write_u32(out, 0)?; // reserved: keeps the first header 8-byte aligned
 
+    let mut buffer = Vec::with_capacity(COLUMN_CHUNK_WORDS * 8);
     for (xpath, field) in fields.iter() {
-        write_u32(out, xpath)?;
+        let bkd = field.bkd();
+        let slot_map = field.slot_map();
 
-        write_u8(out, field.bkd.kind().to_byte())?;
-
-        // BKD: sorted by packed value (range queries).
-        write_u32(out, to_u32(field.bkd.len(), "BKD exceeds u32")?)?;
-        for &(packed, doc_id) in field.bkd.points() {
-            write_u64(out, packed)?;
-            write_u64(out, doc_id)?;
+        let mut flags = 0u8;
+        if bkd.slots().is_narrow() {
+            flags |= NUMERIC_NARROW_SLOTS;
+        }
+        if field.doc_values().is_dense() {
+            flags |= NUMERIC_DENSE;
         }
 
-        // DocValues: sorted by doc_id (point lookups).
-        write_u32(
-            out,
-            to_u32(field.doc_values.len(), "doc_values exceed u32")?,
-        )?;
-        for &(doc_id, packed) in field.doc_values.entries() {
-            write_u64(out, doc_id)?;
-            write_u64(out, packed)?;
+        // 48-byte header
+        write_u32(out, xpath)?;
+        write_u8(out, field.kind().to_byte())?;
+        write_u8(out, flags)?;
+        out.write_all(&[0; 2])?; // reserved
+        write_u64(out, field.len() as u64)?;
+        write_u64(out, slot_map.first_doc_id)?;
+        write_u64(out, slot_map.doc_id_span)?;
+        write_u64(out, slot_map.first_row_id)?;
+        write_u64(out, slot_map.row_id_span)?;
+
+        // value order
+        write_column(out, bkd.values(), &mut buffer)?;
+        match bkd.slots() {
+            Slots::Narrow(slots) => write_column(out, slots.as_slice(), &mut buffer)?,
+            Slots::Wide(slots) => write_column(out, slots.as_slice(), &mut buffer)?,
+        }
+        pad_to_eight_bytes(out)?; // after an odd number of u32 slots
+
+        // slot order
+        match field.doc_values() {
+            DocValues::Dense {
+                presence_bits,
+                values_by_slot,
+                ..
+            } => {
+                write_column(out, presence_bits.as_slice(), &mut buffer)?;
+                write_column(out, values_by_slot.as_slice(), &mut buffer)?;
+            }
+            DocValues::Sparse {
+                records,
+                block_first_slots,
+            } => {
+                write_column(out, records.as_slice(), &mut buffer)?;
+                write_column(out, block_first_slots.as_slice(), &mut buffer)?;
+            }
         }
     }
 
+    Ok(section_offset)
+}
+fn write_text_fields(out: &mut (impl Write + Seek), fields: &TextFields) -> io::Result<u64> {
+    pad_to_eight_bytes(out)?;
+    let section_offset = out.stream_position()?;
+    write_u32(
+        out,
+        to_u32(fields.iter().count(), "text fields exceed u32")?,
+    )?;
+    write_u32(out, 0)?; // reserved
+
+    let mut buffer = Vec::with_capacity(COLUMN_CHUNK_WORDS * 8);
+    for (xpath, field) in fields.iter() {
+        let slot_map = field.slot_map();
+        let flags = if field.doc_values().is_dense() {
+            TEXT_DENSE
+        } else {
+            0
+        };
+
+        write_u32(out, xpath)?;
+        write_u8(out, flags)?;
+        out.write_all(&[0; 3])?;
+        write_u64(out, field.doc_values().len() as u64)?;
+        write_u64(out, field.dictionary().len() as u64)?;
+        write_u64(out, slot_map.first_doc_id)?;
+        write_u64(out, slot_map.doc_id_span)?;
+        write_u64(out, slot_map.first_row_id)?;
+        write_u64(out, slot_map.row_id_span)?;
+
+        let mut value_end = 0u64;
+        let value_ends: Vec<u64> = field
+            .dictionary()
+            .iter()
+            .map(|value| {
+                value_end += value.len() as u64;
+                value_end
+            })
+            .collect();
+        write_column(out, &value_ends, &mut buffer)?;
+        for value in field.dictionary() {
+            out.write_all(value.as_bytes())?;
+        }
+        pad_to_eight_bytes(out)?;
+
+        match field.doc_values() {
+            DocValues::Dense {
+                presence_bits,
+                values_by_slot,
+                ..
+            } => {
+                write_column(out, presence_bits.as_slice(), &mut buffer)?;
+                write_column(out, values_by_slot.as_slice(), &mut buffer)?;
+            }
+            DocValues::Sparse {
+                records,
+                block_first_slots,
+            } => {
+                write_column(out, records.as_slice(), &mut buffer)?;
+                write_column(out, block_first_slots.as_slice(), &mut buffer)?;
+            }
+        }
+    }
+    Ok(section_offset)
+}
+/// Words per `write_all` when writing a column: 64 KiB of u64s at a time.
+const COLUMN_CHUNK_WORDS: usize = 8192;
+
+fn write_column<T: Word>(
+    out: &mut impl Write,
+    column: &[T],
+    buffer: &mut Vec<u8>,
+) -> io::Result<()> {
+    for chunk in column.chunks(COLUMN_CHUNK_WORDS) {
+        buffer.clear();
+        for &word in chunk {
+            word.append_le_bytes(buffer);
+        }
+        out.write_all(buffer)?;
+    }
     Ok(())
+}
+
+/// Zero bytes up to the next multiple of 8.
+fn pad_to_eight_bytes(out: &mut (impl Write + Seek)) -> io::Result<()> {
+    let position = out.stream_position()?;
+    let padding = usize::try_from((8 - position % 8) % 8).unwrap_or_default();
+    out.write_all([0; 8].get(..padding).unwrap_or_default())
 }
 
 fn write_bool_fields(
@@ -657,10 +804,12 @@ pub fn write_segment_to<W: Write + Seek>(
     write_dictionary(out, &fields)?;
     let dictionary_end = out.stream_position()?;
 
-    let numeric_fields_offset = out.stream_position()?;
-    write_numeric_fields(out, segment.numeric_fields())?;
+    let numeric_fields_offset = write_numeric_fields(out, segment.numeric_fields())?;
     let numeric_fields_end = out.stream_position()?;
     let doc_id_range = segment.doc_range().unwrap_or((0, 0));
+
+    let text_fields_offset = write_text_fields(out, segment.text_fields())?;
+    let text_fields_end = out.stream_position()?;
 
     let array_row_index_offset = out.stream_position()?;
     write_array_row_index(out, segment.array_row_index())?;
@@ -677,6 +826,8 @@ pub fn write_segment_to<W: Write + Seek>(
         dictionary_len: dictionary_end - dictionary_offset,
         numeric_fields_offset,
         numeric_fields_len: numeric_fields_end - numeric_fields_offset,
+        text_fields_offset,
+        text_fields_len: text_fields_end - text_fields_offset,
         array_row_index_offset,
         array_row_index_len: array_row_index_end - array_row_index_offset,
         bool_fields_offset,
@@ -713,26 +864,29 @@ fn write_doc_lengths(
 fn write_array_row_index(out: &mut impl Write, idx: &ArrayRowIndex) -> io::Result<()> {
     write_u64(out, idx.base().raw())?;
     write_u32(out, to_u32(idx.len(), "array row count exceeds u32")?)?;
-    for ((&doc, &parent), &element) in idx
+    for (((&doc, &parent), &element), &array_xpath) in idx
         .row_to_doc()
         .iter()
-        .zip(idx.parent_rows().iter())
-        .zip(idx.element_indices().iter())
+        .zip(idx.parent_rows())
+        .zip(idx.element_indices())
+        .zip(idx.array_xpath())
     {
         write_u64(out, doc)?;
         write_u64(out, parent.raw())?;
         write_u32(out, element)?;
+        write_u32(out, array_xpath)?;
     }
     Ok(())
 }
 
 #[timed(writing_files)]
-pub(crate) fn write_merged_segment<'s>(
+pub(crate) fn write_merged_segment<'s, Term: AsRef<[u8]>>(
     path: impl AsRef<Path>,
-    terms: impl Iterator<Item = (TermKey, Vec<MergeSource<'s>>)>,
+    terms: impl Iterator<Item = (XPathId, Term, Vec<MergeSource<'s>>)>,
     deleted: &DeleteSet,
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
+    text_fields: &TextFields,
     array_row_index: &ArrayRowIndex,
     bool_fields: &BTreeMap<XPathId, BoolField>,
 ) -> io::Result<()> {
@@ -746,6 +900,7 @@ pub(crate) fn write_merged_segment<'s>(
             deleted,
             doc_lengths,
             numeric_fields,
+            text_fields,
             array_row_index,
             bool_fields,
         )?;
@@ -757,23 +912,24 @@ pub(crate) fn write_merged_segment<'s>(
     written
 }
 #[timed(writing_files)]
-pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
+pub(crate) fn write_merged_segment_to<'s, Term: AsRef<[u8]>, W: Write + Seek>(
     out: &mut W,
-    terms: impl Iterator<Item = (TermKey, Vec<MergeSource<'s>>)>,
+    terms: impl Iterator<Item = (XPathId, Term, Vec<MergeSource<'s>>)>,
     deleted: &DeleteSet,
     doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
     numeric_fields: &NumericFields,
+    text_fields: &TextFields,
     array_row_index: &ArrayRowIndex,
     bool_fields: &BTreeMap<XPathId, BoolField>,
 ) -> io::Result<()> {
     write_header(out)?;
 
-    let mut writer: FieldWriter<String> = FieldWriter::new();
-
-    for (key, sources) in terms {
-        let xpath = key.xpath;
-        writer.push(out, xpath, key.term, &sources, deleted, |doc| {
-            doc_lengths.get(&(doc, xpath)).copied()
+    let mut writer: FieldWriter<Term> = FieldWriter::new();
+    let field_lengths = lengths_by_field(doc_lengths);
+    for (xpath, term, sources) in terms {
+        let lengths = field_lengths.get(&xpath);
+        writer.push(out, xpath, term, &sources, deleted, |document| {
+            lengths.and_then(|lengths| lengths.get(document))
         })?;
     }
 
@@ -787,11 +943,14 @@ pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
     write_dictionary(out, &fields)?;
     let dictionary_end = out.stream_position()?;
 
-    let numeric_fields_offset = out.stream_position()?;
-    write_numeric_fields(out, numeric_fields)?;
+    let numeric_fields_offset = write_numeric_fields(out, numeric_fields)?;
     let numeric_fields_end = out.stream_position()?;
 
-    let doc_id_range = compute_doc_id_range(doc_lengths, numeric_fields).unwrap_or((0, 0));
+    let text_fields_offset = write_text_fields(out, text_fields)?;
+    let text_fields_end = out.stream_position()?;
+
+    let doc_id_range =
+        compute_doc_id_range(doc_lengths, numeric_fields, text_fields).unwrap_or((0, 0));
     let array_row_index_offset = out.stream_position()?;
     write_array_row_index(out, array_row_index)?;
     let array_row_index_end = out.stream_position()?;
@@ -807,6 +966,8 @@ pub(crate) fn write_merged_segment_to<'s, W: Write + Seek>(
         dictionary_len: dictionary_end - dictionary_offset,
         numeric_fields_offset,
         numeric_fields_len: numeric_fields_end - numeric_fields_offset,
+        text_fields_offset,
+        text_fields_len: text_fields_end - text_fields_offset,
         array_row_index_offset,
         array_row_index_len: array_row_index_end - array_row_index_offset,
         bool_fields_offset,
@@ -829,4 +990,88 @@ fn finish_file(out: PositionWriter<BufWriter<File>>, tmp: &Path, path: &Path) ->
     fs::rename(tmp, path)?;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     File::open(dir)?.sync_all()
+}
+
+/// True when every source is a list in memory and each one starts after the previous one ends.
+fn memory_lists_in_order(sources: &[MergeSource<'_>]) -> bool {
+    let mut previous_last: Option<DocId> = None;
+    for source in sources {
+        let MergeSource::Memory(list) = source else {
+            return false;
+        };
+        let (Some(first), Some(last)) = (list.items().first(), list.items().last()) else {
+            continue;
+        };
+        if previous_last.is_some_and(|previous| previous >= first.doc_id) {
+            return false;
+        }
+        previous_last = Some(last.doc_id);
+    }
+    true
+}
+/// Document lengths of one field, found by position instead of a tree search.
+enum FieldLengths {
+    /// One slot per id from `first_id`; 0 where the document does not have the field.
+    Dense { first_id: DocId, lengths: Vec<u32> },
+    /// Ids with large gaps between them, ascending.
+    Sparse(Vec<(DocId, u32)>),
+}
+
+/// Up to this many slots per stored length, the array is used even though some stay empty.
+const MAX_SLOTS_PER_LENGTH: u64 = 8;
+
+impl FieldLengths {
+    /// `entries` ascend by id.
+    fn build(entries: Vec<(DocId, u32)>) -> Self {
+        let (Some(&(first_id, _)), Some(&(last_id, _))) = (entries.first(), entries.last()) else {
+            return Self::Sparse(entries);
+        };
+        let last_slot = last_id - first_id;
+        if last_slot >= (entries.len() as u64).saturating_mul(MAX_SLOTS_PER_LENGTH) {
+            return Self::Sparse(entries);
+        }
+        let Ok(last_slot) = usize::try_from(last_slot) else {
+            return Self::Sparse(entries);
+        };
+        let mut lengths = vec![0; last_slot + 1];
+        for (id, length) in entries {
+            if let Ok(slot) = usize::try_from(id - first_id)
+                && let Some(stored) = lengths.get_mut(slot)
+            {
+                *stored = length;
+            }
+        }
+        Self::Dense { first_id, lengths }
+    }
+
+    fn get(&self, id: DocId) -> Option<u32> {
+        match self {
+            Self::Dense { first_id, lengths } => {
+                let slot = usize::try_from(id.checked_sub(*first_id)?).ok()?;
+                lengths.get(slot).copied()
+            }
+            Self::Sparse(entries) => {
+                let position = entries
+                    .binary_search_by_key(&id, |&(entry_id, _)| entry_id)
+                    .ok()?;
+                entries.get(position).map(|&(_, length)| length)
+            }
+        }
+    }
+}
+
+fn lengths_by_field(
+    doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
+) -> BTreeMap<XPathId, FieldLengths> {
+    let mut entries_by_field: BTreeMap<XPathId, Vec<(DocId, u32)>> = BTreeMap::new();
+    for (&(id, xpath), &length) in doc_lengths {
+        entries_by_field
+            .entry(xpath)
+            .or_default()
+            .push((id, length));
+    }
+    entries_by_field
+        .into_iter()
+        .map(|(xpath, entries)| (xpath, FieldLengths::build(entries)))
+        .collect()
 }

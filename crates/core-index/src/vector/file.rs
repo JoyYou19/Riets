@@ -16,19 +16,19 @@
 #[cfg(target_endian = "big")]
 compile_error!("vector files are mapped as little-endian slices");
 
-use std::fs::{ self, File, OpenOptions };
-use std::io::{ self, BufReader, BufWriter, Read, Seek, SeekFrom, Write };
-use std::path::{ Path, PathBuf };
-use std::sync::atomic::{ AtomicU64, Ordering };
-use std::time::{ SystemTime, UNIX_EPOCH };
 use crate::disk::format::array_at;
 use memmap2::Mmap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::kernel::QuantRange;
-use crate::hash::{ fmix64, stable_hash64 };
+use crate::hash::{fmix64, stable_hash64};
 use crate::posting::DeleteSet;
-use crate::{ tmp_path_for, with_suffix };
-use crate::types::{ DocId, XPathId };
+use crate::types::{DocId, XPathId};
+use crate::{tmp_path_for, with_suffix};
 
 pub(super) const MAGIC: [u8; 8] = *b"CLVECTOR";
 pub(super) const VERSION: u32 = 3;
@@ -64,11 +64,15 @@ pub fn find_vector_files(segment_path: &Path) -> io::Result<Vec<(XPathId, PathBu
         };
         if Path::new(rest)
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp")) {
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+        {
             drop(fs::remove_file(entry.path()));
             continue;
         }
-        if let Some(xpath) = rest.strip_suffix(".vec").and_then(|x| x.parse::<XPathId>().ok()) {
+        if let Some(xpath) = rest
+            .strip_suffix(".vec")
+            .and_then(|x| x.parse::<XPathId>().ok())
+        {
             found.push((xpath, entry.path()));
         }
     }
@@ -83,7 +87,7 @@ pub fn vector_file_path(segment_path: &Path, xpath: XPathId) -> PathBuf {
 //the rows embedded since the last
 /// fold into the main file.
 #[must_use]
-pub fn tail_file_path(segment_path: &Path, xpath: XPathId) -> PathBuf{
+pub fn tail_file_path(segment_path: &Path, xpath: XPathId) -> PathBuf {
     segment_path.with_extension(format!("{xpath}.tail.vec"))
 }
 
@@ -92,7 +96,10 @@ pub(super) fn invalid_input(msg: impl Into<String>) -> io::Error {
 }
 
 fn corrupt(path: &Path, msg: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("vector file {}: {msg}", path.display()))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("vector file {}: {msg}", path.display()),
+    )
 }
 
 fn header_field<const N: usize>(data: &[u8], at: usize, path: &Path) -> io::Result<[u8; N]> {
@@ -100,7 +107,9 @@ fn header_field<const N: usize>(data: &[u8], at: usize, path: &Path) -> io::Resu
 }
 //round a positon up to the next multiple of 64
 fn round_up_to_section(value: usize) -> Option<usize> {
-    value.checked_add(SECTION_ALIGNMENT - 1).map(|v| (v / SECTION_ALIGNMENT) * SECTION_ALIGNMENT)
+    value
+        .checked_add(SECTION_ALIGNMENT - 1)
+        .map(|v| (v / SECTION_ALIGNMENT) * SECTION_ALIGNMENT)
 }
 
 /// Byte offsets of every section. The one definition shared by writer and reader.
@@ -118,9 +127,8 @@ impl Layout {
         let ids = round_up_to_section(HEADER_FIXED_LEN.checked_add(model_id_len)?)?;
         let codes = round_up_to_section(ids.checked_add(count.checked_mul(8)?)?)?;
         let originals = round_up_to_section(codes.checked_add(count.checked_mul(dims)?)?)?;
-        let lookup = round_up_to_section(
-            originals.checked_add(count.checked_mul(dims)?.checked_mul(4)?)?,
-        )?;
+        let lookup =
+            round_up_to_section(originals.checked_add(count.checked_mul(dims)?.checked_mul(4)?)?)?;
         let total = lookup.checked_add(count.checked_mul(4)?)?;
         Some(Self {
             ids,
@@ -142,9 +150,9 @@ fn new_file_id(path: &Path) -> u64 {
     let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
     let process = u64::from(std::process::id());
     fmix64(
-        nanos ^
-            fmix64(process.rotate_left(32) ^ sequence) ^
-            stable_hash64(path.as_os_str().as_encoded_bytes())
+        nanos
+            ^ fmix64(process.rotate_left(32) ^ sequence)
+            ^ stable_hash64(path.as_os_str().as_encoded_bytes()),
     )
 }
 /// Streams rows into a new vector file. Nothing is visible at `path` until `finish`; dropping
@@ -170,11 +178,10 @@ impl VectorFileWriter {
             return Err(invalid_input(format!("invalid vector dimension {dims}")));
         }
         if model_id.is_empty() || model_id.len() > MAX_MODEL_ID_LEN {
-            return Err(
-                invalid_input(
-                    format!("model id must be 1..={MAX_MODEL_ID_LEN} bytes, got {}", model_id.len())
-                )
-            );
+            return Err(invalid_input(format!(
+                "model id must be 1..={MAX_MODEL_ID_LEN} bytes, got {}",
+                model_id.len()
+            )));
         }
         let final_path = path.as_ref().to_path_buf();
         let ids_path = with_suffix(&final_path, ".ids.tmp");
@@ -213,25 +220,24 @@ impl VectorFileWriter {
         })
     }
     /// Appends one L2-normalized vector. Doc ids must be strictly increasing.
-        pub fn push(&mut self, doc_id: DocId, vector: &[f32]) -> io::Result<()> {
+    pub fn push(&mut self, doc_id: DocId, vector: &[f32]) -> io::Result<()> {
         if vector.len() != self.dims {
-            return Err(
-                invalid_input(
-                    format!(
-                        "vector for doc {doc_id} has {} dims, expected {}",
-                        vector.len(),
-                        self.dims
-                    )
-                )
-            );
+            return Err(invalid_input(format!(
+                "vector for doc {doc_id} has {} dims, expected {}",
+                vector.len(),
+                self.dims
+            )));
         }
         if self.count >= u64::from(u32::MAX) {
-            return Err(invalid_input(format!("a vector file holds at most {} rows", u32::MAX)));
+            return Err(invalid_input(format!(
+                "a vector file holds at most {} rows",
+                u32::MAX
+            )));
         }
         if vector.iter().any(|v| !v.is_finite()) {
-            return Err(
-                invalid_input(format!("vector for doc {doc_id} has a NaN or infinite component"))
-            );
+            return Err(invalid_input(format!(
+                "vector for doc {doc_id} has a NaN or infinite component"
+            )));
         }
 
         let (Some(ids), Some(originals)) = (self.ids.as_mut(), self.originals.as_mut()) else {
@@ -248,7 +254,7 @@ impl VectorFileWriter {
 
     /// Reservoir sampling over rows (Algorithm R), so the range reflects the whole file at
     /// fixed memory. Deterministic per file.
-        fn sample_row(&mut self, vector: &[f32]) {
+    fn sample_row(&mut self, vector: &[f32]) {
         let held = self.sample.len() / self.dims;
         if held < self.sample_rows_cap {
             self.sample.extend_from_slice(vector);
@@ -256,7 +262,9 @@ impl VectorFileWriter {
         }
         let seen = self.count + 1;
         let slot = fmix64(self.seed ^ seen) % seen;
-        if let Ok(slot) = usize::try_from(slot) && slot < self.sample_rows_cap {
+        if let Ok(slot) = usize::try_from(slot)
+            && slot < self.sample_rows_cap
+        {
             let start = slot * self.dims;
             if let Some(row) = self.sample.get_mut(start..start + self.dims) {
                 row.copy_from_slice(vector);
@@ -276,29 +284,34 @@ impl VectorFileWriter {
 
     /// Measures the range, assembles header, ids, codes and originals into `<path>.tmp`,
     /// fsyncs and atomically moves it into place. Returns the number of rows written.
-        pub fn finish(mut self) -> io::Result<u64> {
+    pub fn finish(mut self) -> io::Result<u64> {
         let (Some(ids_writer), Some(originals_writer)) = (self.ids.take(), self.originals.take())
         else {
             return Err(io::Error::other("vector file writer already finished"));
         };
         let mut ids = flush_to_file(ids_writer)?;
         let mut originals = flush_to_file(originals_writer)?;
-        let count = usize::try_from(self.count).map_err(|_overflow| invalid_input("too many rows"))?;
-        let layout = Layout::new(self.dims, self.model_id.len(), count).ok_or_else(||
-            invalid_input("vector file size overflows usize")
-        )?;
+        let count =
+            usize::try_from(self.count).map_err(|_overflow| invalid_input("too many rows"))?;
+        let layout = Layout::new(self.dims, self.model_id.len(), count)
+            .ok_or_else(|| invalid_input("vector file size overflows usize"))?;
         ids.seek(SeekFrom::Start(0))?;
         let mut id_bytes = Vec::with_capacity(count * 8);
         (&mut ids).take(self.count * 8).read_to_end(&mut id_bytes)?;
         let lookup = sorted_lookup(&id_bytes)?;
         let range = QuantRange::learn(&mut self.sample);
         let file_id = new_file_id(&self.final_path);
-        let dims = u32::try_from(self.dims).map_err(|_overflow| invalid_input("dims exceed u32"))?;
+        let dims =
+            u32::try_from(self.dims).map_err(|_overflow| invalid_input("dims exceed u32"))?;
         let model_id_len = u16::try_from(self.model_id.len())
             .map_err(|_overflow| invalid_input("model id too long"))?;
 
         let tmp_path = tmp_path_for(&self.final_path);
-        let tmp_file = OpenOptions::new().write(true).create(true).truncate(true).open(&tmp_path)?;
+        let tmp_file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)?;
         let mut out = BufWriter::new(tmp_file);
 
         out.write_all(&MAGIC)?;
@@ -336,7 +349,11 @@ impl VectorFileWriter {
 
         originals.seek(SeekFrom::Start(0))?;
         io::copy(&mut originals, &mut out)?;
-        write_zero_padding(&mut out, layout.originals + count * self.dims * 4, layout.lookup)?;
+        write_zero_padding(
+            &mut out,
+            layout.originals + count * self.dims * 4,
+            layout.lookup,
+        )?;
         for lookup_row in &lookup {
             out.write_all(&lookup_row.to_le_bytes())?;
         }
@@ -344,15 +361,11 @@ impl VectorFileWriter {
         finished.sync_all()?;
         let written = finished.metadata()?.len();
         if written != (layout.total as u64) {
-            return Err(
-                io::Error::other(
-                    format!(
-                        "vector file {} assembled to {written} bytes, expected {}",
-                        tmp_path.display(),
-                        layout.total
-                    )
-                )
-            );
+            return Err(io::Error::other(format!(
+                "vector file {} assembled to {written} bytes, expected {}",
+                tmp_path.display(),
+                layout.total
+            )));
         }
         drop(finished);
         fs::rename(&tmp_path, &self.final_path)?;
@@ -379,7 +392,10 @@ fn flush_to_file(writer: BufWriter<File>) -> io::Result<File> {
 /// Row indices ordered by doc id. Fails naming the first doc id that appears twice.
 fn sorted_lookup(id_bytes: &[u8]) -> io::Result<Vec<u32>> {
     let (chunks, _) = id_bytes.as_chunks::<8>();
-    let ids: Vec<DocId> = chunks.iter().map(|bytes| DocId::from_le_bytes(*bytes)).collect();
+    let ids: Vec<DocId> = chunks
+        .iter()
+        .map(|bytes| DocId::from_le_bytes(*bytes))
+        .collect();
     let rows = u32::try_from(ids.len()).map_err(|_overflow| invalid_input("too many rows"))?;
     // each row travels with its doc id, so nothing is looked up by index
     let mut keyed: Vec<(DocId, u32)> = ids.iter().copied().zip(0..rows).collect();
@@ -413,11 +429,11 @@ pub struct VectorFile {
     dims: usize,
     range: QuantRange,
     count: usize,
-    layout: Layout
+    layout: Layout,
 }
 
 impl VectorFile {
-        pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let file = File::open(&path)?;
         // SAFETY: vector files are never modified after the rename in `finish`, and a
@@ -442,9 +458,10 @@ impl VectorFile {
         }
         let [original_kind, quant_kind] = header_field::<2>(data, 28, &path)?;
         if original_kind != ORIGINAL_F32 || quant_kind != QUANT_INT8 {
-            return Err(
-                corrupt(&path, format!("unsupported encoding {original_kind}/{quant_kind}"))
-            );
+            return Err(corrupt(
+                &path,
+                format!("unsupported encoding {original_kind}/{quant_kind}"),
+            ));
         }
         let id_len = usize::from(u16::from_le_bytes(header_field(data, 30, &path)?));
         let range = QuantRange::from_absmax(f32::from_le_bytes(header_field(data, 32, &path)?))
@@ -455,20 +472,19 @@ impl VectorFile {
         let model_id_bytes = data
             .get(HEADER_FIXED_LEN..id_end)
             .ok_or_else(|| corrupt(&path, "truncated header"))?;
-        let model_id = std::str
-            ::from_utf8(model_id_bytes)
+        let model_id = std::str::from_utf8(model_id_bytes)
             .map_err(|e| corrupt(&path, format!("model id is not UTF-8: {e}")))?
             .to_owned();
-        let layout = Layout::new(dims, id_len, count).ok_or_else(||
-            corrupt(&path, "size overflows usize")
-        )?;
+        let layout = Layout::new(dims, id_len, count)
+            .ok_or_else(|| corrupt(&path, "size overflows usize"))?;
         if layout.total != data.len() {
-            return Err(
-                corrupt(
-                    &path,
-                    format!("length {} does not match {count} rows of {dims} dims", data.len())
-                )
-            );
+            return Err(corrupt(
+                &path,
+                format!(
+                    "length {} does not match {count} rows of {dims} dims",
+                    data.len()
+                ),
+            ));
         }
         if !mmap.as_ptr().addr().is_multiple_of(SECTION_ALIGNMENT) {
             return Err(corrupt(&path, "mapping is not aligned"));
@@ -482,7 +498,7 @@ impl VectorFile {
             dims,
             range,
             count,
-            layout
+            layout,
         };
         // strictly increasing ids through the lookup also proves every row is listed once
         let ids = opened.doc_ids();
@@ -541,9 +557,12 @@ impl VectorFile {
     }
 
     /// All doc ids, strictly increasing; row `i` belongs to `doc_ids()[i]`.
-        #[must_use]
-        pub fn doc_ids(&self) -> &[DocId] {
-        let Some(bytes) = self.mmap.get(self.layout.ids..self.layout.ids + self.count * 8) else {
+    #[must_use]
+    pub fn doc_ids(&self) -> &[DocId] {
+        let Some(bytes) = self
+            .mmap
+            .get(self.layout.ids..self.layout.ids + self.count * 8)
+        else {
             return &[];
         };
         // SAFETY: (keep your existing comment)
@@ -553,14 +572,19 @@ impl VectorFile {
         }
     }
 
-    #[allow(clippy::indexing_slicing, reason = "rows come from this file's own lookup; an out of range row is a caller bug, as in `original`")]
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "rows come from this file's own lookup; an out of range row is a caller bug, as in `original`"
+    )]
     #[must_use]
     pub fn doc_id(&self, index: usize) -> DocId {
         self.doc_ids()[index]
     }
 
     fn lookup(&self) -> &[u32] {
-        let Some(bytes) = self.mmap.get(self.layout.lookup..self.layout.lookup + self.count * 4)
+        let Some(bytes) = self
+            .mmap
+            .get(self.layout.lookup..self.layout.lookup + self.count * 4)
         else {
             return &[];
         };
@@ -616,31 +640,27 @@ impl VectorFile {
     }
 }
 
-
-
-
 pub fn merge_vector_files(
     inputs: &[&VectorFile],
     deleted: &DeleteSet,
-    output: impl AsRef<Path>
+    output: impl AsRef<Path>,
 ) -> io::Result<u64> {
     let first = inputs
         .first()
         .ok_or_else(|| invalid_input("merge_vector_files needs at least one input"))?;
-    if let Some(other) = inputs.iter().find(|f| !f.matches(&first.model_id, first.dims)) {
-        return Err(
-            invalid_input(
-                format!(
-                    "cannot merge {} ({}, {} dims) with {} ({}, {} dims)",
-                    other.path.display(),
-                    other.model_id,
-                    other.dims,
-                    first.path.display(),
-                    first.model_id,
-                    first.dims
-                )
-            )
-        );
+    if let Some(other) = inputs
+        .iter()
+        .find(|f| !f.matches(&first.model_id, first.dims))
+    {
+        return Err(invalid_input(format!(
+            "cannot merge {} ({}, {} dims) with {} ({}, {} dims)",
+            other.path.display(),
+            other.model_id,
+            other.dims,
+            first.path.display(),
+            first.model_id,
+            first.dims
+        )));
     }
 
     let mut writer = VectorFileWriter::create(output, &first.model_id, first.dims)?;
@@ -657,7 +677,9 @@ pub fn merge_vector_files(
 
         let mut source = None;
         for (file, cursor) in inputs.iter().zip(cursors.iter_mut()) {
-            if let Some(row) = file.row_by_rank(*cursor) && file.doc_id(row) == doc {
+            if let Some(row) = file.row_by_rank(*cursor)
+                && file.doc_id(row) == doc
+            {
                 source = Some((file, row));
                 *cursor += 1;
             }
@@ -671,4 +693,3 @@ pub fn merge_vector_files(
     }
     writer.finish()
 }
-

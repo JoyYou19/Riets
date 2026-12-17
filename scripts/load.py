@@ -9,10 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 INPUT_FILE = "fever/corpus.jsonl"
 BASE_URL = "http://localhost:6006"
 DB_NAME = "fever"
-SHARD_COUNT = 4
+SHARD_COUNT = 7
 
-BATCH_SIZE = 100000   # documents per insert request
-IN_FLIGHT = 4     # insert requests running at the same time
+BATCH_SIZE = 35_000   # documents per insert request
+IN_FLIGHT = 6     # insert requests running at the same time
 
 # Policy format since the analyzer refactor: named analyzers + a "document" schema.
 # "$stemming" on a field is gone; a field picks an analyzer with "$analyzer"

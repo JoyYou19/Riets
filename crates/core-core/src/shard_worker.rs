@@ -6,20 +6,20 @@ use roaring::RoaringTreemap;
 use simd_json::OwnedValue;
 
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime};
-use std::{fs, io};
+use std::time::Duration;
 
-use core_backup::backup::BackupManifest;
+use core_backup::backup::{BackupManifest, read_shard_manifests};
 use core_index::analyzer::Analyzer;
 use core_index::fuzzy::{FuzzyExpansion, FuzzySpec};
 use core_index::lsm::IndexSnapshot;
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use core_index::vector::{VectorHit, merge_hits};
-use core_protocol::command_reponse_definitions::{
+use core_protocol::command_response_definitions::{
     Fuzziness, LookupResponse, MatchMode, SortModifier, SortOrderRequest,
 };
 use core_query::planner::RankPlan;
@@ -31,7 +31,6 @@ use core_timing::timed;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use indexmap::IndexMap;
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
 
 use crate::DatabaseOptions;
 use crate::metrics::DbStats;
@@ -180,10 +179,7 @@ pub enum ShardCmd {
         backup_id: String,
         resp: oneshot::Sender<Result<(), CorelamoError>>,
     },
-    DeleteBackupAuto {
-        cutoff: SystemTime,
-        resp: oneshot::Sender<Result<(), CorelamoError>>,
-    },
+
     PlanSegmentCompaction {
         dead_ratio_threshold: f64,
         reply: Sender<io::Result<Option<SegmentCompactionJob>>>,
@@ -254,8 +250,12 @@ impl ShardHandle {
         self.shared.is_clearing.load(Ordering::Acquire)
     }
 
-    pub(crate) const fn shared(&self) -> &Arc<SharedShardState> { &self.shared }
-    pub(crate) const fn query_analyzer(&self) -> &Analyzer { &self.analyzer }
+    pub(crate) const fn shared(&self) -> &Arc<SharedShardState> {
+        &self.shared
+    }
+    pub(crate) const fn query_analyzer(&self) -> &Analyzer {
+        &self.analyzer
+    }
 
     /// For each candidate, the documents of this shard holding it together with every context
     /// word, each word in any of `xpaths`. No context: the documents holding the candidate.
@@ -364,6 +364,7 @@ impl ShardHandle {
         groups: &[QueryGroup],
         plans: &[RankPlan],
         filters: Option<&HashMap<String, FieldQuery>>,
+        allowed: Option<&RoaringTreemap>,
         previous: Option<PreparedShardSearch>,
     ) -> PreparedShardSearch {
         // a second round extends the first: same snapshot, same filter, its lists kept
@@ -397,6 +398,12 @@ impl ShardHandle {
         } else {
             let mut restrict = filters
                 .and_then(|f| QueryExecutor::new(&*snapshot, &self.analyzer).filter_doc_ids(f));
+            if let Some(allowed) = allowed {
+                restrict = Some(match restrict {
+                    Some(current) => current & allowed,
+                    None => allowed.clone(),
+                });
+            }
             for group in groups {
                 for negative in &group.negatives {
                     let executor = QueryExecutor::new(&*snapshot, &group.analyzer);
@@ -679,23 +686,13 @@ impl ShardHandle {
     ) -> Result<Vec<(String, Option<StoredDocument>)>, CorelamoError> {
         self.ensure_readable()?;
 
-        let mut set = JoinSet::new();
-        for (i, id) in ids.iter().enumerate() {
-            let shared = Arc::clone(&self.shared);
-            let id = id.clone();
-            set.spawn(async move { (i, shared.get_document(&id).await) });
-        }
-
-        let mut slots: Vec<Option<(String, Option<StoredDocument>)>> = vec![None; ids.len()];
-        while let Some(outcome) = set.join_next().await {
-            let (i, res) = outcome.map_err(|je| {
-                CorelamoError::Internal(format!("get document task panicked: {je}"))
-            })?;
-            let doc = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
-            slots[i] = Some((ids[i].clone(), doc));
-        }
-
-        Ok(slots.into_iter().flatten().collect())
+        // one batched read: a task per id would open one file per document at the same time
+        let documents = self
+            .shared
+            .get_documents(ids.to_vec())
+            .await
+            .map_err(|e| CorelamoError::Internal(e.to_string()))?;
+        Ok(ids.iter().cloned().zip(documents).collect())
     }
 
     pub fn get_logs_direct(
@@ -722,19 +719,12 @@ impl ShardHandle {
     ) -> Result<LookupResponse, CorelamoError> {
         self.ensure_readable()?;
 
-        let mut set = JoinSet::new();
-        for (i, id) in ids.iter().enumerate() {
-            let shared = Arc::clone(&self.shared);
-            let id = id.clone();
-            set.spawn(async move { (i, shared.get_document(&id).await) });
-        }
-
-        let mut docs: Vec<Option<StoredDocument>> = vec![None; ids.len()];
-        while let Some(outcome) = set.join_next().await {
-            let (i, res) = outcome
-                .map_err(|je| CorelamoError::Internal(format!("lookup task panicked: {je}")))?;
-            docs[i] = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
-        }
+        // one batched read: a task per id would open one file per document at the same time
+        let docs = self
+            .shared
+            .get_documents(ids.to_vec())
+            .await
+            .map_err(|e| CorelamoError::Internal(e.to_string()))?;
 
         let mut found = Vec::new();
         let mut not_found = Vec::new();
@@ -775,21 +765,24 @@ impl ShardHandle {
             })
             .collect();
 
-        //fetch every document concurrently
-        let mut set = JoinSet::new();
-        for (i, external_id) in external_ids.into_iter().enumerate() {
-            let Some(external_id) = external_id else {
-                continue;
-            };
-            let shared = Arc::clone(&self.shared);
-            set.spawn(async move { (i, shared.get_document(&external_id).await) });
-        }
-
+        // every document of the page in one batched read
+        let (hit_positions, wanted_ids): (Vec<usize>, Vec<String>) = external_ids
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, external_id)| {
+                external_id.map(|external_id| (position, external_id.to_string()))
+            })
+            .unzip();
+        let found_documents = self
+            .shared
+            .get_documents(wanted_ids)
+            .await
+            .map_err(|e| CorelamoError::Internal(e.to_string()))?;
         let mut docs: Vec<Option<StoredDocument>> = vec![None; hits.len()];
-        while let Some(outcome) = set.join_next().await {
-            let (i, res) = outcome
-                .map_err(|e| CorelamoError::Internal(format!("resolve task panicked: {e}")))?;
-            docs[i] = res.map_err(|e| CorelamoError::Internal(e.to_string()))?;
+        for (position, document) in hit_positions.into_iter().zip(found_documents) {
+            if let Some(slot) = docs.get_mut(position) {
+                *slot = document;
+            }
         }
 
         //projection on a blocking pool
@@ -1011,6 +1004,7 @@ impl ShardHandle {
         })
         .await?
     }
+
     #[timed(backup)]
     pub fn list_backups(&self) -> Result<Vec<BackupManifest>, CorelamoError> {
         let backup_dir = self
@@ -1028,18 +1022,8 @@ impl ShardHandle {
             .and_then(|n| n.to_str())
             .ok_or_else(|| CorelamoError::Internal("invalid shard root path".into()))?;
 
-        let mut all: Vec<BackupManifest> = fs::read_dir(&backup_dir)
-            .map_err(|e| CorelamoError::Internal(e.to_string()))?
-            .filter_map(Result::ok)
-            .filter_map(|e| {
-                let text =
-                    fs::read_to_string(e.path().join(shard_name).join("manifest.json")).ok()?;
-                let mut buf = text.into_bytes();
-                simd_json::from_slice(&mut buf).ok()
-            })
-            .collect();
-        all.sort_by_key(|m| m.created_at);
-        Ok(all)
+        read_shard_manifests(&backup_dir, shard_name)
+            .map_err(|e| CorelamoError::Internal(e.to_string()))
     }
     #[timed(backup)]
     pub async fn backup_incremental(
@@ -1069,12 +1053,6 @@ impl ShardHandle {
             resp,
         })
         .await?
-    }
-
-    #[timed(backup)]
-    pub async fn delete_backups_old(&self, cutoff: SystemTime) -> Result<(), CorelamoError> {
-        self.call(|resp| ShardCmd::DeleteBackupAuto { cutoff, resp })
-            .await?
     }
 
     #[timed(restore)]
@@ -1119,11 +1097,7 @@ type Response = Result<
     CorelamoError,
 >;
 #[timed(database_lifecycle)]
-pub fn spawn(
-    mut shard: ShardDb,
-    queue_depth: usize,
-    bootable: bool,
-) -> Response {
+pub fn spawn(mut shard: ShardDb, queue_depth: usize, bootable: bool) -> Response {
     let id = shard.shard_id();
     let progress = shard.progress();
     let alive = Arc::new(AtomicBool::new(true));
@@ -1166,7 +1140,7 @@ pub fn spawn(
     ))
 }
 
-fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared:& Arc<SharedShardState>) {
+fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared: &Arc<SharedShardState>) {
     loop {
         let cmd = match rx.recv_timeout(IDLE_FLUSH_POLL) {
             Ok(cmd) => cmd,
@@ -1272,16 +1246,6 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared:& Arc<SharedShardStat
                 shared.is_backing_up.store(true, Ordering::Release);
                 let result = shard.backup_full(&user, &shard_backup_path, &backup_id);
                 shared.is_backing_up.store(false, Ordering::Release);
-                if let Ok(manifest) = &result {
-                    *shared
-                        .last_backup_id
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(manifest.backup_id.clone());
-                    shared
-                        .last_backup_at
-                        .store(manifest.created_at, Ordering::Release);
-                }
                 drop(resp.send(result));
             }
             ShardCmd::BackupIncremental {
@@ -1290,32 +1254,11 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared:& Arc<SharedShardStat
                 user,
                 resp,
             } => {
-                if shared
-                    .last_backup_id
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_none()
-                {
-                    drop(resp.send(Err(CorelamoError::Internal(
-                        "no previous backup found for incremental backup".into(),
-                    ))));
-                    continue;
-                }
                 shared.is_backing_up.store(true, Ordering::Release);
                 let segment_dir = shard.root().join("documents");
                 let result =
                     shard.backup_incremental(&shard_backup_path, &backup_id, user, &segment_dir);
                 shared.is_backing_up.store(false, Ordering::Release);
-                if let Ok(Some(manifest)) = &result {
-                    *shared
-                        .last_backup_id
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(manifest.backup_id.clone());
-                    shared
-                        .last_backup_at
-                        .store(manifest.created_at, Ordering::Release);
-                }
                 drop(resp.send(result));
             }
 
@@ -1357,11 +1300,6 @@ fn run(mut shard: ShardDb, rx: &Receiver<ShardCmd>, shared:& Arc<SharedShardStat
             } => {
                 drop(resp.send(shard.delete_backup(&backup_id, user)));
             }
-
-            ShardCmd::DeleteBackupAuto { cutoff, resp } => {
-                drop(resp.send(shard.delete_backups_old(cutoff)));
-            }
-
             ShardCmd::PlanSegmentCompaction {
                 dead_ratio_threshold,
                 reply,

@@ -7,37 +7,34 @@ pub mod users;
 
 use std::io;
 
-use argon2::{ Argon2, PasswordHasher };
+use argon2::{Argon2, PasswordHasher};
 pub use bootstrap::default_policy;
 use core_protocol::errors::CorelamoError;
 use core_storage::binary_store::BinaryDocumentStore;
 pub use permission::Permission;
-pub use principal::{ Principal, UserId };
-use rand::{ TryRng, rngs::SysRng };
+pub use principal::{Principal, UserId};
+use rand::{rngs::SysRng, TryRng};
 pub use roles::PolicyStore;
-pub use token::{ Token, TokenStore };
+pub use token::{Token, TokenStore};
 pub use users::UserDatabase;
 
 use crate::users::ListUsers;
-
 
 pub const SUPERUSER: &str = "corelamo";
 pub const MIN_PASSWORD_LEN: usize = 8;
 pub fn generate_password() -> Result<String, CorelamoError> {
     let mut bytes = [0u8; 16];
-    SysRng.try_fill_bytes(&mut bytes).map_err(|e|
-        CorelamoError::Internal(format!("generating a password: {e}"))
-    )?;
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|e| CorelamoError::Internal(format!("generating a password: {e}")))?;
     Ok(hex::encode(bytes))
 }
 pub fn hash_password(password: &str) -> io::Result<String> {
     if password.chars().count() < MIN_PASSWORD_LEN {
-        return Err(
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("password must be at least {MIN_PASSWORD_LEN} characters")
-            )
-        );
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("password must be at least {MIN_PASSWORD_LEN} characters"),
+        ));
     }
     Argon2::default()
         .hash_password(password.as_bytes())
@@ -54,7 +51,7 @@ impl AuthService {
     pub const fn new(
         policy: PolicyStore,
         tokens: TokenStore,
-        users: UserDatabase<BinaryDocumentStore>
+        users: UserDatabase<BinaryDocumentStore>,
     ) -> Self {
         Self {
             policy,
@@ -62,7 +59,7 @@ impl AuthService {
             users,
         }
     }
-     pub fn bootstrap(
+    pub fn bootstrap(
         mut users: UserDatabase<BinaryDocumentStore>,
     ) -> Result<(Self, Option<String>), CorelamoError> {
         let created = if users.is_empty() {
@@ -70,23 +67,26 @@ impl AuthService {
             users
                 .add_user(SUPERUSER, &hash_password(&password)?, &["admin".to_owned()])
                 .map_err(|e| CorelamoError::Internal(format!("creating '{SUPERUSER}': {e}")))?;
-            Some(password)}
-            else{
-                None
+            Some(password)
+        } else {
+            None
         };
-        Ok((Self::new(default_policy(), TokenStore::new(), users), created))
+        Ok((
+            Self::new(default_policy(), TokenStore::new(), users),
+            created,
+        ))
     }
     pub fn set_initial_password(&mut self, password: &str) -> Result<(), CorelamoError> {
-        let hash = hash_password(password).map_err(|e| {
-            match e.kind() {
-                io::ErrorKind::InvalidInput => CorelamoError::InvalidData(e.to_string()),
-                _ => CorelamoError::Internal(e.to_string()),
-            }
+        let hash = hash_password(password).map_err(|e| match e.kind() {
+            io::ErrorKind::InvalidInput => CorelamoError::InvalidData(e.to_string()),
+            _ => CorelamoError::Internal(e.to_string()),
         })?;
         if self.users.update_password(SUPERUSER, &hash) {
             Ok(())
         } else {
-            Err(CorelamoError::Internal(format!("could not set the password of '{SUPERUSER}'")))
+            Err(CorelamoError::Internal(format!(
+                "could not set the password of '{SUPERUSER}'"
+            )))
         }
     }
     pub fn create_user(
@@ -94,12 +94,14 @@ impl AuthService {
         requester: &Principal,
         username: &str,
         password_hash: &String,
-        roles: &[String]
+        roles: &[String],
     ) -> Result<(), CorelamoError> {
         self.check(requester, &Permission::CreateUser)?;
 
         if self.users.user_exists(username) {
-            return Err(CorelamoError::AlreadyExists(format!("user '{username}' already exists")));
+            return Err(CorelamoError::AlreadyExists(format!(
+                "user '{username}' already exists"
+            )));
         }
         if let Some(bad) = roles.iter().find(|r| !self.policy.has_role(r)) {
             return Err(CorelamoError::InvalidData(format!("unknown role '{bad}'")));
@@ -115,23 +117,27 @@ impl AuthService {
     pub fn delete_user(
         &mut self,
         requester: &Principal,
-        username: &str
+        username: &str,
     ) -> Result<(), CorelamoError> {
         self.check(requester, &Permission::DeleteUser)?;
         if username == SUPERUSER {
-            Err(CorelamoError::NotFound("superuser cannot be deleted".to_owned()))
+            Err(CorelamoError::NotFound(
+                "superuser cannot be deleted".to_owned(),
+            ))
         } else if self.users.remove_user(username) && username != SUPERUSER {
             self.tokens.revoke_user(username);
             Ok(())
         } else {
-            Err(CorelamoError::NotFound(format!("user '{username}' not found")))
+            Err(CorelamoError::NotFound(format!(
+                "user '{username}' not found"
+            )))
         }
     }
     pub fn update_user_password(
         &mut self,
         requester: &Principal,
         username: &str,
-        new_hashed: &String
+        new_hashed: &String,
     ) -> Result<(), CorelamoError> {
         let is_self = requester.id.0 == username;
         if !is_self {
@@ -141,21 +147,25 @@ impl AuthService {
             self.tokens.revoke_user(username);
             Ok(())
         } else {
-            Err(CorelamoError::NotFound(format!("user '{username}' not found")))
+            Err(CorelamoError::NotFound(format!(
+                "user '{username}' not found"
+            )))
         }
     }
     pub fn update_user_roles(
         &mut self,
         requester: &Principal,
         username: &str,
-        new_roles: &[String]
+        new_roles: &[String],
     ) -> Result<(), CorelamoError> {
         self.check(requester, &Permission::UpdateRole)?;
         if self.users.update_roles(username, new_roles) {
             self.tokens.revoke_user(username);
             Ok(())
         } else {
-            Err(CorelamoError::NotFound(format!("user '{username}'not found ")))
+            Err(CorelamoError::NotFound(format!(
+                "user '{username}'not found "
+            )))
         }
     }
 
@@ -177,20 +187,20 @@ impl AuthService {
     pub fn check(
         &self,
         principal: &Principal,
-        permission: &Permission
+        permission: &Permission,
     ) -> Result<(), CorelamoError> {
-        let allowed = principal.roles
+        let allowed = principal
+            .roles
             .iter()
             .any(|role| self.policy.role_has_permission(role, permission));
 
         if allowed {
             Ok(())
         } else {
-            Err(
-                CorelamoError::PermissionDenied(
-                    format!("user '{}' lacks permission '{:?}'", principal.id.0, permission)
-                )
-            )
+            Err(CorelamoError::PermissionDenied(format!(
+                "user '{}' lacks permission '{:?}'",
+                principal.id.0, permission
+            )))
         }
     }
     pub fn list_users(&self) -> Result<Vec<ListUsers>, CorelamoError> {

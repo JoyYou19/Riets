@@ -3,26 +3,21 @@
 //! CPU heavy: run it on the background pool, never on a query or index-worker thread.
 //! Distances use the f32 originals, so neighbour choices are exact.
 
-use std::fs::{ self, File, OpenOptions };
-use std::io::{ self, BufWriter, Write };
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
-use std::sync::{ Mutex, MutexGuard, PoisonError };
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rayon::prelude::*;
 
+use super::HnswGraph;
 use super::layout::{
-    GraphHeader,
-    GraphLayout,
-    MAX_LEVEL,
-    MAX_LINKS_LIMIT,
-    NO_UPPER_SLOTS,
-    header_length,
+    GraphHeader, GraphLayout, MAX_LEVEL, MAX_LINKS_LIMIT, NO_UPPER_SLOTS, header_length,
 };
-use super::walk::{ GraphWalk, NeighbourLists, ScoredNode, SimilarityToTarget, with_visited_set };
+use super::walk::{GraphWalk, NeighbourLists, ScoredNode, SimilarityToTarget, with_visited_set};
 use crate::hash::fmix64;
 use crate::tmp_path_for;
-use super::HnswGraph;
-use crate::vector::file::{ VectorFile, write_zero_padding };
+use crate::vector::file::{VectorFile, write_zero_padding};
 use crate::vector::kernel::dot_f32;
 
 /// Files with fewer rows are scanned instead: an int8 scan of 20k rows takes about a
@@ -54,25 +49,16 @@ impl Default for GraphBuildParams {
 impl GraphBuildParams {
     fn validate(&self) -> io::Result<()> {
         if !(2..=MAX_LINKS_LIMIT).contains(&self.max_links_upper) {
-            return Err(
-                invalid_input(
-                    format!(
-                        "max_links_upper must be 2..={MAX_LINKS_LIMIT}, got {}",
-                        self.max_links_upper
-                    )
-                )
-            );
+            return Err(invalid_input(format!(
+                "max_links_upper must be 2..={MAX_LINKS_LIMIT}, got {}",
+                self.max_links_upper
+            )));
         }
         if self.build_beam_width < self.max_links_upper {
-            return Err(
-                invalid_input(
-                    format!(
-                        "build_beam_width ({}) must be at least max_links_upper ({})",
-                        self.build_beam_width,
-                        self.max_links_upper
-                    )
-                )
-            );
+            return Err(invalid_input(format!(
+                "build_beam_width ({}) must be at least max_links_upper ({})",
+                self.build_beam_width, self.max_links_upper
+            )));
         }
         Ok(())
     }
@@ -83,7 +69,7 @@ impl GraphBuildParams {
 pub fn build_graph_file(
     vectors: &VectorFile,
     path: impl AsRef<Path>,
-    params: &GraphBuildParams
+    params: &GraphBuildParams,
 ) -> io::Result<bool> {
     if vectors.len() < MIN_ROWS_FOR_GRAPH {
         return Ok(false);
@@ -95,11 +81,10 @@ pub fn build_graph_file(
 pub(super) fn build_and_write(
     vectors: &VectorFile,
     path: &Path,
-    params: &GraphBuildParams
+    params: &GraphBuildParams,
 ) -> io::Result<()> {
-    let result = GraphUnderConstruction::build(vectors, params).and_then(|graph|
-        graph.write(path, vectors.file_id(), vectors.dims())
-    );
+    let result = GraphUnderConstruction::build(vectors, params)
+        .and_then(|graph| graph.write(path, vectors.file_id(), vectors.dims()));
     if result.is_err() {
         drop(fs::remove_file(tmp_path_for(path)));
     }
@@ -114,12 +99,11 @@ pub fn extend_graph_file(
     old: &HnswGraph,
     vectors: &VectorFile,
     path: impl AsRef<Path>,
-    params: &GraphBuildParams
+    params: &GraphBuildParams,
 ) -> io::Result<()> {
     let path = path.as_ref();
-    let result = GraphUnderConstruction::extend(old, vectors, params).and_then(|graph|
-        graph.write(path, vectors.file_id(), vectors.dims())
-    );
+    let result = GraphUnderConstruction::extend(old, vectors, params)
+        .and_then(|graph| graph.write(path, vectors.file_id(), vectors.dims()));
     if result.is_err() {
         drop(fs::remove_file(tmp_path_for(path)));
     }
@@ -171,9 +155,9 @@ impl GraphUnderConstruction {
             return Err(invalid_input("cannot build a graph over zero rows"));
         }
         let Ok(node_count_u32) = u32::try_from(node_count) else {
-            return Err(
-                invalid_input(format!("{node_count} rows exceed the u32 node ids of a graph"))
-            );
+            return Err(invalid_input(format!(
+                "{node_count} rows exceed the u32 node ids of a graph"
+            )));
         };
 
         let multiplier = level_multiplier(params.max_links_upper)?;
@@ -224,7 +208,9 @@ impl GraphUnderConstruction {
     }
 
     fn level_of(&self, node: u32) -> usize {
-        self.node_levels.get(node as usize).map_or(0, |&level| usize::from(level))
+        self.node_levels
+            .get(node as usize)
+            .map_or(0, |&level| usize::from(level))
     }
 
     fn node_count_u32(&self) -> u32 {
@@ -233,25 +219,21 @@ impl GraphUnderConstruction {
     fn extend(
         old: &HnswGraph,
         vectors: &VectorFile,
-        params: &GraphBuildParams
+        params: &GraphBuildParams,
     ) -> io::Result<Self> {
         params.validate()?;
         let old_count = old.node_count();
         let node_count = vectors.len();
         if node_count < old_count || vectors.dims() != old.vectors().dims() {
-            return Err(
-                invalid_input(
-                    format!(
-                        "cannot extend a graph of {old_count} nodes over {node_count} rows of {} dims",
-                        vectors.dims()
-                    )
-                )
-            );
+            return Err(invalid_input(format!(
+                "cannot extend a graph of {old_count} nodes over {node_count} rows of {} dims",
+                vectors.dims()
+            )));
         }
         let Ok(node_count_u32) = u32::try_from(node_count) else {
-            return Err(
-                invalid_input(format!("{node_count} rows exceed the u32 node ids of a graph"))
-            );
+            return Err(invalid_input(format!(
+                "{node_count} rows exceed the u32 node ids of a graph"
+            )));
         };
         let old_count_u32 = u32::try_from(old_count).unwrap_or(u32::MAX);
 
@@ -265,21 +247,24 @@ impl GraphUnderConstruction {
         let mut links = Vec::with_capacity(max_links_level0);
         for node in 0..node_count {
             let top = if node < old_count {
-                u8
-                    ::try_from(old.node_level(node))
+                u8::try_from(old.node_level(node))
                     .map_err(|_overflow| invalid_input("old graph level exceeds u8"))?
             } else {
                 random_level(params.level_seed, node, multiplier)
             };
             let lists = (0..=usize::from(top))
                 .map(|level| {
-                    let capacity = if level == 0 { max_links_level0 } else { max_links_upper };
+                    let capacity = if level == 0 {
+                        max_links_level0
+                    } else {
+                        max_links_upper
+                    };
                     let mut list = Vec::with_capacity(capacity + 1);
                     if node < old_count {
                         old.neighbours_into(
                             u32::try_from(node).unwrap_or(u32::MAX),
                             level,
-                            &mut links
+                            &mut links,
                         );
                         list.extend_from_slice(&links);
                     }
@@ -304,15 +289,15 @@ impl GraphUnderConstruction {
 
         // a new node above the old top level becomes the entry, as it would in a build
         let top = graph.level_of(graph.entry_node);
-        if
-            let Some(entry) = graph.node_levels
-                .get(old_count..)
-                .unwrap_or_default()
-                .iter()
-                .enumerate()
-                .filter(|&(_, &level)| usize::from(level) > top)
-                .max_by_key(|&(offset, &level)| (level, std::cmp::Reverse(offset)))
-                .and_then(|(offset, _)| u32::try_from(old_count + offset).ok())
+        if let Some(entry) = graph
+            .node_levels
+            .get(old_count..)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .filter(|&(_, &level)| usize::from(level) > top)
+            .max_by_key(|&(offset, &level)| (level, std::cmp::Reverse(offset)))
+            .and_then(|(offset, _)| u32::try_from(old_count + offset).ok())
         {
             graph.entry_node = entry;
         }
@@ -320,7 +305,11 @@ impl GraphUnderConstruction {
         Ok(graph)
     }
     const fn max_links_at(&self, level: usize) -> usize {
-        if level == 0 { self.max_links_level0 } else { self.max_links_upper }
+        if level == 0 {
+            self.max_links_level0
+        } else {
+            self.max_links_upper
+        }
     }
 
     /// Inserts `node` (Malkov & Yashunin, algorithm 1).
@@ -347,21 +336,23 @@ impl GraphUnderConstruction {
                 walk.score(self.entry_node),
                 top_level,
                 node_level + 1,
-                &mut scratch
+                &mut scratch,
             );
             let mut entry_points = vec![closest];
 
             // On the node's levels: find candidates, link to a diverse subset of them.
             for level in (0..=node_level.min(top_level)).rev() {
-                let mut candidates = walk.search_level(
-                    &entry_points,
-                    build_beam_width,
-                    level,
-                    |_| true,
-                    usize::MAX,
-                    visited,
-                    &mut scratch
-                ).best_first;
+                let mut candidates = walk
+                    .search_level(
+                        &entry_points,
+                        build_beam_width,
+                        level,
+                        |_| true,
+                        usize::MAX,
+                        visited,
+                        &mut scratch,
+                    )
+                    .best_first;
                 candidates.retain(|candidate| candidate.node != node);
 
                 select_diverse_neighbours(vectors, &candidates, self.max_links_upper, &mut chosen);
@@ -426,29 +417,30 @@ impl GraphUnderConstruction {
 
         let header = GraphHeader {
             vector_file_id,
-            node_count: u32
-                ::try_from(node_count)
+            node_count: u32::try_from(node_count)
                 .map_err(|_overflow| invalid_input("node count exceeds u32"))?,
             dims: u32::try_from(dims).map_err(|_overflow| invalid_input("dims exceed u32"))?,
-            max_links_upper: u16
-                ::try_from(self.max_links_upper)
+            max_links_upper: u16::try_from(self.max_links_upper)
                 .map_err(|_overflow| invalid_input("max_links_upper exceeds u16"))?,
-            max_links_level0: u16
-                ::try_from(self.max_links_level0)
+            max_links_level0: u16::try_from(self.max_links_level0)
                 .map_err(|_overflow| invalid_input("max_links_level0 exceeds u16"))?,
             entry_node: self.entry_node,
-            top_level: self.node_levels
+            top_level: self
+                .node_levels
                 .get(self.entry_node as usize)
                 .copied()
                 .ok_or_else(|| invalid_input("entry node outside graph"))?,
             upper_slot_count,
         };
-        let layout = GraphLayout::new(&header).ok_or_else(||
-            invalid_input("graph file size overflows usize")
-        )?;
+        let layout = GraphLayout::new(&header)
+            .ok_or_else(|| invalid_input("graph file size overflows usize"))?;
 
         let tmp_path = tmp_path_for(path);
-        let file = OpenOptions::new().write(true).create(true).truncate(true).open(&tmp_path)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)?;
         let mut out = BufWriter::new(file);
 
         header.write_to(&mut out)?;
@@ -458,7 +450,7 @@ impl GraphUnderConstruction {
         write_zero_padding(
             &mut out,
             layout.node_levels_offset + node_count,
-            layout.upper_slot_starts_offset
+            layout.upper_slot_starts_offset,
         )?;
 
         for start in &upper_slot_starts {
@@ -467,7 +459,7 @@ impl GraphUnderConstruction {
         write_zero_padding(
             &mut out,
             layout.upper_slot_starts_offset + node_count * 4,
-            layout.level0_lists_offset
+            layout.level0_lists_offset,
         )?;
 
         for lists in &self.neighbour_lists {
@@ -479,7 +471,7 @@ impl GraphUnderConstruction {
         write_zero_padding(
             &mut out,
             layout.level0_lists_offset + node_count * layout.level0_slot_length,
-            layout.upper_lists_offset
+            layout.upper_lists_offset,
         )?;
 
         for lists in &self.neighbour_lists {
@@ -492,15 +484,11 @@ impl GraphUnderConstruction {
         finished.sync_all()?;
         let written = finished.metadata()?.len();
         if written != (layout.total_length as u64) {
-            return Err(
-                io::Error::other(
-                    format!(
-                        "graph file {} assembled to {written} bytes, expected {}",
-                        tmp_path.display(),
-                        layout.total_length
-                    )
-                )
-            );
+            return Err(io::Error::other(format!(
+                "graph file {} assembled to {written} bytes, expected {}",
+                tmp_path.display(),
+                layout.total_length
+            )));
         }
         drop(finished);
         fs::rename(&tmp_path, path)?;
@@ -545,7 +533,9 @@ impl GraphUnderConstruction {
         while let Some(node) = stack.pop() {
             self.neighbours_into(node, 0, &mut links);
             for &next in &links {
-                if let Some(flag) = reachable.get_mut(next as usize) && !*flag {
+                if let Some(flag) = reachable.get_mut(next as usize)
+                    && !*flag
+                {
                     *flag = true;
                     stack.push(next);
                 }
@@ -560,7 +550,7 @@ impl GraphUnderConstruction {
         &self,
         vectors: &VectorFile,
         node: u32,
-        reachable: &[bool]
+        reachable: &[bool],
     ) -> Option<u32> {
         let target = InsertedNodeTarget {
             vectors,
@@ -591,10 +581,11 @@ impl GraphUnderConstruction {
                 |candidate| candidate != node && is_reachable(reachable, candidate),
                 usize::MAX,
                 visited,
-                &mut links
+                &mut links,
             )
-                .best_first.first()
-                .map(|best| best.node)
+            .best_first
+            .first()
+            .map(|best| best.node)
         })
     }
 
@@ -619,17 +610,19 @@ impl GraphUnderConstruction {
                 let a = ScoredNode::salted(
                     a,
                     dot_f32(base, vectors.original(a as usize)),
-                    u64::from(anchor)
+                    u64::from(anchor),
                 );
                 let b = ScoredNode::salted(
                     b,
                     dot_f32(base, vectors.original(b as usize)),
-                    u64::from(anchor)
+                    u64::from(anchor),
                 );
                 a.cmp(&b)
             })
             .map(|(position, _)| position);
-        if let Some(position) = weakest && let Some(slots) = list.get_mut(position) {
+        if let Some(position) = weakest
+            && let Some(slots) = list.get_mut(position)
+        {
             *slots = node;
         }
     }
@@ -645,7 +638,7 @@ fn select_diverse_neighbours(
     vectors: &VectorFile,
     candidates: &[ScoredNode],
     max_links: usize,
-    chosen: &mut Vec<u32>
+    chosen: &mut Vec<u32>,
 ) {
     chosen.clear();
     let mut rejected = Vec::new();
@@ -654,11 +647,9 @@ fn select_diverse_neighbours(
             break;
         }
         let candidate_vector = vectors.original(candidate.node as usize);
-        let points_new_direction = chosen
-            .iter()
-            .all(|&kept| {
-                dot_f32(candidate_vector, vectors.original(kept as usize)) < candidate.similarity
-            });
+        let points_new_direction = chosen.iter().all(|&kept| {
+            dot_f32(candidate_vector, vectors.original(kept as usize)) < candidate.similarity
+        });
         if points_new_direction {
             chosen.push(candidate.node);
         } else {
@@ -690,10 +681,12 @@ fn random_level(seed: u64, node: usize, level_multiplier: f64) -> u8 {
 
 /// Writes one list slot: length, the links, then zeros up to `max_links`.
 fn write_slot(out: &mut impl Write, links: &[u32], max_links: usize) -> io::Result<()> {
-    debug_assert!(links.len() <= max_links, "neighbour list longer than its slot");
-    let len = u32
-        ::try_from(links.len())
-        .map_err(|_overflow| invalid_input("neighbour list too long"))?;
+    debug_assert!(
+        links.len() <= max_links,
+        "neighbour list longer than its slot"
+    );
+    let len =
+        u32::try_from(links.len()).map_err(|_overflow| invalid_input("neighbour list too long"))?;
     out.write_all(&len.to_le_bytes())?;
     for &link in links {
         out.write_all(&link.to_le_bytes())?;
@@ -712,15 +705,11 @@ fn invalid_input(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.into())
 }
 fn is_reachable(reachable: &[bool], node: u32) -> bool {
-    reachable
-        .get(node as usize)
-        .copied()
-        .unwrap_or(false)
+    reachable.get(node as usize).copied().unwrap_or(false)
 }
 
 fn level_multiplier(max_links_upper: usize) -> io::Result<f64> {
-    let links = u16
-        ::try_from(max_links_upper)
+    let links = u16::try_from(max_links_upper)
         .map_err(|_overflow| invalid_input("max_links_upper exceeds u16"))?;
     Ok(1.0 / f64::from(links).ln())
 }

@@ -1,8 +1,8 @@
 use std::io;
 
-use bitpacking::{ BitPacker, BitPacker4x };
+use bitpacking::{BitPacker, BitPacker4x};
 
-use crate::disk::format::{ BLOCK_LEN, SkipEntry };
+use crate::disk::format::{BLOCK_LEN, SkipEntry};
 
 /// One decoded block: ids, term frequencies and weights, up to 128 entries.
 pub struct DecodedBlock {
@@ -43,30 +43,12 @@ fn gap_between(previous: u64, next: u64) -> io::Result<u64> {
         .ok_or_else(|| invalid_data("doc ids are not strictly increasing"))
 }
 
-/// Encodes one block. A full block (128 docs) is bit-packed:
-///
-/// ```text
-/// doc_bits u8, tf_bits u8, w_bits u8 (0 = every weight equals the skip entry's max_weight)
-/// gaps     packed × 128   docs[i] - docs[i-1] - 1, gaps[0] = 0 (first_doc is in the skip entry)
-/// tfs      packed × 128
-/// weights  packed × 128   only when w_bits != 0
-/// ```
-///
-/// A shorter block is varints:
-///
-/// ```text
-/// has_weights u8
-/// per doc: gap var u64 (not for the first doc), tf var u32, weight var u16 (when has_weights)
-/// ```
-///
-/// The caller guarantees ids are strictly increasing and no gap inside the block exceeds `u32`;
-/// a violation is reported as an error.
 pub fn encode_block(
     packer: BitPacker4x,
     docs: &[u64],
     term_freq: &[u32],
     weights: &[u16],
-    out: &mut Vec<u8>
+    out: &mut Vec<u8>,
 ) -> io::Result<()> {
     let len = docs.len();
     debug_assert!((1..=BLOCK_LEN).contains(&len));
@@ -89,7 +71,7 @@ pub(crate) fn decode_block(
     packer: BitPacker4x,
     bytes: &[u8],
     entry: &SkipEntry,
-    out: &mut DecodedBlock
+    out: &mut DecodedBlock,
 ) -> io::Result<usize> {
     let len = usize::from(entry.len);
     if len == 0 || len > BLOCK_LEN {
@@ -114,15 +96,14 @@ fn encode_packed(
     tfs: &[u32],
     weights: &[u16],
     uniform_weights: bool,
-    out: &mut Vec<u8>
+    out: &mut Vec<u8>,
 ) -> io::Result<()> {
     let mut values = [0u32; BLOCK_LEN];
     let pairs = docs.iter().zip(docs.iter().skip(1));
     for (value, (&previous, &next)) in values.iter_mut().skip(1).zip(pairs) {
         let gap = gap_between(previous, next)?;
-        *value = u32::try_from(gap).map_err(|e|
-            invalid_data(format!("doc id gap does not fit u32: {e}"))
-        )?;
+        *value = u32::try_from(gap)
+            .map_err(|e| invalid_data(format!("doc id gap does not fit u32: {e}")))?;
     }
 
     let header = out.len();
@@ -169,7 +150,7 @@ fn encode_varint(
     tfs: &[u32],
     weights: &[u16],
     uniform_weights: bool,
-    out: &mut Vec<u8>
+    out: &mut Vec<u8>,
 ) -> io::Result<()> {
     out.push(u8::from(!uniform_weights));
 
@@ -191,7 +172,7 @@ fn decode_packed(
     packer: BitPacker4x,
     bytes: &[u8],
     entry: &SkipEntry,
-    out: &mut DecodedBlock
+    out: &mut DecodedBlock,
 ) -> io::Result<usize> {
     let Some(&[doc_bits, tf_bits, weight_bits]) = bytes.first_chunk::<3>() else {
         return Err(unexpected_eof("missing block header"));
@@ -223,9 +204,8 @@ fn decode_packed(
     } else {
         unpack(packer, bytes, &mut at, weight_bits, &mut values)?;
         for (weight, &value) in out.weights.iter_mut().zip(&values) {
-            *weight = u16::try_from(value).map_err(|e|
-                invalid_data(format!("weight does not fit u16: {e}"))
-            )?;
+            *weight = u16::try_from(value)
+                .map_err(|e| invalid_data(format!("weight does not fit u16: {e}")))?;
         }
     }
 
@@ -237,7 +217,7 @@ fn unpack(
     bytes: &[u8],
     at: &mut usize,
     bits: u8,
-    values: &mut [u32; BLOCK_LEN]
+    values: &mut [u32; BLOCK_LEN],
 ) -> io::Result<()> {
     if bits == 0 {
         values.fill(0);
@@ -246,7 +226,9 @@ fn unpack(
     let end = at
         .checked_add(packed_len(bits))
         .ok_or_else(|| unexpected_eof("packed block truncated"))?;
-    let source = bytes.get(*at..end).ok_or_else(|| unexpected_eof("packed block truncated"))?;
+    let source = bytes
+        .get(*at..end)
+        .ok_or_else(|| unexpected_eof("packed block truncated"))?;
     packer.decompress(source, values, bits);
     *at = end;
     Ok(())
@@ -256,14 +238,18 @@ pub(crate) fn decode_varint(
     bytes: &[u8],
     entry: &SkipEntry,
     len: usize,
-    out: &mut DecodedBlock
+    out: &mut DecodedBlock,
 ) -> io::Result<usize> {
-    let has_weights = *bytes.first().ok_or_else(|| unexpected_eof("missing block header"))? != 0;
+    let has_weights = *bytes
+        .first()
+        .ok_or_else(|| unexpected_eof("missing block header"))?
+        != 0;
 
     let mut at = 1;
     let mut doc = entry.first_doc_id;
 
-    let slots = out.docs
+    let slots = out
+        .docs
         .iter_mut()
         .zip(out.term_freq.iter_mut())
         .zip(out.weights.iter_mut())
@@ -289,7 +275,21 @@ pub(crate) fn decode_varint(
 }
 
 pub fn skip_varints(input: &[u8], offset: &mut usize, count: usize) -> io::Result<()> {
-    for _ in 0..count {
+    /// The top bit of every byte: set when the number continues in the next byte.
+    const CONTINUES: u64 = 0x8080_8080_8080_8080;
+
+    let mut remaining = count;
+    // 8 bytes hold at most 8 numbers, so a whole chunk can never go too far
+    while remaining >= 8 {
+        let Some(chunk) = input.get(*offset..).and_then(<[u8]>::first_chunk::<8>) else {
+            break;
+        };
+        let ended = (!u64::from_le_bytes(*chunk) & CONTINUES).count_ones();
+        remaining -= ended as usize;
+        *offset += 8;
+    }
+    // the rest byte by byte; it may start inside a number the last chunk cut in two
+    for _ in 0..remaining {
         loop {
             let byte = *input
                 .get(*offset)

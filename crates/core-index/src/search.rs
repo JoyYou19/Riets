@@ -1,9 +1,13 @@
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{
-        FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates,
-    }, numeric_values::{NumericBound, NumericValue}, posting::{PostingList, cursor::TermCursor}, types::{ArrayRowId, DocId, XPathId}, wildcard::WildcardPattern,
+    array_rows::RowTable,
+    fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates},
+    numeric_values::{NumericBound, NumericValue},
+    posting::{PostingList, cursor::TermCursor},
+    text_values::TextValues,
+    types::{ArrayRowId, DocId, XPathId},
+    wildcard::WildcardPattern,
 };
 
 #[derive(Debug, Clone)]
@@ -21,7 +25,7 @@ pub struct TermCursorInfo<'a> {
 // every type of segment either it is Immutable, Snapshot or in Memory
 pub trait SearchIndex {
     fn lookup(&self, term: &str, xpath: XPathId) -> PostingList;
-       fn lookup_term(&self, term: &str, xpath: XPathId) -> TermPostings {
+    fn lookup_term(&self, term: &str, xpath: XPathId) -> TermPostings {
         let postings = self.lookup(term, xpath);
         TermPostings {
             doc_freq: u32::try_from(postings.len()).unwrap_or(u32::MAX),
@@ -47,6 +51,8 @@ pub trait SearchIndex {
         None
     }
 
+    /// The array rows of every part of this index, in any order.
+    fn row_tables(&self) -> Vec<RowTable<'_>>;
     fn resolve_array_rows(&self, rows: &RoaringTreemap) -> RoaringTreemap;
 
     fn element_index_of_row(&self, row: ArrayRowId) -> Option<u32>;
@@ -58,27 +64,27 @@ pub trait SearchIndex {
     fn union_bool_ids(&self, xpath: XPathId, value: bool, out: &mut RoaringTreemap);
     //words within max_edits of input
     fn fuzzy_expansions(
-    &self,
-    term: &str,
-    xpath: XPathId,
-    opts: FuzzyOptions,
-) -> Vec<FuzzyExpansion> {
-    //one automaton for k = 0, 1 and 2, so all three use the same rules
-    //(transpositions, unicode, prefix lock)
-    let aut = LevenshteinAutomaton::new(&[], term, opts.max_edits, opts.prefix_length);
-    let mut candidates: Vec<(String, u8, u32)> = Vec::new();
-    for t in self.terms(xpath) {
-        let t: &str = &t;
-        let Some(edits) = aut.distance_to(t) else {
-            continue;
-        };
-        let doc_freq = self.doc_freq(t, xpath);
-        if doc_freq > 0 {
-            candidates.push((t.to_owned(), edits, doc_freq));
+        &self,
+        term: &str,
+        xpath: XPathId,
+        opts: FuzzyOptions,
+    ) -> Vec<FuzzyExpansion> {
+        //one automaton for k = 0, 1 and 2, so all three use the same rules
+        //(transpositions, unicode, prefix lock)
+        let aut = LevenshteinAutomaton::new(&[], term, opts.max_edits, opts.prefix_length);
+        let mut candidates: Vec<(String, u8, u32)> = Vec::new();
+        for t in self.terms(xpath) {
+            let t: &str = &t;
+            let Some(edits) = aut.distance_to(t) else {
+                continue;
+            };
+            let doc_freq = self.doc_freq(t, xpath);
+            if doc_freq > 0 {
+                candidates.push((t.to_owned(), edits, doc_freq));
+            }
         }
+        rank_candidates(candidates)
     }
-    rank_candidates(candidates)
-}
 
     //Docs whose indexed term is within `opts.max_edits` of `term`.
     fn lookup_fuzzy(&self, term: &str, xpath: XPathId, opts: FuzzyOptions) -> PostingList {
@@ -104,7 +110,6 @@ pub trait SearchIndex {
         }
     }
 }
-
 // How are these documents going to be scored? Used for BM25, is needed for the math equation
 pub trait SearchStats {
     fn doc_count(&self, xpath: XPathId) -> u64;
@@ -150,7 +155,14 @@ pub trait SearchNumeric {
     fn numeric_top(&self, xpath: XPathId, k: usize, descending: bool)
     -> Vec<(DocId, NumericValue)>;
 }
+/// Values aggregations group by. Separate from searching: nothing in search calls this.
+pub trait AggregationValues {
+    /// This part's text values for `xpath`, if it has any.
+    fn text_values(&self, _xpath: XPathId) -> Option<&dyn TextValues> {
+        None
+    }
+    fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId));
+}
 
-pub trait SearchReader: SearchIndex + SearchStats + SearchNumeric {}
-
-impl<T> SearchReader for T where T: SearchIndex + SearchStats + SearchNumeric {}
+pub trait SearchReader: SearchIndex + SearchStats + SearchNumeric + AggregationValues {}
+impl<T> SearchReader for T where T: SearchIndex + SearchStats + SearchNumeric + AggregationValues {}

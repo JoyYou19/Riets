@@ -43,8 +43,8 @@ impl<'a> VectorFilter<'a> {
 
     /// True when the filter keeps so few of `rows` documents that checking them one by one
     /// beats searching the whole segment.
-       #[must_use]
-       pub fn is_selective(&self, rows: usize) -> bool {
+    #[must_use]
+    pub fn is_selective(&self, rows: usize) -> bool {
         self.allowed.is_some_and(|allowed| {
             allowed.len().saturating_mul(SELECTIVE_FILTER_RATIO)
                 < u64::try_from(rows).unwrap_or(u64::MAX)
@@ -72,7 +72,7 @@ impl TopK {
         }
     }
 
-       pub(crate) fn offer(&mut self, doc_id: DocId, score: f32) {
+    pub(crate) fn offer(&mut self, doc_id: DocId, score: f32) {
         if self.k == 0 || score.is_nan() {
             return;
         }

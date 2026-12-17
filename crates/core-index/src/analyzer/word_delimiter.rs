@@ -43,11 +43,11 @@
 
 use std::collections::HashSet;
 
-use crate::analyzer::small_tantivy::{ BoxTokenStream, Token, TokenStream, Tokenizer };
+use crate::analyzer::small_tantivy::{BoxTokenStream, Token, TokenStream, Tokenizer};
 
 fn split_where(
     segment: &str,
-    boundary: impl Fn(char, char, Option<char>) -> bool
+    boundary: impl Fn(char, char, Option<char>) -> bool,
 ) -> Vec<(usize, usize)> {
     let chars: Vec<(usize, char)> = segment.char_indices().collect();
     if chars.len() < 2 {
@@ -67,21 +67,27 @@ fn split_where(
         }
     }
 
-    let ends = bounds.iter().skip(1).copied().chain(std::iter::once(segment.len()));
+    let ends = bounds
+        .iter()
+        .skip(1)
+        .copied()
+        .chain(std::iter::once(segment.len()));
     bounds.iter().copied().zip(ends).collect()
 }
 
 //getHTTPResponse -> get HTTP Response getHTTPResponse
 fn split_on_case(segment: &str) -> Vec<(usize, usize)> {
     split_where(segment, |prev, curr, next| {
-        (prev.is_lowercase() && curr.is_uppercase()) ||
-            (prev.is_uppercase() && curr.is_uppercase() && next.is_some_and(char::is_lowercase))
+        (prev.is_lowercase() && curr.is_uppercase())
+            || (prev.is_uppercase() && curr.is_uppercase() && next.is_some_and(char::is_lowercase))
     })
 }
 
 //utf8 -> utf8 utf 8
 fn split_on_numerics(segment: &str) -> Vec<(usize, usize)> {
-    split_where(segment, |prev, curr, _| { prev.is_alphabetic() != curr.is_alphabetic() })
+    split_where(segment, |prev, curr, _| {
+        prev.is_alphabetic() != curr.is_alphabetic()
+    })
 }
 
 fn split_on_delims(chunk: &str, is_delim: impl Fn(char) -> bool) -> Vec<(usize, usize)> {
@@ -106,7 +112,7 @@ fn split_forms(
     chunk: &str,
     literal_symbols: &HashSet<char>,
     split_case: bool,
-    split_numerics: bool
+    split_numerics: bool,
 ) -> (String, Vec<(String, usize, usize)>, String) {
     let is_delim = |c: char| !c.is_alphanumeric() && !literal_symbols.contains(&c);
 
@@ -139,10 +145,7 @@ fn split_forms(
         }
     }
 
-    let joined: String = parts
-        .iter()
-        .map(|(p, _, _)| p.as_str())
-        .collect();
+    let joined: String = parts.iter().map(|(p, _, _)| p.as_str()).collect();
     (chunk.to_owned(), parts, joined)
 }
 
@@ -184,7 +187,7 @@ impl WordDelimiterTokenizer {
         literal_symbols: impl IntoIterator<Item = char>,
         split_case: bool,
         split_numerics: bool,
-        preserve_original: bool
+        preserve_original: bool,
     ) -> Self {
         Self {
             literal_symbols: literal_symbols.into_iter().collect(),
@@ -200,18 +203,16 @@ impl WordDelimiterTokenizer {
         from: usize,
         to: usize,
         position: &mut usize,
-        tokens: &mut Vec<Token>
+        tokens: &mut Vec<Token>,
     ) {
         let (original, parts, joined) = split_forms(
             chunk,
             &self.literal_symbols,
             self.split_case,
-            self.split_numerics
+            self.split_numerics,
         );
 
-        let parts_to_emit: &[(String, usize, usize)] = if
-            parts.len() > 1 ||
-            !self.preserve_original
+        let parts_to_emit: &[(String, usize, usize)] = if parts.len() > 1 || !self.preserve_original
         {
             &parts
         } else {
@@ -220,13 +221,11 @@ impl WordDelimiterTokenizer {
         let span = parts_to_emit.len().max(1);
         let start = *position;
 
-        let mut push = |
-            text: &str,
-            offset_from: usize,
-            offset_to: usize,
-            token_position: usize,
-            position_length: usize
-        | {
+        let mut push = |text: &str,
+                        offset_from: usize,
+                        offset_to: usize,
+                        token_position: usize,
+                        position_length: usize| {
             tokens.push(Token {
                 offset_from,
                 offset_to,
@@ -319,7 +318,10 @@ mod tests {
     fn split_forms_offsets_delimiter() {
         let syms = syms(&['_']);
         let (_orig, parts, _joined) = split_forms("spider-man", &syms, false, false);
-        assert_eq!(parts, vec![("spider".to_owned(), 0, 6), ("man".to_owned(), 7, 10)]);
+        assert_eq!(
+            parts,
+            vec![("spider".to_owned(), 0, 6), ("man".to_owned(), 7, 10)]
+        );
     }
 
     #[test]
@@ -341,6 +343,9 @@ mod tests {
         let syms = syms(&['_']);
         // 'ģ' is 2 UTF-8 bytes, so "ģimene" is bytes 0..7, not 0..6.
         let (_orig, parts, _joined) = split_forms("ģimene-ozols", &syms, false, false);
-        assert_eq!(parts, vec![("ģimene".to_owned(), 0, 7), ("ozols".to_owned(), 8, 13)]);
+        assert_eq!(
+            parts,
+            vec![("ģimene".to_owned(), 0, 7), ("ozols".to_owned(), 8, 13)]
+        );
     }
 }

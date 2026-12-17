@@ -25,7 +25,7 @@ slog="2"
 arc-swap = "1.9.3"
 
 # Utilities
-smallvec = "1.16"
+smallvec = { version = "1.16", features = ["union"] }
 roaring = "0.12"
 ahash = "0.8"
 

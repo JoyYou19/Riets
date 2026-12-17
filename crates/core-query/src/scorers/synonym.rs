@@ -9,10 +9,14 @@ use crate::{
 /// A clause: one or more forms; the best form in each field wins.
 pub(crate) struct SynonymScorer<'a> {
     forms: Vec<(usize, BoxScorer<'a>)>,
+    /// The first document any form is on. Every move of the forms has to update it.
+    current: Option<DocId>,
     upper_bound: u64,
     weight: f32,
 }
-
+fn first_document(forms: &[(usize, BoxScorer<'_>)]) -> Option<DocId> {
+    forms.iter().filter_map(|(_, form)| form.doc()).min()
+}
 impl<'a> SynonymScorer<'a> {
     /// `None` when no form can match; otherwise the union of the forms' documents.
     pub(crate) fn new(forms: Vec<(usize, BoxScorer<'a>)>) -> Option<Self> {
@@ -36,6 +40,7 @@ impl<'a> SynonymScorer<'a> {
             .reduce(f32::min)
             .unwrap_or(0.0);
         Some(Self {
+            current: first_document(&forms),
             forms,
             upper_bound,
             weight,
@@ -45,22 +50,26 @@ impl<'a> SynonymScorer<'a> {
 
 impl Scorer for SynonymScorer<'_> {
     fn doc(&self) -> Option<DocId> {
-        self.forms.iter().filter_map(|(_, form)| form.doc()).min()
+        self.current
     }
 
     fn next(&mut self) {
-        if let Some(doc) = self.doc() {
+        if let Some(document) = self.current {
             for (_, form) in &mut self.forms {
-                if form.doc() == Some(doc) {
+                if form.doc() == Some(document) {
                     form.next();
                 }
             }
+            self.current = first_document(&self.forms);
         }
     }
 
     fn advance_to(&mut self, target: DocId) {
-        for (_, form) in &mut self.forms {
-            form.advance_to(target);
+        if self.current.is_some_and(|document| document < target) {
+            for (_, form) in &mut self.forms {
+                form.advance_to(target);
+            }
+            self.current = first_document(&self.forms);
         }
     }
 

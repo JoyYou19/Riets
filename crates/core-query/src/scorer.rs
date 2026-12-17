@@ -43,7 +43,7 @@ pub(crate) trait Scorer {
     }
     /// The most this scorer can score on any document up to the returned one, from the posting
     /// blocks its cursors are in. `None` when it has no block bound: `upper_bound` holds then.
-    fn block_bound(&self) -> Option<(u64,DocId)>{
+    fn block_bound(&self) -> Option<(u64, DocId)> {
         None
     }
 }

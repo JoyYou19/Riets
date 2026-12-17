@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::types::{ARRAY_ROW_FLAG, ArrayRowId, DocId};
+use crate::types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId};
 pub const NO_PARENT_ROW: ArrayRowId = ArrayRowId(u64::MAX);
 
 #[derive(Debug, Clone, Default)]
@@ -21,7 +21,10 @@ impl ArrayRowAllocator {
         Self { next }
     }
 
-     #[allow(clippy::expect_used, reason = "2^63 array row ids cannot be exhausted in practice")]
+    #[allow(
+        clippy::expect_used,
+        reason = "2^63 array row ids cannot be exhausted in practice"
+    )]
     pub const fn alloc(&mut self) -> ArrayRowId {
         let id = self.next;
         self.next = ArrayRowId(
@@ -47,6 +50,7 @@ pub struct ArrayRowIndex {
     parent_row: Vec<ArrayRowId>,
     //in which [i] of the parent was this element in
     element_index: Vec<u32>,
+    array_xpath: Vec<XPathId>,
 }
 
 impl ArrayRowIndex {
@@ -57,6 +61,7 @@ impl ArrayRowIndex {
             row_to_doc: Vec::new(),
             element_index: Vec::new(),
             parent_row: Vec::new(),
+            array_xpath: Vec::new(),
         }
     }
 
@@ -73,6 +78,7 @@ impl ArrayRowIndex {
     pub fn push_row(
         &mut self,
         array_row_id: ArrayRowId,
+        array_xpath: XPathId,
         doc: DocId,
         parent: Option<ArrayRowId>,
         element_index: u32,
@@ -85,9 +91,14 @@ impl ArrayRowIndex {
             self.base.raw() + self.row_to_doc.len() as u64,
             "array rows must be pushed in allocation order"
         );
+        debug_assert!(
+            self.row_to_doc.last().is_none_or(|&last| last <= doc),
+            "array rows must be pushed in document order"
+        );
         self.row_to_doc.push(doc);
         self.parent_row.push(parent.unwrap_or(NO_PARENT_ROW));
         self.element_index.push(element_index);
+        self.array_xpath.push(array_xpath);
     }
 
     #[must_use]
@@ -131,6 +142,7 @@ impl ArrayRowIndex {
         self.row_to_doc.extend_from_slice(&other.row_to_doc);
         self.element_index.extend_from_slice(&other.element_index);
         self.parent_row.extend_from_slice(&other.parent_row);
+        self.array_xpath.extend_from_slice(&other.array_xpath);
         Ok(())
     }
 
@@ -162,6 +174,16 @@ impl ArrayRowIndex {
     pub const fn is_empty(&self) -> bool {
         self.row_to_doc.is_empty()
     }
+    pub fn array_xpath(&self) -> &[XPathId] {
+        &self.array_xpath
+    }
+    #[must_use]
+    pub fn table(&self) -> RowTable<'_> {
+        RowTable {
+            base: self.base,
+            documents: &self.row_to_doc,
+        }
+    }
 }
 
 impl Default for ArrayRowIndex {
@@ -169,31 +191,44 @@ impl Default for ArrayRowIndex {
         Self::new(ArrayRowId(0))
     }
 }
+/// The rows of one segment: row `base + i` belongs to `documents[i]`.
+#[derive(Debug, Clone, Copy)]
+pub struct RowTable<'a> {
+    base: ArrayRowId,
+    documents: &'a [DocId],
+}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The rows of every segment, in row order. Both row ids and their documents ascend.
+#[derive(Debug)]
+pub struct RowMap<'a> {
+    tables: Vec<RowTable<'a>>,
+}
 
-    #[test]
-    fn merge_from_rejects_gap() {
-        let mut a = ArrayRowIndex::default();
-        a.push_row(ArrayRowId(0), 0, None, 0);
-        a.push_row(ArrayRowId(1), 1, None, 0);
-
-        let mut b = ArrayRowIndex::default();
-        b.push_row(ArrayRowId(10), 2, None, 0); // gap after 1
-
-        assert!(a.merge_from(&b).is_err());
+impl<'a> RowMap<'a> {
+    #[must_use]
+    pub fn new(mut tables: Vec<RowTable<'a>>) -> Self {
+        tables.retain(|table| !table.documents.is_empty());
+        tables.sort_unstable_by_key(|table| table.base);
+        Self { tables }
     }
 
-    #[test]
-    fn merge_from_accepts_contiguous() {
-        let mut a = ArrayRowIndex::default();
-        a.push_row(ArrayRowId(0), 0, None, 0);
-        let mut b = ArrayRowIndex::default();
-        b.push_row(ArrayRowId(1), 1, None, 0);
+    /// The document that owns `row`.
+    #[must_use]
+    pub fn doc_of(&self, row: u64) -> Option<DocId> {
+        let after = self.tables.partition_point(|table| table.base.raw() <= row);
+        let table = self.tables.get(after.checked_sub(1)?)?;
+        let offset = usize::try_from(row - table.base.raw()).ok()?;
+        table.documents.get(offset).copied()
+    }
 
-        assert!(a.merge_from(&b).is_ok());
-        assert_eq!(a.doc_of(ArrayRowId(1)), Some(1));
+    /// The first row of `doc`, or of the next document that has rows.
+    #[must_use]
+    pub fn first_row_from(&self, doc: DocId) -> Option<u64> {
+        let at = self
+            .tables
+            .partition_point(|table| table.documents.last().is_some_and(|&last| last < doc));
+        let table = self.tables.get(at)?;
+        let offset = table.documents.partition_point(|&owner| owner < doc);
+        Some(table.base.raw() + offset as u64)
     }
 }

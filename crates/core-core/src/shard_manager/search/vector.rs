@@ -8,13 +8,14 @@ use core_index::document::IndexPolicy;
 use core_index::numeric_values::NumericValue;
 use core_index::types::{DocId, XPathId};
 use core_index::vector::{VectorHit, merge_hits};
-use core_protocol::command_reponse_definitions::{SearchCommand, TotalHits};
+use core_protocol::command_response_definitions::{SearchCommand, TotalHits};
 use core_protocol::errors::CorelamoError;
 use core_query::SearchHit;
 use core_query::planner::RankPlan;
 use core_query::resolver::QueryGroup;
 use core_storage::search_database::SearchDocumentHit;
 use simd_json::OwnedValue;
+use tokio::task::JoinSet;
 
 use crate::metrics::EmbeddingStatus;
 use crate::shard_manager_helpers::compile_filters;
@@ -27,7 +28,7 @@ use crate::shard_manager::ShardManager;
 pub(super) const FUSION_DEPTH: usize = 100;
 
 /// The usual RRF constant: damps the difference between the very top ranks.
-const RRF_K: f32 = 10.0;
+pub(super) const RRF_K: f32 = 10.0;
 
 /// Fewer words than this are usually names or codes, which word search already handles best.
 const SEMANTIC_MIN_WORDS: usize = 3;
@@ -76,7 +77,7 @@ impl ShardManager {
         let empty_groups = Arc::new(Vec::<QueryGroup>::new());
         let empty_plans = Arc::new(Vec::<RankPlan>::new());
         let (_, prepared_shards) = self
-            .collect_statistics_once(&empty_groups, &empty_plans, filters, None)
+            .collect_statistics_once(&empty_groups, &empty_plans, filters, None, None)
             .await?;
         let prepared_shards: Vec<Arc<PreparedShardSearch>> =
             prepared_shards.into_iter().map(Arc::new).collect();
@@ -179,20 +180,29 @@ impl ShardManager {
     ) -> tokio::task::JoinHandle<Option<Vec<VectorHit>>> {
         let models = Arc::clone(&self.models);
         let shards = self.shards.clone();
-        tokio::task::spawn_blocking(move || {
-            let embedder = models.default_embedder().ok()?;
-            let query = embedder.embed_query(&text).ok()?;
-            let lists: Vec<Vec<VectorHit>> = std::thread::scope(|scope| {
-                shards
-                    .iter()
-                    .zip(&prepared_shards)
-                    .map(|(shard, prepared)| {
-                        let (query, xpaths) = (&query, &xpaths);
-                        scope.spawn(move || shard.vector_search(xpaths, query, k, prepared))
-                    })
-                    .filter_map(|job| job.join().ok()?.ok())
-                    .collect()
-            });
+        tokio::spawn(async move {
+            let query = tokio::task::spawn_blocking(move || {
+                let embedder = models.default_embedder().ok()?;
+                embedder.embed_query(&text).ok()
+            })
+            .await
+            .ok()
+            .flatten()?;
+
+            let query = Arc::new(query);
+            let xpaths = Arc::new(xpaths);
+            let mut running = JoinSet::new();
+            for (shard, prepared) in shards.into_iter().zip(prepared_shards) {
+                let (query, xpaths) = (Arc::clone(&query), Arc::clone(&xpaths));
+                running.spawn_blocking(move || shard.vector_search(&xpaths, &query, k, &prepared));
+            }
+
+            let mut lists = Vec::new();
+            while let Some(result) = running.join_next().await {
+                if let Ok(Ok(hits)) = result {
+                    lists.push(hits);
+                }
+            }
             Some(merge_hits(lists, k))
         })
     }

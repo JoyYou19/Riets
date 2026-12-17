@@ -9,7 +9,9 @@ use core_index::{
     numeric_values::{NumericBound, NumericRange, NumericValue, parse_float, parse_integer},
     types::XPathId,
 };
-use core_protocol::{command_reponse_definitions::Fuzziness, errors::CorelamoError};
+
+use core_protocol::command_response_definitions::Fuzziness;
+use core_protocol::errors::CorelamoError;
 use indexmap::IndexMap;
 use simd_json::{OwnedValue, StaticNode, base::TypedValue};
 

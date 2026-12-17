@@ -4,32 +4,31 @@ use rayon::prelude::*;
 use std::{
     collections::VecDeque,
     io,
-    panic::{ self, AssertUnwindSafe },
+    panic::{self, AssertUnwindSafe},
     path::PathBuf,
     sync::{
-        Arc,
-        Mutex,
-        atomic::{ AtomicBool, AtomicU8, AtomicU64, Ordering },
-        mpsc::{ self, Receiver, Sender },
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
     },
-    thread::{ self, JoinHandle },
-    time::{ Duration, Instant },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use crate::{
-    analyzer::{ Analyzer, text_analyzer::AnalyzerSet },
+    analyzer::{Analyzer, text_analyzer::AnalyzerSet},
     background::background_pool,
     disk::reader::DiskSegment,
-    document::{ AnalyzedDocument, IndexedDocument },
+    document::{AnalyzedDocument, IndexedDocument},
     lsm::{
         LsmIndex,
-        compaction::{ CompactionConfig, CompactionJob, CompletedCompaction },
+        compaction::{CompactionConfig, CompactionJob, CompletedCompaction},
         manager::FlushJob,
         snapshot::SharedIndexSnapshot,
     },
     mem::MemIndex,
     segment::ImmutableSegment,
-    types::{ DocId, XPathId },
+    types::{DocId, XPathId},
 };
 type Acknowledgement = Sender<io::Result<()>>;
 type CompactionPlanReply = Sender<io::Result<Option<CompactionJob>>>;
@@ -44,7 +43,12 @@ pub enum IndexCommand {
     },
     DeleteDocuments {
         doc_ids: Vec<DocId>,
-        publish: bool,
+        ack: Option<Acknowledgement>,
+    },
+    //deletes old adds new , search handles it seperate better
+    ReplaceDocuments {
+        old_doc_ids: Vec<DocId>,
+        documents: Receiver<Vec<AnalyzedDocument>>,
         ack: Option<Acknowledgement>,
     },
     AddSegment {
@@ -103,14 +107,28 @@ pub enum IndexCommand {
     /// Whether a load is still settling into its final segment (`LsmIndex::settling`).
     Settling {
         config: CompactionConfig,
-        reply: Sender<bool>,
+        reply: Sender<io::Result<bool>>,
     },
 
     Shutdown,
 }
+/// Sends the command `make_command` builds and waits for the index worker's reply.
+/// For threads that only hold a `Sender`; `IndexWorker` has a method for most commands.
+pub fn ask<T>(
+    sender: &Sender<IndexCommand>,
+    make_command: impl FnOnce(Sender<io::Result<T>>) -> IndexCommand,
+    dropped_reply: &'static str,
+) -> io::Result<T> {
+    let (reply, answer) = mpsc::channel();
+    sender
+        .send(make_command(reply))
+        .map_err(|_closed| io::Error::new(io::ErrorKind::BrokenPipe, "index worker stopped"))?;
+    receive(&answer, dropped_reply)?
+}
 /// Waits for a reply. A closed channel means the worker is gone and carries no further detail.
 fn receive<T>(rx: &Receiver<T>, message: &'static str) -> io::Result<T> {
-    rx.recv().map_err(|_closed| io::Error::new(io::ErrorKind::BrokenPipe, message))
+    rx.recv()
+        .map_err(|_closed| io::Error::new(io::ErrorKind::BrokenPipe, message))
 }
 
 fn len_u64(len: usize) -> u64 {
@@ -121,7 +139,10 @@ pub struct PendingAck(Mutex<Receiver<io::Result<()>>>);
 
 impl PendingAck {
     pub fn wait(self) -> io::Result<()> {
-        let rx = self.0.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rx = self
+            .0
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         wait_for_acknowledgement(&rx)
     }
 
@@ -129,19 +150,17 @@ impl PendingAck {
     /// `Some(result)` once it has finished (or the worker is gone).
     pub fn try_take(&mut self) -> Option<io::Result<()>> {
         // `get_mut` needs `&mut self`, so no lock is ever taken.
-        let rx = self.0.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let rx = self
+            .0
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         match rx.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) =>
-                Some(
-                    Err(
-                        io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "index worker dropped acknowledgement"
-                        )
-                    )
-                ),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "index worker dropped acknowledgement",
+            ))),
         }
     }
 }
@@ -155,7 +174,7 @@ impl IndexWorker {
     pub fn start(
         index: LsmIndex,
         _analyzer: Analyzer,
-        shared: SharedIndexSnapshot
+        shared: SharedIndexSnapshot,
     ) -> io::Result<Self> {
         shared.publish(index.snapshot());
 
@@ -168,12 +187,11 @@ impl IndexWorker {
         let stats = Arc::new(ArcSwap::from_pointee(initial));
         let worker_stats = Arc::clone(&stats);
         let worker_sender = sender.clone();
-        let handle = thread::Builder
-            ::new()
+        let handle = thread::Builder::new()
             .name("index-worker".to_owned())
-            .spawn(move ||
+            .spawn(move || {
                 run_index_worker(index, &shared, &receiver, &worker_stats, worker_sender)
-            )?;
+            })?;
 
         Ok(Self {
             sender,
@@ -202,23 +220,18 @@ impl IndexWorker {
     pub fn shutdown(mut self) -> io::Result<LsmIndex> {
         self.send(IndexCommand::Shutdown)?;
 
-        let handle = self.handle
+        let handle = self
+            .handle
             .take()
             .ok_or_else(|| io::Error::other("index worker already joined"))?;
-        handle.join().map_err(|_panic| io::Error::other("index worker panicked"))?
-    }
-
-    // Fire and forget functions
-    pub fn add_indexed_documents(&self, documents: Vec<AnalyzedDocument>) -> io::Result<()> {
-        self.send(IndexCommand::AddIndexedDocuments {
-            documents: ready(documents),
-            ack: None,
-        })
+        handle
+            .join()
+            .map_err(|_panic| io::Error::other("index worker panicked"))?
     }
 
     pub fn add_indexed_documents_deferred(
         &self,
-        documents: Receiver<Vec<AnalyzedDocument>>
+        documents: Receiver<Vec<AnalyzedDocument>>,
     ) -> io::Result<PendingAck> {
         let (ack, rx) = mpsc::channel();
         self.send(IndexCommand::AddIndexedDocuments {
@@ -227,32 +240,28 @@ impl IndexWorker {
         })?;
         Ok(PendingAck(Mutex::new(rx)))
     }
-    pub fn delete_documents_deferred(
-        &self,
-        doc_ids: Vec<DocId>,
-        publish: bool
-    ) -> io::Result<PendingAck> {
+
+    pub fn delete_documents_wait(&self, doc_ids: Vec<DocId>) -> io::Result<()> {
         let (ack, rx) = mpsc::channel();
-        self.send(IndexCommand::DeleteDocuments { doc_ids, publish, ack: Some(ack) })?;
-        Ok(PendingAck(Mutex::new(rx)))
-    }
-    pub fn delete_documents_wait(&self, doc_ids: Vec<DocId>, publish: bool) -> io::Result<()> {
-        let (ack, rx) = mpsc::channel();
-        self.send(IndexCommand::DeleteDocuments { doc_ids, publish, ack: Some(ack) })?;
+        self.send(IndexCommand::DeleteDocuments {
+            doc_ids,
+
+            ack: Some(ack),
+        })?;
         wait_for_acknowledgement(&rx)
     }
-
-    pub fn flush(&self) -> io::Result<()> {
-        self.send(IndexCommand::Flush { ack: None })
-    }
-
-    #[timed(compaction)]
-    pub fn plan_compaction(&self, config: CompactionConfig) -> io::Result<Option<CompactionJob>> {
-        let (reply, rx) = mpsc::channel();
-
-        self.send(IndexCommand::PlanCompaction { config, reply })?;
-
-        receive(&rx, "index worker dropped compaction plan reply")?
+    pub fn replace_documents_wait(
+        &self,
+        old_doc_ids: Vec<DocId>,
+        documents: Receiver<Vec<AnalyzedDocument>>,
+    ) -> io::Result<()> {
+        let (ack, acknowledged) = mpsc::channel();
+        self.send(IndexCommand::ReplaceDocuments {
+            old_doc_ids,
+            documents,
+            ack: Some(ack),
+        })?;
+        wait_for_acknowledgement(&acknowledged)
     }
 
     // Waiting functions
@@ -267,70 +276,23 @@ impl IndexWorker {
 
         wait_for_acknowledgement(&rx)
     }
-
-    #[timed(flushing)]
-    pub fn flush_wait(&self) -> io::Result<PendingAck> {
-        let (ack, rx) = mpsc::channel();
-
-        self.send(IndexCommand::Flush { ack: Some(ack) })?;
-
-        Ok(PendingAck(Mutex::new(rx)))
-    }
     //basically flush that does not need to be waited on
-    pub fn flush_deferred(&self) -> io::Result<PendingAck> {
+    pub fn flush(&self) -> io::Result<PendingAck> {
         let (ack, rx) = mpsc::channel();
         self.send(IndexCommand::Flush { ack: Some(ack) })?;
         Ok(PendingAck(Mutex::new(rx)))
     }
-
-    #[timed(indexing_documents)]
-    pub fn add_segment_wait(
-        &self,
-        segments: Vec<ImmutableSegment>,
-        doc_count: u64
-    ) -> io::Result<()> {
-        let (ack, rx) = mpsc::channel();
-
-        self.send(IndexCommand::AddSegment {
-            segments,
-            doc_count,
-            ack: Some(ack),
-        })?;
-
-        wait_for_acknowledgement(&rx)
-    }
-
-    pub fn install_compaction(&self, completed: CompletedCompaction) -> io::Result<()> {
-        self.send(IndexCommand::InstallCompaction {
-            completed,
-            ack: None,
-        })
-    }
-
     pub fn segment_count(&self) -> io::Result<usize> {
         let (ack, rx) = mpsc::channel();
         self.send(IndexCommand::SegmentCount { ack })?;
 
         receive(&rx, "index worker dropped segment count reply")?
     }
-    /// Live on-disk segment paths, oldest first.
-    /// VECTOR THINGS
     pub fn disk_segment_paths(&self) -> io::Result<Vec<PathBuf>> {
         let (reply, rx) = mpsc::channel();
         self.send(IndexCommand::DiskSegments { reply })?;
         receive(&rx, "index worker dropped disk segment reply")?
     }
-    /// Attaches a finished vector file. Ok(false) means the segment was merged away meanwhile.
-    pub fn install_vectors(&self, segment: PathBuf, xpath: XPathId) -> io::Result<bool> {
-        let (reply, rx) = mpsc::channel();
-        self.send(IndexCommand::InstallVectors {
-            segment,
-            xpath,
-            reply,
-        })?;
-        receive(&rx, "index worker dropped install vectors reply")?
-    }
-    //stats
     pub fn get_stats(&self) -> io::Result<IndexingStats> {
         let (reply, rx) = mpsc::channel();
         self.send(IndexCommand::GetStats { reply })?;
@@ -359,7 +321,7 @@ fn run_index_worker(
     shared: &SharedIndexSnapshot,
     receiver: &Receiver<IndexCommand>,
     published_stats: &Arc<ArcSwap<IndexingStats>>,
-    self_sender: Sender<IndexCommand>
+    self_sender: Sender<IndexCommand>,
 ) -> io::Result<LsmIndex> {
     let mut stats = (**published_stats.load()).clone();
     let mut docs_since_publish: u64 = 0;
@@ -369,62 +331,56 @@ fn run_index_worker(
     let mut flush_waiters: VecDeque<(u64, Option<Acknowledgement>)> = VecDeque::new();
     loop {
         let command = match publish_wait(docs_since_publish, last_publish.elapsed()) {
-            Some(timeout) =>
-                match receiver.recv_timeout(timeout) {
-                    Ok(command) => command,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        shared.publish(index.publish_snapshot()?);
-                        docs_since_publish = 0;
-                        last_publish = Instant::now();
-                        continue;
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        break;
-                    }
+            Some(timeout) => match receiver.recv_timeout(timeout) {
+                Ok(command) => command,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    shared.publish(index.publish_snapshot()?);
+                    docs_since_publish = 0;
+                    last_publish = Instant::now();
+                    continue;
                 }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break;
+                }
+            },
             // Nothing to publish: sleep until the next command arrives.
-            None =>
-                match receiver.recv() {
-                    Ok(command) => command,
-                    Err(mpsc::RecvError) => {
-                        break;
-                    }
+            None => match receiver.recv() {
+                Ok(command) => command,
+                Err(mpsc::RecvError) => {
+                    break;
                 }
+            },
         };
 
         match command {
-            IndexCommand::AddIndexedDocuments { documents, ack } =>
-                match documents.recv() {
-                    Err(_) => {
-                        send_acknowledgement(
-                            ack,
-                            Err(io::Error::other("tokenizing the batch failed"))
-                        );
-                    }
-                    Ok(documents) => {
-                        let (added, outcome) = stage_and_merge(&mut index, documents.into_iter());
-
-                        stats.total_documents_indexed += added;
-                        docs_since_publish += added;
-                        core_timing::add_bytes!(
-                            "indexing_documents",
-                            "memtable_growth",
-                            len_u64(index.memtable_term_count())
-                        );
-                        maybe_publish_on_threshold(
-                            shared,
-                            &mut index,
-                            &mut docs_since_publish,
-                            &mut last_publish
-                        )?;
-                        send_acknowledgement(ack, outcome);
-                    }
+            IndexCommand::AddIndexedDocuments { documents, ack } => match documents.recv() {
+                Err(_) => {
+                    send_acknowledgement(ack, Err(io::Error::other("tokenizing the batch failed")));
                 }
-            IndexCommand::DeleteDocuments { doc_ids, publish, ack } => {
+                Ok(documents) => {
+                    let (added, outcome) = stage_and_merge(&mut index, documents.into_iter());
+
+                    stats.total_documents_indexed += added;
+                    docs_since_publish += added;
+                    core_timing::add_bytes!(
+                        "indexing_documents",
+                        "memtable_growth",
+                        len_u64(index.memtable_term_count())
+                    );
+                    maybe_publish_on_threshold(
+                        shared,
+                        &mut index,
+                        &mut docs_since_publish,
+                        &mut last_publish,
+                    )?;
+                    send_acknowledgement(ack, outcome);
+                }
+            },
+            IndexCommand::DeleteDocuments { doc_ids, ack } => {
                 let outcome = index.delete_documents(&doc_ids);
                 if outcome.is_ok() {
                     stats.total_documents_deleted += len_u64(doc_ids.len());
-                    if publish && !doc_ids.is_empty() {
+                    if !doc_ids.is_empty() {
                         shared.publish(index.publish_snapshot()?);
                         docs_since_publish = 0;
                         last_publish = Instant::now();
@@ -432,7 +388,37 @@ fn run_index_worker(
                 }
                 send_acknowledgement(ack, outcome);
             }
-            IndexCommand::AddSegment { segments, doc_count, ack } => {
+            IndexCommand::ReplaceDocuments {
+                old_doc_ids,
+                documents,
+                ack,
+            } => {
+                let outcome = match documents.recv() {
+                    // nothing is deleted yet, so the index keeps the old versions
+                    Err(_) => Err(io::Error::other("tokenizing the batch failed")),
+                    Ok(documents) => {
+                        if let Err(error) = index.delete_documents(&old_doc_ids) {
+                            Err(error)
+                        } else {
+                            stats.total_documents_deleted += len_u64(old_doc_ids.len());
+                            let (added, outcome) =
+                                stage_and_merge(&mut index, documents.into_iter());
+                            stats.total_documents_indexed += added;
+                            shared.publish(index.publish_snapshot()?);
+                            docs_since_publish = 0;
+                            last_publish = Instant::now();
+                            outcome
+                        }
+                    }
+                };
+                // after the publish: an acknowledged upsert is already searchable
+                send_acknowledgement(ack, outcome);
+            }
+            IndexCommand::AddSegment {
+                segments,
+                doc_count,
+                ack,
+            } => {
                 let outcome = index.add_immutable_segment(segments);
                 let ok = outcome.is_ok();
                 if ok {
@@ -446,7 +432,7 @@ fn run_index_worker(
                         shared,
                         &mut index,
                         &mut docs_since_publish,
-                        &mut last_publish
+                        &mut last_publish,
                     )?;
                 }
                 send_acknowledgement(ack, outcome);
@@ -509,14 +495,18 @@ fn run_index_worker(
             }
             IndexCommand::Settling { config, reply } => {
                 // A requester that stopped waiting must not stop the index worker.
-                reply.send(index.settling(&config)).unwrap_or_default();
+                drop(reply.send(Ok(index.settling(&config))));
             }
             IndexCommand::DiskSegments { reply } => {
                 // A requester that stopped waiting must not stop the index worker.
                 drop(reply.send(Ok(index.disk_segment_paths())));
             }
             //publishes like new snapshot so search can see
-            IndexCommand::InstallVectors { segment, xpath, reply } => {
+            IndexCommand::InstallVectors {
+                segment,
+                xpath,
+                reply,
+            } => {
                 let outcome = index.install_vectors(&segment, xpath);
                 let installed = matches!(&outcome, Ok(true));
                 drop(reply.send(outcome));
@@ -526,7 +516,11 @@ fn run_index_worker(
                     last_publish = Instant::now();
                 }
             }
-            IndexCommand::InstallTail { segment, xpath, reply } => {
+            IndexCommand::InstallTail {
+                segment,
+                xpath,
+                reply,
+            } => {
                 let outcome = index.install_tail(&segment, xpath);
                 let installed = matches!(&outcome, Ok(true));
                 drop(reply.send(outcome));
@@ -536,7 +530,11 @@ fn run_index_worker(
                     last_publish = Instant::now();
                 }
             }
-            IndexCommand::InstallGraph { segment, xpath, reply } => {
+            IndexCommand::InstallGraph {
+                segment,
+                xpath,
+                reply,
+            } => {
                 let outcome = index.install_graph(&segment, xpath);
                 let installed = matches!(&outcome, Ok(true));
                 drop(reply.send(outcome));
@@ -546,7 +544,11 @@ fn run_index_worker(
                     last_publish = Instant::now();
                 }
             }
-            IndexCommand::InstallFold { segment, xpath, reply } => {
+            IndexCommand::InstallFold {
+                segment,
+                xpath,
+                reply,
+            } => {
                 let outcome = index.install_fold(&segment, xpath);
                 let installed = matches!(&outcome, Ok(true));
                 drop(reply.send(outcome));
@@ -581,7 +583,10 @@ fn run_index_worker(
             // Commands sent after Shutdown are dropped; their senders see a closed reply.
             Ok(_) => {}
             Err(_) => {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "segment writer stopped"));
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "segment writer stopped",
+                ));
             }
         }
     }
@@ -595,37 +600,37 @@ fn run_index_worker(
 /// Stages documents, merges them into the memtable and flushes at the threshold.
 fn stage_and_merge(
     index: &mut LsmIndex,
-    documents: impl Iterator<Item = AnalyzedDocument>
+    documents: impl Iterator<Item = AnalyzedDocument>,
 ) -> (u64, io::Result<()>) {
     let mut staging = MemIndex::default();
     let mut added = 0u64;
     let staging_cap = index.flush_threshold();
 
     for document in documents {
-    staging.add_analyzed_document(document);
-    added += 1;
+        staging.add_analyzed_document(document);
+        added += 1;
 
-    if staging.estimated_size_bytes() >= staging_cap {
-        if let Err(error) = index.merge_into_memtable(std::mem::take(&mut staging)) {
+        if staging.estimated_size_bytes() >= staging_cap {
+            if let Err(error) = index.merge_into_memtable(std::mem::take(&mut staging)) {
+                return (added, Err(error));
+            }
+            if index.should_flush()
+                && let Err(error) = index.queue_flush()
+            {
+                return (added, Err(error));
+            }
+        }
+    }
+
+    if added > 0 {
+        if let Err(error) = index.merge_into_memtable(staging) {
             return (added, Err(error));
         }
-        if index.should_flush()
-            && let Err(error) = index.queue_flush()
-        {
-            return (added, Err(error));
+        if index.should_flush() {
+            return (added, index.queue_flush());
         }
     }
-}
-
-if added > 0 {
-    if let Err(error) = index.merge_into_memtable(staging) {
-        return (added, Err(error));
-    }
-    if index.should_flush() {
-        return (added, index.queue_flush());
-    }
-}
-(added, Ok(()))
+    (added, Ok(()))
 }
 fn maybe_publish_on_threshold(
     shared: &SharedIndexSnapshot,
@@ -672,8 +677,7 @@ struct SegmentWriter {
 impl SegmentWriter {
     fn start(done: Sender<IndexCommand>) -> io::Result<Self> {
         let (writes, queue) = mpsc::channel();
-        let handle = thread::Builder
-            ::new()
+        let handle = thread::Builder::new()
             .name("segment-writer".to_owned())
             .spawn(move || run_segment_writer(queue))?;
         Ok(Self {
@@ -702,7 +706,9 @@ impl SegmentWriter {
     fn finish(self) -> io::Result<()> {
         drop(self.writes);
         drop(self.done);
-        self.handle.join().map_err(|_panic| io::Error::other("segment writer panicked"))
+        self.handle
+            .join()
+            .map_err(|_panic| io::Error::other("segment writer panicked"))
     }
 }
 
@@ -710,10 +716,14 @@ fn run_segment_writer(queue: Receiver<SegmentWrite>) {
     for SegmentWrite { job, done } in queue {
         let seq = job.seq();
         // A panic must still report back, or a flush waiting on this write never finishes.
-        let replay = panic
-            ::catch_unwind(AssertUnwindSafe(|| { background_pool().install(|| job.write()) }))
-            .unwrap_or_else(|_| Err(io::Error::other("segment writer panicked")));
-        if done.send(IndexCommand::SegmentWritten { seq, replay }).is_err() {
+        let replay = panic::catch_unwind(AssertUnwindSafe(|| {
+            background_pool().install(|| job.write())
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("segment writer panicked")));
+        if done
+            .send(IndexCommand::SegmentWritten { seq, replay })
+            .is_err()
+        {
             return;
         }
     }
@@ -721,7 +731,10 @@ fn run_segment_writer(queue: Receiver<SegmentWrite>) {
 
 /// Acknowledges every waiting `Flush` whose segments have all finished writing.
 fn release_flush_waiters(waiters: &mut VecDeque<(u64, Option<Acknowledgement>)>, index: &LsmIndex) {
-    while waiters.front().is_some_and(|(target, _)| index.flushed_through() >= *target) {
+    while waiters
+        .front()
+        .is_some_and(|(target, _)| index.flushed_through() >= *target)
+    {
         let Some((_, ack)) = waiters.pop_front() else {
             break;
         };
@@ -732,7 +745,7 @@ fn release_flush_waiters(waiters: &mut VecDeque<(u64, Option<Acknowledgement>)>,
 #[must_use]
 pub fn build_segment_batch(
     analyzer: &AnalyzerSet,
-    documents: Vec<IndexedDocument>
+    documents: Vec<IndexedDocument>,
 ) -> ImmutableSegment {
     let mut mem = MemIndex::with_capacity(documents.len(), documents.len() * 8);
 
@@ -747,7 +760,7 @@ pub fn build_segment_batch(
 #[must_use]
 pub fn build_segments_parallel(
     analyzer: &AnalyzerSet,
-    batches: Vec<Vec<IndexedDocument>>
+    batches: Vec<Vec<IndexedDocument>>,
 ) -> Vec<ImmutableSegment> {
     batches
         .into_par_iter()
@@ -801,7 +814,10 @@ pub enum Phase {
 }
 
 impl Phase {
-    #[allow(clippy::as_conversions, reason = "fieldless #[repr(u8)] enum; lossless")]
+    #[allow(
+        clippy::as_conversions,
+        reason = "fieldless #[repr(u8)] enum; lossless"
+    )]
     const fn to_u8(self) -> u8 {
         self as u8
     }
@@ -834,7 +850,10 @@ impl Phase {
 
     #[must_use]
     pub const fn is_running(self) -> bool {
-        matches!(self, Self::Preparing | Self::Reindexing | Self::Swapping | Self::CatchUp)
+        matches!(
+            self,
+            Self::Preparing | Self::Reindexing | Self::Swapping | Self::CatchUp
+        )
     }
 }
 
@@ -890,7 +909,8 @@ impl ReindexProgress {
 
     /// Claims the reindex slot. Returns false if one is already running.
     pub fn try_begin(&self, total: u64) -> bool {
-        let claimed = self.phase
+        let claimed = self
+            .phase
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (!Phase::from_u8(current).is_running()).then_some(Phase::Preparing.to_u8())
             })
@@ -898,6 +918,7 @@ impl ReindexProgress {
         if !claimed {
             return false;
         }
+        self.cancel.store(false, Ordering::Release);
         self.total.store(total, Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
         if let Ok(mut t) = self.first_add.lock() {
@@ -914,7 +935,7 @@ impl ReindexProgress {
                     Phase::Preparing as u8,
                     Phase::Reindexing as u8,
                     Ordering::AcqRel,
-                    Ordering::Acquire
+                    Ordering::Acquire,
                 )
                 .unwrap_or_else(|actual| actual);
             if let Ok(mut t) = self.first_add.lock() {
@@ -937,13 +958,6 @@ impl ReindexProgress {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
-    pub fn reset(&self) {
-        self.phase.store(Phase::Idle as u8, Ordering::Relaxed);
-        self.total.store(0, Ordering::Relaxed);
-        self.done.store(0, Ordering::Relaxed);
-        self.cancel.store(false, Ordering::Relaxed);
-        *self.first_add.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
 
     pub fn phase(&self) -> Phase {
         Phase::from_u8(self.phase.load(Ordering::Acquire))
@@ -953,7 +967,11 @@ impl ReindexProgress {
         let phase = self.phase();
         let total = self.total.load(Ordering::Relaxed);
         let raw_done = self.done.load(Ordering::Relaxed);
-        let done = if total > 0 { raw_done.min(total) } else { raw_done };
+        let done = if total > 0 {
+            raw_done.min(total)
+        } else {
+            raw_done
+        };
 
         let percent = if phase == Phase::Complete {
             100

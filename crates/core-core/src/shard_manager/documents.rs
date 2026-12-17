@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use ahash::{HashMap, HashMapExt};
 use core_index::document::policy::FieldKind;
-use core_protocol::command_reponse_definitions::{LookupCommand, LookupResponse};
+use core_protocol::command_response_definitions::{LookupCommand, LookupResponse};
 use core_protocol::errors::CorelamoError;
 use core_storage::document_projections::id_path_to_strip;
 use core_storage::document_store::StoredDocument;
@@ -134,7 +134,7 @@ impl ShardManager {
     ) -> Result<ReplaceReport, CorelamoError> {
         let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
         // a patch without `relationships` leaves the document's edges as they are
-       let max_relationships_per_document = self.options.read().max_relationships_per_document;
+        let max_relationships_per_document = self.options.read().max_relationships_per_document;
         let relationships = items
             .iter()
             .map(|(id, patch)| {
@@ -287,11 +287,11 @@ impl ShardManager {
     // --- all fields ---
 
     fn update_all_fields_for(&self, inputs: &[DocumentInput]) -> Result<(), CorelamoError> {
-        let mut names: BTreeSet<String> = BTreeSet::new();
-        for input in inputs {
-            collect_raw_field_names(&input.source, &mut names)?;
-        }
-        self.update_all_fields_from_fields(&names)
+        let field_paths: BTreeSet<String> = inputs
+            .iter()
+            .flat_map(|input| input.field_paths.iter().cloned())
+            .collect();
+        self.update_all_fields_from_fields(&field_paths)
     }
 
     //peak name ik
@@ -339,58 +339,33 @@ impl ShardManager {
             updated.save(&self.root)?;
             *guard = updated;
         }
+        drop(guard);
         Ok(())
     }
 
+    /// Gives every known field the type it has in the policy now; `None` when it isn't in it.
     pub(super) fn update_all_fields_from_policy(&self) -> Result<(), CorelamoError> {
-        let policy = self.policy.read().clone();
-        let mut all_fields = self.all_fields.read().clone();
+        let policy = self.policy();
+        // held until the end, so a field added by an insert at the same time isn't lost
+        let mut all_fields = self.all_fields.write();
+        let mut updated = all_fields.clone();
         let mut changed = false;
 
-        for (xpath, kind) in all_fields.get_fields_mut().iter_mut() {
-            if let Some(field) = policy.fields.iter().find(|f| f.name == *xpath)
-                && *kind != field.kind
-            {
-                *kind = field.kind;
+        for (path, kind) in updated.get_fields_mut() {
+            let policy_kind = policy
+                .field_by_path(path)
+                .map_or(FieldKind::None, |field| field.kind);
+            if *kind != policy_kind {
+                *kind = policy_kind;
                 changed = true;
             }
         }
 
         if changed {
-            all_fields.save(&self.root)?;
-            *self.all_fields.write() = all_fields;
+            updated.save(&self.root)?;
+            *all_fields = updated;
         }
-
+        drop(all_fields);
         Ok(())
-    }
-}
-
-//all-fields helpers
-fn collect_raw_field_names(source: &[u8], out: &mut BTreeSet<String>) -> Result<(), CorelamoError> {
-    let mut buf = source.to_vec();
-    let value: OwnedValue = simd_json::to_owned_value(&mut buf).map_err(CorelamoError::from)?;
-    walk_raw_fields(&value, "", out);
-    Ok(())
-}
-
-fn walk_raw_fields(value: &OwnedValue, prefix: &str, out: &mut BTreeSet<String>) {
-    match value {
-        OwnedValue::Object(obj) => {
-            for (name, v) in obj.iter() {
-                let path = if prefix.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{prefix}/{name}")
-                };
-                out.insert(path.clone());
-                walk_raw_fields(v, &path, out);
-            }
-        }
-        OwnedValue::Array(items) => {
-            for item in items.iter() {
-                walk_raw_fields(item, prefix, out);
-            }
-        }
-        _ => {}
     }
 }

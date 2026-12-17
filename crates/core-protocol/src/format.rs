@@ -50,14 +50,19 @@ impl From<CorelamoError> for std::io::Error {
         match err {
             CorelamoError::NotFound(msg) => Self::new(ErrorKind::NotFound, msg),
             CorelamoError::AlreadyExists(msg) => Self::new(ErrorKind::AlreadyExists, msg),
-            CorelamoError::InvalidData(msg) | CorelamoError::UnsupportedFormat(msg) => Self::new(ErrorKind::InvalidData, msg),
+            CorelamoError::InvalidData(msg) | CorelamoError::UnsupportedFormat(msg) => {
+                Self::new(ErrorKind::InvalidData, msg)
+            }
             CorelamoError::PermissionDenied(msg) => Self::new(ErrorKind::PermissionDenied, msg),
-            CorelamoError::DatabaseAlreadyRunning(msg) | CorelamoError::PathNotIndexed(msg) | CorelamoError::DatabaseNotRunning(msg) | CorelamoError::Conflict(msg)
+            CorelamoError::DatabaseAlreadyRunning(msg)
+            | CorelamoError::PathNotIndexed(msg)
+            | CorelamoError::DatabaseNotRunning(msg)
+            | CorelamoError::Conflict(msg)
             | CorelamoError::UnknownRole(msg)
             | CorelamoError::Unauthorized(msg)
             | CorelamoError::Internal(msg)
             | CorelamoError::Busy(msg)
             | CorelamoError::FailedToEx(msg) => Self::other(msg),
-            }
+        }
     }
 }

@@ -39,7 +39,6 @@ pub enum Language {
 impl Language {
     #[must_use]
     pub const fn name(self) -> &'static str {
-        
         match self {
             Self::Arabic => "arabic",
             Self::Danish => "danish",
@@ -64,10 +63,9 @@ impl Language {
 
     #[must_use]
     pub fn from_name(s: &str) -> Option<Self> {
-        
         Some(match s.to_ascii_lowercase().as_str() {
             "arabic" => Self::Arabic,
-            "danish" =>Self::Danish,
+            "danish" => Self::Danish,
             "dutch" => Self::Dutch,
             "english" => Self::English,
             "finnish" => Self::Finnish,

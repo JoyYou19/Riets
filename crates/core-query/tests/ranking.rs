@@ -4,7 +4,7 @@
 //     analyzer::AnalyzerSet, array_rows::ArrayRowAllocator, document::IndexPolicy,
 //     mem::MemIndex,
 // };
-// use core_protocol::command_reponse_definitions::MatchMode;
+// use core_protocol::command_response_definitions::MatchMode;
 // use core_query::{executor::QueryExecutor, resolver::compile_query};
 // use core_storage::{json_indexing_helper::index_document, json_parse::parse_into_node};
 

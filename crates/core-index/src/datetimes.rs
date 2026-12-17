@@ -47,9 +47,7 @@ pub fn parse_date(raw: &str, format: &str) -> Result<i64, String> {
     let explicit_offset = raw
         .get(consumed..)
         .filter(|rest| !rest.is_empty())
-        .map(|rest| {
-            parse_tz_offset(rest).map_err(|e| format!("invalid timezone in '{raw}': {e}"))
-        })
+        .map(|rest| parse_tz_offset(rest).map_err(|e| format!("invalid timezone in '{raw}': {e}")))
         .transpose()?;
     let offset_seconds = explicit_offset.or(default_offset).unwrap_or(0);
 
@@ -90,7 +88,7 @@ fn strip_default_offset(format: &str) -> (&str, Option<i64>) {
         if !head.is_empty()
             && let Ok(off) = parse_tz_offset(tz)
         {
-            return (head, Some(off))
+            return (head, Some(off));
         }
     }
     (format, None)
@@ -201,7 +199,8 @@ fn match_date_tokens(raw: &str, tokens: &[DateToken]) -> Result<MatchedDate, Str
                 let (v, n) = parse_digits(tail(b, pos), 4, 4)
                     .ok_or_else(|| format!("expected 4-digit year in '{raw}'"))?;
                 year = Some(
-                    i32::try_from(v).map_err(|_overflow| format!("year out of range in '{raw}'"))?,
+                    i32::try_from(v)
+                        .map_err(|_overflow| format!("year out of range in '{raw}'"))?,
                 );
                 pos += n;
             }

@@ -6,26 +6,38 @@ use core_timing::timed;
 use roaring::RoaringTreemap;
 
 use crate::{
-    fuzzy::{FuzzyExpansion, FuzzyOptions}, mem::MemIndex, numeric_values::{NumericBound, NumericValue}, posting::{
+    array_rows::RowTable,
+    fuzzy::{FuzzyExpansion, FuzzyOptions},
+    mem::MemIndex,
+    numeric_values::{NumericBound, NumericValue},
+    posting::{
         DeleteSet, PostingCursor, PostingList,
         cursor::{TermCursor, UnionCursor},
         ops::union_many,
-    }, search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo}, types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId}, vector::{SegmentVectors, VectorFilter, VectorHit, search_segments}, wildcard::WildcardPattern,
+    },
+    search::{SearchIndex, SearchNumeric, SearchReader, SearchStats, TermCursorInfo},
+    text_values::TextValues,
+    types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId},
+    vector::{SegmentVectors, VectorFilter, VectorHit, search_segments},
+    wildcard::WildcardPattern,
 };
 
-/*
- * This is a stable view of a current mem + query segments + deletes, so things like querying should
- * go through here
- */
+/// Per field, how many deleted documents have it and their total length.
+pub type DeletedTotals = Arc<Mutex<HashMap<XPathId, (u64, u64)>>>;
+
 #[derive(Default, Clone)]
 pub struct IndexSnapshot {
     mem: Arc<MemIndex>,
     segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
     deleted: Arc<DeleteSet>,
-      /// Per field, how many deleted documents have it and their total length. Worked out on the
+    /// Per field, how many deleted documents have it and their total length. Worked out on the
     /// first query that asks; a delete publishes a new snapshot, which starts empty.
-    deleted_totals:Arc<Mutex<HashMap<XPathId,(u64,u64)>>>,
-    #[allow(clippy::rc_buffer, reason = "shared with LsmIndex, which mutates it via Arc::make_mut")]
+    deleted_totals: DeletedTotals,
+
+    #[allow(
+        clippy::rc_buffer,
+        reason = "shared with LsmIndex, which mutates it via Arc::make_mut"
+    )]
     vectors: Arc<Vec<SegmentVectors>>,
 }
 
@@ -82,6 +94,13 @@ impl SearchIndex for IndexSnapshot {
         }
         self.deleted.remove_from(&mut out);
         out
+    }
+    fn row_tables(&self) -> Vec<RowTable<'_>> {
+        let mut tables = self.mem.row_tables();
+        for segment in self.segments.iter() {
+            tables.extend(segment.row_tables());
+        }
+        tables
     }
 
     fn parent_of_row(&self, row: ArrayRowId) -> Option<ArrayRowId> {
@@ -168,7 +187,6 @@ impl SearchIndex for IndexSnapshot {
         out.into_values().collect()
     }
     fn doc_ids_into(&self, term: &str, xpath: XPathId, out: &mut RoaringTreemap) {
-      
         let Some(info) = self.term_cursor(term, xpath) else {
             return;
         };
@@ -185,6 +203,42 @@ impl SearchIndex for IndexSnapshot {
             self.deleted.remove_from(&mut out);
         }
         Some(out)
+    }
+}
+/// One part's text values for a field, seen through the snapshot.
+pub struct TextPart<'snapshot> {
+    values: &'snapshot dyn TextValues,
+    reader: &'snapshot dyn SearchReader,
+    deleted: &'snapshot DeleteSet,
+}
+
+impl TextPart<'_> {
+    #[must_use]
+    pub fn value_count(&self) -> usize {
+        self.values.value_count()
+    }
+
+    #[must_use]
+    pub fn value_of(&self, value_number: u32) -> Option<&str> {
+        self.values.value_of(value_number)
+    }
+
+    /// Every (live document, value number). A value on an array row is reported for the
+    /// row's document, so one document can come several times with the same number.
+    pub fn for_each_document_number(&self, visit: &mut dyn FnMut(DocId, u32)) {
+        self.values.for_each_number(&mut |owner, value_number| {
+            let document = if owner & ARRAY_ROW_FLAG == 0 {
+                Some(owner)
+            } else {
+                // a row and its document are always in the same part
+                self.reader.doc_of_row(ArrayRowId::from_raw(owner))
+            };
+            if let Some(document) = document
+                && !self.deleted.contains(document)
+            {
+                visit(document, value_number);
+            }
+        });
     }
 }
 
@@ -213,9 +267,49 @@ impl IndexSnapshot {
             visit(&**segment);
         }
     }
+    /// The parts (memtable first, then segments) that hold text values for `xpath`.
+    #[must_use]
+    pub fn text_parts(&self, xpath: XPathId) -> Vec<TextPart<'_>> {
+        let mem_reader: &dyn SearchReader = &*self.mem;
+        std::iter::once(mem_reader)
+            .chain(
+                self.segments
+                    .iter()
+                    .map(|segment| segment.as_ref() as &dyn SearchReader),
+            )
+            .filter_map(|reader| {
+                let values = reader.text_values(xpath)?;
+                Some(TextPart {
+                    values,
+                    reader,
+                    deleted: &self.deleted,
+                })
+            })
+            .collect()
+    }
+    /// (document, number of rows of the array field `array_xpath`), sorted by document, live
+    /// documents only. Rows of nested arrays count for their root document.
+    #[must_use]
+    pub fn array_row_counts(&self, array_xpath: XPathId) -> Vec<(DocId, u64)> {
+        let mut row_count_of_document: HashMap<DocId, u64> = HashMap::new();
+        let mem_reader: &dyn SearchReader = &*self.mem;
+        for reader in std::iter::once(mem_reader).chain(self.segments.iter().map(|segment| {
+            let reader: &dyn SearchReader = segment.as_ref();
+            reader
+        })) {
+            reader.for_each_array_row(&mut |document, row_xpath| {
+                if row_xpath == array_xpath && !self.deleted.contains(document) {
+                    *row_count_of_document.entry(document).or_default() += 1;
+                }
+            });
+        }
+        let mut row_counts: Vec<(DocId, u64)> = row_count_of_document.into_iter().collect();
+        row_counts.sort_unstable_by_key(|&(document, _)| document);
+        row_counts
+    }
 }
 impl SearchNumeric for IndexSnapshot {
-        fn numeric_range(
+    fn numeric_range(
         &self,
         xpath: XPathId,
         lo: Option<NumericBound>,
@@ -317,8 +411,10 @@ impl SearchStats for IndexSnapshot {
         if let Some(len) = self.mem.doc_len(doc_id, xpath) {
             return Some(len);
         }
+        let is_array_row = doc_id & ARRAY_ROW_FLAG != 0;
         for segment in self.segments.iter().rev() {
-            if let Some((lo, hi)) = segment.doc_range()
+            if !is_array_row
+                && let Some((lo, hi)) = segment.doc_range()
                 && (doc_id < lo || doc_id > hi)
             {
                 continue;
@@ -357,16 +453,17 @@ impl SearchStats for IndexSnapshot {
 }
 
 impl IndexSnapshot {
-    pub fn new(
+    pub(crate) fn new(
         mem: Arc<MemIndex>,
-      segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
+        segments: Arc<[Arc<dyn SearchReader + Send + Sync>]>,
         deleted: Arc<DeleteSet>,
+        deleted_totals: DeletedTotals,
     ) -> Self {
         Self {
             mem,
             segments,
             deleted,
-            deleted_totals: Arc::default(),
+            deleted_totals,
             vectors: Arc::default(),
         }
     }
@@ -380,7 +477,7 @@ impl IndexSnapshot {
     //     self.deleted.remove_from(&mut bitset);
     //     bitset
     // }
-        /// How many deleted documents have the field, and their total length in it.
+    /// How many deleted documents have the field, and their total length in it.
     fn deleted_totals(&self, xpath: XPathId) -> (u64, u64) {
         if self.deleted.is_empty() {
             return (0, 0);
@@ -395,7 +492,10 @@ impl IndexSnapshot {
                 .iter()
                 .filter_map(|doc_id| self.doc_len(doc_id, xpath))
                 .fold((0, 0), |(count, len), doc_len| {
-                    (count.saturating_add(1), len.saturating_add(u64::from(doc_len)))
+                    (
+                        count.saturating_add(1),
+                        len.saturating_add(u64::from(doc_len)),
+                    )
                 })
         })
     }
@@ -443,9 +543,9 @@ impl IndexSnapshot {
         keep: impl Fn(&str) -> bool,
     ) -> Vec<String> {
         let mut freq: HashMap<String, u32> = HashMap::new();
-         let mem: &dyn SearchReader = &*self.mem;
-        let sources = std::iter::once(mem)
-            .chain(self.segments.iter().map(|s| -> &dyn SearchReader { &**s }));
+        let mem: &dyn SearchReader = &*self.mem;
+        let sources =
+            std::iter::once(mem).chain(self.segments.iter().map(|s| -> &dyn SearchReader { &**s }));
         for source in sources {
             for (term, df) in source.prefix_terms(prefix, xpath) {
                 if keep(&term) {
@@ -490,13 +590,14 @@ impl IndexSnapshot {
         self.vectors = vectors;
         self
     }
+
     /// Vector files of the published segments.
     #[must_use]
     pub fn vectors(&self) -> &[SegmentVectors] {
         &self.vectors
     }
     #[must_use]
-    pub fn deleted(&self) -> &DeleteSet{
+    pub fn deleted(&self) -> &DeleteSet {
         &self.deleted
     }
 

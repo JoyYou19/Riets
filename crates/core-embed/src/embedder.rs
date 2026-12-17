@@ -103,10 +103,12 @@ impl Embedder {
         if let Some(lease) = self.try_lease()? {
             return Ok(lease);
         }
+
         let first = self
             .bulk
             .first()
             .ok_or_else(|| io::Error::other("embedding model has no instances"))?;
+
         Ok(EmbedLease {
             owner: self,
             model: lock_model(first),
@@ -289,6 +291,8 @@ fn truncate_chars(s: &str, max: usize) -> &str {
 fn normalize(vector: &mut [f32]) {
     let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
     if norm > 0.0 {
-        for x in vector.iter_mut() { *x /= norm; }
+        for x in vector.iter_mut() {
+            *x /= norm;
+        }
     }
 }

@@ -5,7 +5,8 @@ pub fn strip_markdown(input: &str) -> String {
     text.chars()
         .filter(|c| !matches!(c, '#' | '*' | '_' | '`' | '~' | '>'))
         .collect::<String>()
-        .trim().to_owned()
+        .trim()
+        .to_owned()
 }
 
 // "[text](url)" -> "text"

@@ -25,7 +25,7 @@ pub(crate) enum LeafKey {
     Prefix(String),
     Wildcard(String),
     Phrase(Vec<PhraseTerm>),
-    Exact(String),
+    // Exact(String),
 }
 
 /// What a fuzzy leaf expands: one word of the query and how far it may be changed.
@@ -148,7 +148,7 @@ impl CorpusStats {
     pub(crate) fn field(&self, xpath: XPathId) -> Option<FieldTotals> {
         self.fields.get(&xpath).copied()
     }
-    pub(crate) fn has_field(&self, xpath: XPathId) -> bool{
+    pub(crate) fn has_field(&self, xpath: XPathId) -> bool {
         self.fields.contains_key(&xpath)
     }
 
@@ -192,5 +192,4 @@ impl<S: SearchStats> SearchStats for ScoringStats<'_, S> {
     fn doc_range(&self) -> Option<(DocId, DocId)> {
         self.index.doc_range()
     }
-
-} 
+}

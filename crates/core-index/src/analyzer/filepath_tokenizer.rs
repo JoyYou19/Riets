@@ -140,6 +140,4 @@ mod tests {
             vec!["C:\\Users\\foo\\main.rs", "C", "Users", "foo", "main", "rs"]
         );
     }
-
-   
 }

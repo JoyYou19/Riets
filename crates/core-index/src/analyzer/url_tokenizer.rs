@@ -21,7 +21,6 @@ fn domain_of(url: &str) -> Option<(&str, usize)> {
     // (host.len() - host_after_at.len()) within it
     let host_start = scheme_end + (host.len() - host_after_at.len());
 
-   
     if host_after_at
         .get(..WWW_DOT.len())
         .is_some_and(|p| p.eq_ignore_ascii_case(WWW_DOT))
@@ -140,21 +139,21 @@ impl TokenStream for VecTokenStream {
         }
     }
 
- #[allow(
-    clippy::indexing_slicing,
-    reason = "trait contract: token() is only called after advance() returned true, so idx >= 1"
-)]
-fn token(&self) -> &Token {
-    &self.tokens[self.idx - 1]
-}
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "trait contract: token() is only called after advance() returned true, so idx >= 1"
+    )]
+    fn token(&self) -> &Token {
+        &self.tokens[self.idx - 1]
+    }
 
-#[allow(
-    clippy::indexing_slicing,
-    reason = "trait contract: token_mut() is only called after advance() returned true, so idx >= 1"
-)]
-fn token_mut(&mut self) -> &mut Token {
-    &mut self.tokens[self.idx - 1]
-}
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "trait contract: token_mut() is only called after advance() returned true, so idx >= 1"
+    )]
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.tokens[self.idx - 1]
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +213,4 @@ mod tests {
             Some(("example.co.uk", 12))
         );
     }
-
-    
 }

@@ -44,7 +44,6 @@ pub enum CorelamoError {
     Busy(String),
     #[error("failed: {0}")]
     FailedToEx(String),
-   
 }
 
 //INFO: helpers to get all needed info from an error to http response
@@ -66,7 +65,6 @@ impl CorelamoError {
             Self::DatabaseAlreadyRunning(_) => "database_already_started",
             Self::Busy(_) => "busy", //mosk janomaina
             Self::FailedToEx(_) => "execution_failed",
-          
         }
     }
 
@@ -87,7 +85,6 @@ impl CorelamoError {
             Self::DatabaseAlreadyRunning(_) => "Database Already Running",
             Self::Busy(_) => "Service Unavailable",
             Self::FailedToEx(_) => "Execution failed",
-          
         }
     }
 
@@ -108,7 +105,6 @@ impl CorelamoError {
             | Self::UnknownRole(msg)
             | Self::Busy(msg)
             | Self::FailedToEx(msg) => msg.clone(),
-           
         }
     }
 }
@@ -173,8 +169,6 @@ pub enum FailReason {
     Internal(String),
     #[error("invalid edge: {0}")]
     InvalidEdge(String),
-    
-   
 }
 
 impl FailReason {
@@ -188,19 +182,21 @@ impl FailReason {
             Self::NotFound => "not_found",
             Self::Internal { .. } => "internal_error",
             Self::InvalidField { .. } => "invalid_field",
-            Self::InvalidEdge(_) => "invalid_edge"
-            
+            Self::InvalidEdge(_) => "invalid_edge",
         }
     }
 
     #[must_use]
     pub const fn status(&self) -> u16 {
         match self {
-            Self::InvalidJson(_) | Self::MissingId { .. } | Self::InvalidField { .. } | Self::NoIdField| Self::InvalidEdge(_) => 400,
+            Self::InvalidJson(_)
+            | Self::MissingId { .. }
+            | Self::InvalidField { .. }
+            | Self::NoIdField
+            | Self::InvalidEdge(_) => 400,
             Self::DuplicatePrimaryId => 409,
             Self::NotFound => 404,
             Self::Internal { .. } => 500,
-          
         }
     }
 }

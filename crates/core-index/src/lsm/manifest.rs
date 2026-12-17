@@ -45,7 +45,9 @@ pub(super) fn remove_leftovers(root: &Path, live: &[PathBuf]) -> io::Result<Vec<
         let orphan = segment_id_of(name).is_some_and(|id| !live_ids.contains(&id));
         if Path::new(name)
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp")) || orphan {
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            || orphan
+        {
             fs::remove_file(entry.path())?;
             removed.push(entry.path());
         }
