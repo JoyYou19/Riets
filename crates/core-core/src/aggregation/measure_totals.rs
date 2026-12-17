@@ -51,7 +51,7 @@ fn percentile_of(values: &[f64], percent: f64) -> Option<f64> {
         .copied()
         .min_by(f64::total_cmp)
         .unwrap_or(lower);
-    Some(f64::mul_add((upper - lower), fraction, lower))
+    Some(f64::mul_add(upper - lower, fraction, lower))
 }
 /// A sum that keeps what f64 rounding drops (Kahan–Babuška / Neumaier), so a small value
 /// next to a huge one isn't lost, also when shards are merged.

@@ -13,7 +13,7 @@ use core_storage::document_store::StoredDocument;
 use moka::sync::Cache;
 use tokio::task;
 //how ofter a read starts over bacasue compaction deleted file
-const MAX_READ_RETRIES:u32=3;
+const MAX_READ_RETRIES: u32 = 3;
 pub struct SharedShardState {
     pub snapshot: SharedIndexSnapshot,
     pub docs: Cache<String, StoredDocument>,
@@ -61,7 +61,6 @@ impl SharedShardState {
         self.internal_to_external.shrink_to_fit();
     }
 
-   
     /// Several documents at once, in the order of `external_ids`; None = no such document.
     /// Cached ones come from the cache; every miss is read in one blocking task that opens each
     /// segment file once. Use this rather than many `get_document` calls: those open one file
@@ -112,7 +111,7 @@ impl SharedShardState {
     /// The documents found in the cache, and for the others their position in `external_ids`
     /// with the segment and offset to read. An id that doesn't exist is in neither.
 
-     #[timed(retrieve_opps)]
+    #[timed(retrieve_opps)]
     fn cached_documents(
         &self,
         external_ids: &[String],

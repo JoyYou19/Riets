@@ -503,8 +503,6 @@ impl BackupManager {
                     }
                 }
 
-             
-
                 info!(self.log, "restore: applied incremental backup"; "target" => %target_dir.display());
             }
         }

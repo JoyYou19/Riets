@@ -26,7 +26,6 @@ use crate::{GraphError, GraphRecord, GraphStore};
 const SNAPSHOT_MAGIC: &[u8; 8] = b"CLGRAPH1";
 /// Bump when the layout changes, and keep reading the older versions.
 const SNAPSHOT_FORMAT_VERSION: u32 = 1;
-
 const MAGIC_LENGTH: usize = 8;
 const VERSION_OFFSET: usize = MAGIC_LENGTH;
 const COVERED_SEGMENT_OFFSET: usize = VERSION_OFFSET + 4;

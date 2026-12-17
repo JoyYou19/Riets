@@ -119,7 +119,7 @@ pub(crate) async fn upsert_document_handler(
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
@@ -207,7 +207,7 @@ pub(crate) async fn replace_document_handler(
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
@@ -298,7 +298,7 @@ pub(crate) async fn partial_replace_handler(
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
@@ -373,7 +373,7 @@ pub(crate) async fn delete_document_handler(
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
@@ -443,7 +443,7 @@ pub(crate) async fn retrieve_handler(
     }
 
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }

@@ -30,7 +30,7 @@ pub(crate) async fn link_handler(
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
     };
     let command = match LinkCommand::parse(&body, ctx.format) {
@@ -77,7 +77,7 @@ pub(crate) async fn unlink_handler(
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
     };
     let command = match UnlinkCommand::parse(&body, ctx.format) {
@@ -124,7 +124,7 @@ pub(crate) async fn graph_edges_handler(
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
     };
     let command = match GraphEdgesCommand::parse(&body, ctx.format) {
@@ -162,7 +162,7 @@ pub(crate) async fn graph_traverse_handler(
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
     };
     let command = match GraphTraverseCommand::parse(&body, ctx.format) {
@@ -202,7 +202,7 @@ pub(crate) async fn graph_shortest_path_handler(
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
     };
     let command = match GraphShortestPathCommand::parse(&body, ctx.format) {

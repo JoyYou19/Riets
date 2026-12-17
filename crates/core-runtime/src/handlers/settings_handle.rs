@@ -54,7 +54,7 @@ pub(crate) async fn set_policy_handler(
         return HttpError::from_corelamo(&e, &ctx).into_response();
     }
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }

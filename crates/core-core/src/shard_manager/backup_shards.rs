@@ -122,7 +122,7 @@ impl ShardManager {
             Ok(_) => {}
             Err(_) => {
                 self.discard_failed_backup(&backup_id, &backup_root, &user)
-                    .await
+                    .await;
             }
         }
         backed_up
@@ -241,8 +241,10 @@ impl ShardManager {
 
     #[timed(restore)]
     pub fn try_start_restore(&self) -> Result<(), CorelamoError> {
-        if GraphJournal::resotre_is_comitted(&self.root){
-            return Err(CorelamoError::Busy("a restore was interrupted; restart the server to finish it".into()))
+        if GraphJournal::resotre_is_comitted(&self.root) {
+            return Err(CorelamoError::Busy(
+                "a restore was interrupted; restart the server to finish it".into(),
+            ));
         }
         if self.db_stats.backup_progress().is_running() {
             return Err(CorelamoError::Busy("backup in progress".into()));
@@ -312,7 +314,7 @@ impl ShardManager {
                 self.shards.len(),
                 failures.join("; ")
             )));
-        } 
+        }
         // 4. the graph: the backup's explicit edges become its snapshot
         if let Err(graph_error) = self.finish_graph_restore().await {
             return Err(CorelamoError::Internal(format!(

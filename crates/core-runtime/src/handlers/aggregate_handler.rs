@@ -26,7 +26,7 @@ pub(crate) async fn aggregate_handler(
         Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
     };
     let body = match require_body(body) {
-        Ok(b) => b.clone(),
+        Ok(b) => b,
         Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
     };
     let command = match AggregateCommand::parse(&body, ctx.format) {
