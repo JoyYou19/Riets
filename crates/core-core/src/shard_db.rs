@@ -34,6 +34,7 @@ use std::{
 
 use crate::{
     background_worker::{BackgroundConfig, BackgroundWorker},
+    graph_journal::GraphJournal,
     metrics::{BackgroundActivity, BackgroundStats, DatabaseMetrics, DbStats, ShardStatsHandle},
     options::DatabaseOptions,
     reindex::{CompletedShardReindex, REINDEX_COMPLETE, ReindexParams, ReindexTask},
@@ -202,16 +203,20 @@ impl ShardDb {
             })?;
 
         let log = logger::shard_logger(&root, &name);
-        match recover_interrupted_restore(&root) {
-            Ok(true) => warn!(log, "finished a restore interrupted by a crash"; "shard" => &name),
-            Ok(false) => {}
+        let restore_committed = GraphJournal::resotre_is_comitted(db_root.as_ref());
+        let finished_restore = match recover_interrupted_restore(&root, restore_committed) {
+            Ok(true) => {
+                warn!(log, "finished an interrupted restore"; "shard" => &name);
+                true
+            }
+            Ok(false) => false,
             Err(e) => {
                 return Err(CorelamoError::Internal(format!(
                     "finishing an interrupted restore in {}: {e}",
                     root.display()
                 )));
             }
-        }
+        };
         match recover_interrupted_reindex(&root) {
             Ok(Some(what)) => warn!(log, "{what}"; "shard" => &name),
             Ok(None) => {}
@@ -227,7 +232,13 @@ impl ShardDb {
             .map_err(|e| CorelamoError::Internal(format!("failed to open WAL: {e}")))?;
         let backup_dir = db_root.as_ref().join("backups");
         fs::create_dir_all(&backup_dir)?;
-        let backup = BackupManager::new(backup_dir, name.clone(), 0, 0, log.clone());
+        let mut backup = BackupManager::new(backup_dir, name.clone(), 0, 0, log.clone());
+        if finished_restore {
+            // the saved backup position belongs to the data that was replaced
+            backup
+                .require_full_backup()
+                .map_err(|e| CorelamoError::Internal(e.to_string()))?;
+        }
 
         let doc_cache_budget = options.doc_cache_budget_bytes(shard_count);
         Ok(Self {
@@ -1530,6 +1541,10 @@ impl ShardDb {
             drop(fs::remove_dir_all(&staging));
             return Err(CorelamoError::Internal(e.to_string()));
         }
+        if let Err(e) = sync_tree(&staging).and_then(|()| sync_dir(&self.root)) {
+            drop(fs::remove_dir_all(&staging));
+            return Err(CorelamoError::Internal(format!("restore: {e}")));
+        }
         Ok(())
     }
 
@@ -1860,11 +1875,8 @@ fn swap_in_restore(root: &Path) -> io::Result<()> {
     let staging = root.join(RESTORE_STAGING);
     let old = root.join(RESTORE_OLD);
     if !old.exists() {
-        for dir in RESTORE_DATA_DIRS {
-            sync_tree(&staging.join(dir))?;
-        }
         fs::create_dir(&old)?;
-        File::open(root)?.sync_all()?;
+        sync_dir(root)?;
     }
     for dir in RESTORE_DATA_DIRS {
         let prepared = staging.join(dir);
@@ -1897,14 +1909,21 @@ fn finish_restore_swap(root: &Path) -> io::Result<()> {
     File::open(root)?.sync_all()
 }
 
-fn recover_interrupted_restore(root: &Path) -> io::Result<bool> {
-    if root.join(RESTORE_OLD).exists() {
+fn recover_interrupted_restore(root: &Path, restore_committed: bool) -> io::Result<bool> {
+    let staging = root.join(RESTORE_STAGING);
+    let swap_started = root.join(RESTORE_OLD).exists();
+    // a finished swap has moved these folders out, so an empty staging folder doesn't count
+    let swap_pending = restore_committed
+        && RESTORE_DATA_DIRS
+            .iter()
+            .all(|dir| staging.join(dir).exists());
+    if swap_started || swap_pending {
         swap_in_restore(root)?;
         remove_dir_if_exists(&root.join("wal"))?;
         finish_restore_swap(root)?;
         return Ok(true);
     }
-    remove_dir_if_exists(&root.join(RESTORE_STAGING))?;
+    remove_dir_if_exists(&staging)?;
     Ok(false)
 }
 fn recover_interrupted_reindex(root: &Path) -> io::Result<Option<&'static str>> {

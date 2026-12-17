@@ -187,6 +187,7 @@ impl ShardManager {
         let all_fields = AllFields::load(&root)?;
         let synonyms = Arc::new(synonym_registry.open_database(&root)?);
         let shards_started_by_workers = options.bootable && manual_load;
+        let finishing_restore = GraphJournal::resotre_is_comitted(&root);
         //TODO: sitaa jobnutaa hujna nenotiek paraleeli, tapec start_database it leens
         for (i, shard_path) in shard_paths.iter().enumerate() {
             let db = ShardDb::load(
@@ -234,6 +235,10 @@ impl ShardManager {
         };
         if shards_started_by_workers {
             manager.rebuild_graph_now()?;
+            // an incremental backup holds only documents, so its index has to be rebuilt
+            if finishing_restore && let Err(e) = manager.reindex() {
+                slog::error!(slog_scope::logger(), "reindex after a restore failed"; "error" => %e);
+            }
         }
         Ok(manager)
     }
@@ -242,6 +247,11 @@ impl ShardManager {
 
     #[timed(database_lifecycle)]
     pub async fn start(&self) -> Result<(), CorelamoError> {
+        if GraphJournal::resotre_is_comitted(&self.root) {
+            return Err(CorelamoError::Busy(
+                "a restore was interrupted; restart the server to finish it".into(),
+            ));
+        }
         let policy = IndexPolicy::load(&self.root)?;
         let options = DatabaseOptions::load_from_file(&self.root)?;
 

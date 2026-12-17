@@ -401,30 +401,7 @@ impl BackupManager {
             }
         }
     }
-    #[timed(backup)]
-    fn delete_incremental_chain(&self, from_id: &str) {
-        let mut current_id = from_id.to_owned();
-        while let Ok(manifest) = self.load_manifest(&current_id) {
-            match manifest.backup_type {
-                BackupType::Full => {
-                    break;
-                }
-                BackupType::Incremental => {
-                    let path = self.shard_backup_path(&current_id);
-                    if let Err(e) = fs::remove_dir_all(&path) {
-                        error!(
-                            self.log,
-                            "failed to delete old incremental {current_id}: {e}"
-                        );
-                    }
-                    let Some(parent_id) = manifest.parent_backup_id else {
-                        break;
-                    };
-                    current_id = parent_id;
-                }
-            }
-        }
-    }
+   
     #[timed(backup)]
     fn load_manifest(&self, backup_id: &str) -> Result<BackupManifest, BackupError> {
         let path = self.shard_backup_path(backup_id).join("manifest.json");
