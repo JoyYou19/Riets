@@ -241,7 +241,7 @@ impl ShardManager {
 
     #[timed(restore)]
     pub fn try_start_restore(&self) -> Result<(), CorelamoError> {
-        if GraphJournal::resotre_is_comitted(&self.root) {
+        if GraphJournal::restore_is_comitted(&self.root) {
             return Err(CorelamoError::Busy(
                 "a restore was interrupted; restart the server to finish it".into(),
             ));

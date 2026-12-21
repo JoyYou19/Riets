@@ -13,6 +13,7 @@ use slog::{error, info};
 pub(crate) struct LoadedDatabases {
     pub(crate) live: HashMap<String, ShardManager>,
     pub(crate) needs_repair: Vec<(String, PathBuf, String)>, // name, directory, load error
+    pub(crate) not_loaded: Vec<(PathBuf, String)>,
 }
 
 #[timed(database_lifecycle)]
@@ -20,6 +21,7 @@ pub(crate) fn load_saved_shard_managers(databases_dir: &Path) -> io::Result<Load
     let mut loaded = LoadedDatabases {
         live: HashMap::new(),
         needs_repair: Vec::new(),
+        not_loaded: Vec::new(),
     };
     let log = slog_scope::logger();
 
@@ -35,6 +37,17 @@ pub(crate) fn load_saved_shard_managers(databases_dir: &Path) -> io::Result<Load
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
+        let normalized_name = normalize_db_name(&name);
+        if name != normalized_name || validate_db_name(&normalized_name).is_err() {
+            loaded.not_loaded.push((
+                path,
+                format!(
+                    "folder name '{name}' is not a valid database name; \
+             rename the folder to '{normalized_name}' (lowercase, a-z 0-9 - _) and restart"
+                ),
+            ));
+            continue;
+        }
 
         let registry = crate::corelamo_settings::synonym_registry();
         match ShardManager::load(

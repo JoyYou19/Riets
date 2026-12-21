@@ -9,7 +9,11 @@ use crate::{
         Analyzer,
         analyzer_config::{AnalyzerConfig, CharFilter},
         text_analyzer::AnalyzerSet,
-    }, datetimes::validate_date_format, numeric_values::{parse_float, parse_integer}, types::XPathId, write_atomically,
+    },
+    datetimes::validate_date_format,
+    numeric_values::{parse_float, parse_integer},
+    types::XPathId,
+    write_atomically,
 };
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_timing::timed;
@@ -721,20 +725,30 @@ impl IndexPolicy {
     }
 
     #[timed(database_lifecycle)]
-    pub fn load(root: impl AsRef<Path>) -> io::Result<Self> {
+    #[timed(database_lifecycle)]
+    pub fn load(root: impl AsRef<Path>) -> io::Result<(Self, Option<String>)> {
         let root = root.as_ref();
         let contents = fs::read_to_string(Self::policy_path(root))?;
         let mut policy: Self = serde_json::from_str(&contents)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         policy.validate()?;
         policy.resolve(root)?;
-        write_atomically(&root.join(Self::BACKUP_FILE_NAME), contents.as_bytes())?;
-        policy.write_full(root)?; // keep policy.json.full in sync
-        Ok(policy)
+
+        let copy_problem =
+            write_atomically(&root.join(Self::BACKUP_FILE_NAME), contents.as_bytes())
+                .and_then(|()| policy.write_full(root))
+                .err()
+                .map(|e| {
+                    format!(
+                        "could not refresh the policy copies in {}: {e}",
+                        root.display()
+                    )
+                });
+        Ok((policy, copy_problem))
     }
-    pub fn read_and_validate(policy_file_path: &Path) -> io::Result<Self>{
-        let contents= fs::read_to_string(policy_file_path)?;
-        let policy :Self = serde_json::from_str(&contents)
+    pub fn read_and_validate(policy_file_path: &Path) -> io::Result<Self> {
+        let contents = fs::read_to_string(policy_file_path)?;
+        let policy: Self = serde_json::from_str(&contents)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         policy.validate()?;
         Ok(policy)

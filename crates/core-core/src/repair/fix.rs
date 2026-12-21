@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use core_index::document::IndexPolicy;
+use core_index::document::all_fields::AllFields;
 use crate::repair::check::{Problem, check_database, shard_directories};
 use crate::DatabaseOptions;
 
@@ -13,6 +14,7 @@ pub fn repair_database_files(database_root: &Path) -> Result<Vec<RepairAction>, 
     let mut actions = Vec::new();
     repair_policy(database_root, &mut actions)?;
     repair_config(database_root, &mut actions)?;
+    repair_all_fields(database_root, &mut actions)?;
     Ok(actions)
 }
 
@@ -41,6 +43,20 @@ fn repair_config(database_root: &Path, actions: &mut Vec<RepairAction>) -> Resul
         .save_to_file(database_root)
         .map_err(|e| format!("writing default config.toml: {e}"))?;
     actions.push(RepairAction("replaced config.toml with defaults".to_owned()));
+    Ok(())
+}
+fn repair_all_fields(database_root: &Path, actions: &mut Vec<RepairAction>) -> Result<(), String> {
+    if AllFields::load(database_root).is_ok() {
+        return Ok(());
+    }
+    keep_broken_copy(&database_root.join(AllFields::FILE_NAME), actions)?;
+    AllFields::new()
+        .save(database_root)
+        .map_err(|e| format!("writing an empty all_fields.json: {e}"))?;
+    actions.push(RepairAction(
+        "replaced all_fields.json with an empty list; it fills again as documents are inserted"
+            .to_owned(),
+    ));
     Ok(())
 }
 

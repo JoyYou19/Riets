@@ -77,6 +77,7 @@ impl ShardManager {
             .search
             .validate()
             .map_err(CorelamoError::InvalidData)?;
+        options.validate().map_err(CorelamoError::InvalidData)?;
 
         let applied = self
             .on_every_shard(|_, shard| {
