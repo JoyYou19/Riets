@@ -404,7 +404,9 @@ async fn run() -> io::Result<()> {
             error!(log, "database not registered at boot"; "db" => %database_name, "error" => %e);
         }
     }
-
+    for (folder, reason) in &loaded_databases.not_loaded {
+        error!(log, "database folder not loaded"; "folder" => %folder.display(), "reason" => %reason);
+    }
     let users_dir = root_path.join("users");
     std::fs::create_dir_all(&users_dir)?;
     let store_root = users_dir.join("documents");

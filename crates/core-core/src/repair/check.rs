@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use core_index::document::IndexPolicy;
+use core_index::document::all_fields::AllFields;
 use core_index::lsm::index_check::{IndexProblem, check_index};
 
 pub enum Problem {
@@ -19,13 +20,14 @@ pub enum Problem {
     },
     DocumentsMissing {
         shard: PathBuf,
-    }, // never repaired: restore from backup
+    },
+    NoShards,
 }
 
 impl Problem {
     /// Whether repair may fix it. Document problems never are.
     pub const fn repairable(&self) -> bool {
-        !matches!(self, Self::DocumentsMissing { .. })
+        !matches!(self, Self::DocumentsMissing { .. } | Self::NoShards)
     }
     pub fn describe(&self) -> String {
         match self {
@@ -52,6 +54,9 @@ impl Problem {
                     shard.display()
                 )
             }
+            Self::NoShards => {
+                "no shard directories: delete the database and create it again".to_owned()
+            }
         }
     }
 }
@@ -71,8 +76,16 @@ pub fn check_database(database_root: &Path) -> Vec<Problem> {
     if let Err(e) = crate::DatabaseOptions::load_from_file(database_root) {
         problems.push(Problem::ConfigBroken(e.to_string()));
     }
+    if let Err(e) = AllFields::load(database_root) {
+        problems.push(Problem::AllFieldsBroken(e.to_string()));
+    }
 
-    for shard_root in shard_directories(database_root) {
+    let shard_roots = shard_directories(database_root);
+    if shard_roots.is_empty() {
+        problems.push(Problem::NoShards);
+        return problems;
+    }
+    for shard_root in shard_roots {
         check_shard(&shard_root, &mut problems);
     }
     problems

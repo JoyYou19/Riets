@@ -205,7 +205,7 @@ impl GraphJournal {
         fs::rename(self.restore_prepared_path(), self.restore_committed_path())?;
         sync_folder(&self.folder)
     }
-    pub fn resotre_is_comitted(database_root: &Path) -> bool {
+    pub fn restore_is_comitted(database_root: &Path) -> bool {
         database_root
             .join(GRAPH_FOLDER_NAME)
             .join(RESTORE_COMMITTED_FILE_NAME)
