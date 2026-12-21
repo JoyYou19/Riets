@@ -9,11 +9,7 @@ use crate::{
         Analyzer,
         analyzer_config::{AnalyzerConfig, CharFilter},
         text_analyzer::AnalyzerSet,
-    },
-    datetimes::validate_date_format,
-    numeric_values::{parse_float, parse_integer},
-    types::XPathId,
-    write_atomically,
+    }, datetimes::validate_date_format, numeric_values::{parse_float, parse_integer}, types::XPathId, write_atomically,
 };
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_timing::timed;
@@ -459,6 +455,7 @@ impl IndexPolicy {
     pub const POLICY_FILE_NAME: &'static str = "policy.json";
     pub const FULL_FILE_NAME: &'static str = "policy.json.full";
     pub const REGISTRY_FILE_NAME: &'static str = "xpath_registry.json";
+    pub const BACKUP_FILE_NAME: &'static str = "policy.json.bak";
 
     fn policy_path(root: &Path) -> PathBuf {
         root.join(Self::POLICY_FILE_NAME)
@@ -731,7 +728,15 @@ impl IndexPolicy {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         policy.validate()?;
         policy.resolve(root)?;
+        write_atomically(&root.join(Self::BACKUP_FILE_NAME), contents.as_bytes())?;
         policy.write_full(root)?; // keep policy.json.full in sync
+        Ok(policy)
+    }
+    pub fn read_and_validate(policy_file_path: &Path) -> io::Result<Self>{
+        let contents= fs::read_to_string(policy_file_path)?;
+        let policy :Self = serde_json::from_str(&contents)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        policy.validate()?;
         Ok(policy)
     }
 

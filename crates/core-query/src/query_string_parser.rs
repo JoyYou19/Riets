@@ -37,11 +37,14 @@ fn classify_word(word: &str, default: fn(Vec<Query>) -> Query, wildcard_enabled:
     }
 }
 
-// laikam pareizi pedejais simbols var but ? jo "a nu ko tu man izdarisi?"
+
 fn has_wildcard(word: &str) -> bool {
-    let mut chars = word.chars();
-    chars.next_back(); // the last character never makes a word a wildcard
-    chars.any(|c| matches!(c, '*' | '?' | '['))
+    let without_punctuation = word.trim_end_matches(|character: char| {
+        !character.is_alphanumeric() && !matches!(character, '*' | ']')
+    });
+    let mut characters = without_punctuation.chars();
+    characters.next_back(); // the last character never makes a word a wildcard
+    characters.any(|character| matches!(character, '*' | '?' | '['))
 }
 
 //INFO: after string->ast we still need to analyze each word

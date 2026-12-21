@@ -35,6 +35,7 @@ pub fn default_policy() -> PolicyStore {
             Permission::StartDB,
             Permission::StopDB,
             Permission::RestartDB,
+            Permission::RepairDatabase,
             //config/policy
             Permission::GetPolicy,
             Permission::SetPolicy,
@@ -67,6 +68,7 @@ pub fn default_policy() -> PolicyStore {
             Permission::Status,
             Permission::CreateDatabase,
             Permission::DeleteDatabase,
+            Permission::RepairDatabase,
             Permission::ListDatabases,
             Permission::RenameDatabase,
             Permission::StartDB,

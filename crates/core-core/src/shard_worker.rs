@@ -575,12 +575,31 @@ impl ShardHandle {
             let mut doc_ids: Vec<DocId> = Vec::new();
             for field in sort_fields {
                 let descending = matches!(field.order, SortOrderRequest::Desc);
-                doc_ids.extend(
-                    snapshot
-                        .numeric_top(field.xpath, window, descending)
-                        .into_iter()
-                        .map(|(doc_id, _)| doc_id),
-                );
+                let Some(filter) = prepared.filter.as_deref() else {
+                    doc_ids.extend(
+                        snapshot
+                            .numeric_top(field.xpath, window, descending)
+                            .into_iter()
+                            .map(|(doc_id, _)| doc_id),
+                    );
+                    continue;
+                };
+                let mut allowed_values: Vec<(NumericValue, DocId)> = Vec::new();
+                snapshot.for_each_doc_value(field.xpath, &mut |doc_id, value| {
+                    if filter.contains(doc_id) {
+                        allowed_values.push((value, doc_id));
+                    }
+                });
+                allowed_values.sort_unstable();
+                if descending {
+                    allowed_values.reverse();
+                }
+                allowed_values.truncate(window);
+                // documents without a value come last, so they matter only when there's room left
+                if allowed_values.len() < window {
+                    doc_ids.extend(filter.iter().take(window + allowed_values.len()));
+                }
+                doc_ids.extend(allowed_values.into_iter().map(|(_, doc_id)| doc_id));
             }
 
             doc_ids.sort_unstable();
