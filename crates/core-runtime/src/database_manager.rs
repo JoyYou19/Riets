@@ -17,11 +17,13 @@ pub(crate) enum SlotState {
     Live,
     Deleting,
     Renaming,
+    NeedsRepair,
 }
 
 struct Inner {
     state: SlotState,
     manager: Option<Arc<ShardManager>>,
+    load_error: Option<String>,
 }
 
 pub(crate) struct DbSlot(pub String, pub PathBuf, RwLock<Inner>, pub Arc<Gate<()>>);
@@ -36,7 +38,11 @@ impl DbSlot {
         Self(
             name,
             dir,
-            RwLock::new(Inner { state, manager }),
+            RwLock::new(Inner {
+                state,
+                manager,
+                load_error: None,
+            }),
             Arc::new(Gate::new(())),
         )
     }
@@ -45,6 +51,20 @@ impl DbSlot {
         Self::with_state(name, dir, SlotState::Live, Some(manager))
     }
 
+    pub(crate) fn needs_repair(name: String, dir: PathBuf, load_error: String) -> Self {
+        let slot = Self::with_state(name, dir, SlotState::NeedsRepair, None);
+        slot.inner_write().load_error = Some(load_error);
+        slot
+    }
+    pub(crate) fn set_needs_repair(&self, load_error: String) {
+        let mut inner = self.inner_write();
+        inner.manager = None;
+        inner.state = SlotState::NeedsRepair;
+        inner.load_error = Some(load_error);
+    }
+    pub(crate) fn load_error(&self) -> Option<String> {
+        self.inner_read().load_error.clone()
+    }
     pub(crate) fn state(&self) -> SlotState {
         self.inner_read().state
     }
@@ -78,6 +98,11 @@ impl DbSlot {
                 "database '{}' is being renamed",
                 self.0
             ))),
+            SlotState::NeedsRepair => Err(CorelamoError::Conflict(format!(
+                "database '{}' failed to load and needs repair:{}",
+                self.0,
+                inner.load_error.as_deref().unwrap_or("unknown error")
+            ))),
         }
     }
 
@@ -85,6 +110,7 @@ impl DbSlot {
         let mut inner = self.inner_write();
         inner.manager = Some(manager);
         inner.state = SlotState::Live;
+        inner.load_error = None;
     }
 
     pub(crate) fn set_state(&self, state: SlotState) {

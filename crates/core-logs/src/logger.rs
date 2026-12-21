@@ -252,8 +252,8 @@ pub fn remove_logs(dir: &Path) -> io::Result<()> {
     };
     for entry in entries {
         let path = entry?.path();
-        if path.is_file() && path.extension().is_some_and(|e| e == "log") {
-            fs::remove_file(&path)?;
+        if path.is_file() && path.extension().is_some_and(|extension| extension == "log") {
+            OpenOptions::new().write(true).open(&path)?.set_len(0)?;
         }
     }
     Ok(())

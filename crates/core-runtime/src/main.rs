@@ -35,7 +35,7 @@ use tokio::{
 
 use crate::{
     database_helpers::{normalize_db_name, sweep_trash},
-    database_manager::{Databases, DbSlot},
+    database_manager::{Databases, DbSlot, SlotState},
 };
 
 mod corelamo_settings;
@@ -374,22 +374,34 @@ async fn run() -> io::Result<()> {
     //clear all directories that somehow didnt get deleted before restart
     sweep_trash(&databases_dir);
 
-    let databases =
-        database_helpers::load_saved_shard_managers(&databases_dir).inspect_err(|e| {
+    let loaded_databases = database_helpers::load_saved_shard_managers(&databases_dir)
+        .inspect_err(|e| {
             error!(log, "error loading databases"; "error" => %e);
         })?;
 
-    info!(log,"found and loaded database(s) in total"; "databases"=>%databases.len());
+    info!(log, "loaded databases";
+    "live" => loaded_databases.live.len(),
+    "needs_repair" => loaded_databases.needs_repair.len());
 
     let databases_registry = Databases::new(databases_dir.clone());
-    for (db_name, manager) in databases {
-        let db_name = normalize_db_name(&db_name);
-        let dir = manager.root().to_path_buf();
+
+    for (database_name, manager) in loaded_databases.live {
+        let database_name = normalize_db_name(&database_name);
+        let database_directory = manager.root().to_path_buf();
         let manager = Arc::new(manager);
         manager.start_backup_scheduler();
-        let slot = DbSlot::live(db_name.clone(), dir, manager);
+        let slot = DbSlot::live(database_name.clone(), database_directory, manager);
         if let Err(e) = databases_registry.insert(Arc::new(slot)) {
-            error!(log, "database not registered at boot"; "db" => %db_name, "error" => %e);
+            error!(log, "database not registered at boot"; "db" => %database_name, "error" => %e);
+        }
+    }
+
+    for (database_name, database_directory, load_error) in loaded_databases.needs_repair {
+        let database_name = normalize_db_name(&database_name);
+        warn!(log, "database needs repair"; "db" => %database_name, "error" => %load_error);
+        let slot = DbSlot::needs_repair(database_name.clone(), database_directory, load_error);
+        if let Err(e) = databases_registry.insert(Arc::new(slot)) {
+            error!(log, "database not registered at boot"; "db" => %database_name, "error" => %e);
         }
     }
 
@@ -427,10 +439,10 @@ async fn run() -> io::Result<()> {
     let state_for_shutdown = state.clone();
 
     //login
-   let public_routes = Router::new()
-    .route("/api/login", post(handlers::login_handler))
-    // anyone can reach these without an account, and a login is only a name and a password
-    .layer(DefaultBodyLimit::max(64 * 1024));
+    let public_routes = Router::new()
+        .route("/api/login", post(handlers::login_handler))
+        // anyone can reach these without an account, and a login is only a name and a password
+        .layer(DefaultBodyLimit::max(64 * 1024));
     //pec login
     //god forbid someone breaks this
     let protected_routes = Router::new()
@@ -629,6 +641,14 @@ async fn run() -> io::Result<()> {
         .route(
             "/api/databases/{db_name}/graph/verify",
             post(handlers::graph_verify_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/check-database",
+            get(handlers::check_database_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/repair-database",
+            post(handlers::repair_database_handler),
         );
     let protected_routes = if enable_auth {
         protected_routes.layer(from_fn_with_state(
@@ -725,7 +745,11 @@ async fn run() -> io::Result<()> {
     let shutdown = tokio::task::spawn_blocking(move || {
         for slot in shutdown_databases.list() {
             let Ok(manager) = slot.manager() else {
-                info!(shutdown_log, "skipping transient database at shutdown"; "db" => %slot.0);
+                if slot.state() == SlotState::NeedsRepair {
+                    info!(shutdown_log, "database needs repair, nothing to shut down"; "db" => %slot.0);
+                } else {
+                    info!(shutdown_log, "skipping transient database at shutdown"; "db" => %slot.0);
+                }
                 continue;
             };
             info!(shutdown_log, "shutting down database ..."; "database" => %slot.0);

@@ -10,16 +10,22 @@ use core_timing::timed;
 use simd_json::{OwnedValue, StaticNode, json, owned::Object};
 use slog::{error, info};
 
+pub(crate) struct LoadedDatabases {
+    pub(crate) live: HashMap<String, ShardManager>,
+    pub(crate) needs_repair: Vec<(String, PathBuf, String)>, // name, directory, load error
+}
+
 #[timed(database_lifecycle)]
-pub(crate) fn load_saved_shard_managers(
-    databases_dir: &Path,
-) -> io::Result<HashMap<String, ShardManager>> {
-    let mut databases = HashMap::new();
+pub(crate) fn load_saved_shard_managers(databases_dir: &Path) -> io::Result<LoadedDatabases> {
+    let mut loaded = LoadedDatabases {
+        live: HashMap::new(),
+        needs_repair: Vec::new(),
+    };
     let log = slog_scope::logger();
 
     if !databases_dir.exists() {
         std::fs::create_dir_all(databases_dir)?;
-        return Ok(databases);
+        return Ok(loaded);
     }
 
     for entry in std::fs::read_dir(databases_dir)? {
@@ -31,23 +37,23 @@ pub(crate) fn load_saved_shard_managers(
         let name = entry.file_name().to_string_lossy().to_string();
 
         let registry = crate::corelamo_settings::synonym_registry();
-        let manager = match ShardManager::load(
-            path,
+        match ShardManager::load(
+            path.clone(),
             true,
             registry,
             crate::corelamo_settings::model_registry(),
         ) {
-            Ok(mgr) => mgr,
-            Err(e) => {
-                error!(log,"database failed to load";"name"=>%name,"error"=>%e);
-                continue;
+            Ok(manager) => {
+                loaded.live.insert(name, manager);
             }
-        };
-
-        databases.insert(name, manager);
+            Err(e) => {
+                error!(log, "database failed to load"; "name" => %name, "error" => %e);
+                loaded.needs_repair.push((name, path, e.to_string()));
+            }
+        }
     }
 
-    Ok(databases)
+    Ok(loaded)
 }
 
 pub(crate) fn validate_db_name(name: &str) -> Result<(), CorelamoError> {
