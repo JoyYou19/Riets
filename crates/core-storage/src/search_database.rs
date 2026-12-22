@@ -96,6 +96,7 @@ pub struct IndexPipeline<'a, S: DocumentStore> {
     seen: HashSet<String>,
 }
 const MIN_INDEX_BATCH: usize = 4096;
+pub const CHECKPOINT_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 //search max time
 const RETIRE_AFTER: Duration = Duration::from_secs(10);
 ///nezinu mosk vairak mosk mazak jauztaisa
@@ -541,6 +542,8 @@ impl<S: DocumentStore> SearchDatabase<S> {
         let in_flight = &mut self.index_in_flight;
 
         let mut current: Vec<IndexedDocument> = Vec::with_capacity(batch_size);
+        let mut current_source_bytes = 0u64;
+        let mut pending_flushes: VecDeque<PendingAck> = VecDeque::new();
         store.for_each_document(
             &mut (|doc| {
                 if progress.is_cancelled() {
@@ -556,9 +559,18 @@ impl<S: DocumentStore> SearchDatabase<S> {
                     }
                 };
                 current.push(index_document(doc.internal_id, &node, policy, allocator));
-                if current.len() >= batch_size {
-                    let batch = std::mem::replace(&mut current, Vec::with_capacity(batch_size));
+                current_source_bytes += doc.source.len() as u64;
+                if current.len() >= batch_size || current_source_bytes >= CHECKPOINT_SOURCE_BYTES {
+                    let batch = std::mem::take(&mut current);
+                    current_source_bytes = 0;
                     send_reindex_batch(worker, analyzer, batch, in_flight, progress)?;
+                    // one segment being written and one queued keeps the writer busy
+                    while pending_flushes.len() > 1 {
+                        if let Some(oldest_flush) = pending_flushes.pop_front() {
+                            oldest_flush.wait()?;
+                        }
+                    }
+                    pending_flushes.push_back(worker.flush()?);
                 }
                 Ok(())
             }),

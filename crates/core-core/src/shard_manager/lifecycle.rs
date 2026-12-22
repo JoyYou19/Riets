@@ -44,8 +44,9 @@ impl ShardManager {
 
         let shards_dir = root.join("shards");
         options.validate().map_err(CorelamoError::InvalidData)?;
-        options.save_to_file(&root)?;
+
         fs::create_dir_all(&shards_dir)?;
+        options.save_to_file(&root)?;
 
         //single policy and config
         let mut policy = IndexPolicy::default_document();
