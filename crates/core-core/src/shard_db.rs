@@ -47,14 +47,9 @@ use core_storage::{
     binary_store::{
         BinaryDocumentStore, CompletedSegmentCompaction, DEFAULT_SEGMENT_SIZE,
         SegmentCompactionJob, StoreSnapshot, save_maps,
-    },
-    document_store::{DocumentStore, StoredDocument},
-    json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node},
-    search_database::{
-        DeleteReport, DocumentInput, FlushTicket, IndexMode, InsertReport, ReplaceReport,
-        SearchDatabase,
-    },
-    wal::{MAX_ENTRY_SIZE, SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
+    }, document_store::{DocumentStore, StoredDocument}, json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node}, search_database::{
+        CHECKPOINT_SOURCE_BYTES, DeleteReport, DocumentInput, FlushTicket, IndexMode, InsertReport, ReplaceReport, SearchDatabase,
+    }, wal::{MAX_ENTRY_SIZE, SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
 };
 
 use crate::embed::EmbeddingJob;
@@ -75,6 +70,7 @@ pub struct DatabaseStats {
 }
 //has it been quiet long enough to flush
 pub(crate) const IDLE_FLUSH_AFTER: Duration = Duration::from_secs(2);
+
 const RESTORE_STAGING: &str = "restore.new";
 const RESTORE_OLD: &str = "restore.old";
 const RESTORE_DATA_DIRS: [&str; 2] = ["index", "documents"];
@@ -94,6 +90,7 @@ pub struct ShardDb {
     shared: Arc<SharedShardState>,
     backup: BackupManager,
     pending: u32,
+    pending_source_bytes: u64,
     last_write: Instant,
     failed: bool,
     pending_checkpoints: VecDeque<PendingCheckpoint>,
@@ -163,6 +160,7 @@ impl ShardDb {
             root,
             backup,
             pending: 0,
+            pending_source_bytes: 0,
             last_write: Instant::now(),
             failed: false,
             pending_checkpoints: VecDeque::new(),
@@ -256,6 +254,7 @@ impl ShardDb {
             wal,
             generation: 0,
             pending: 0,
+            pending_source_bytes: 0,
             backup,
             last_write: Instant::now(),
             failed: false,
@@ -798,8 +797,7 @@ impl ShardDb {
             };
             wal_touched = true;
             self.wal_append_encoded(&encoded)?;
-            self.pending += count as u32;
-            let should_checkpoint = self.pending >= (batch_size as u32);
+            let should_checkpoint = self.record_pending_write(count, total_bytes);
             let db = self
                 .db_mut()
                 .map_err(|e| CorelamoError::Internal(e.to_string()))?;
@@ -914,9 +912,7 @@ impl ShardDb {
         self.wal_append_record(&WalRecordRef::Delete(&ids))
             .map_err(|e| CorelamoError::Internal(format!("wal append failed: {e}")))?;
 
-        self.pending += count as u32;
-        let batch_size = self.options.runtime.indexing_batch_size;
-        let should_checkpoint = self.pending >= (batch_size as u32);
+        let should_checkpoint = self.record_pending_write(count, 0);
 
         let applied = {
             let db = self
@@ -1151,9 +1147,8 @@ impl ShardDb {
         // 2. WAL (fsync) only what will be applied
         let docs: Vec<WalDocumentRef<'_>> = inputs.iter().map(WalDocumentRef::from).collect();
         self.wal_append_record(&WalRecordRef::Replace(&docs))?;
-        self.pending += inputs.len() as u32;
-        let batch_size = self.options.runtime.indexing_batch_size;
-        let should_checkpoint = self.pending >= (batch_size as u32);
+        let source_bytes: u64 = inputs.iter().map(|input| input.source.len() as u64).sum();
+        let should_checkpoint = self.record_pending_write(inputs.len(), source_bytes);
 
         let ids: Vec<String> = inputs.iter().map(|i| i.external_id.clone()).collect();
         let applied = self
@@ -1288,9 +1283,8 @@ impl ShardDb {
 
         let docs: Vec<WalDocumentRef<'_>> = inputs.iter().map(WalDocumentRef::from).collect();
         self.wal_append_record(&WalRecordRef::Upsert(&docs))?;
-        self.pending += inputs.len() as u32;
-        let batch_size = self.options.runtime.indexing_batch_size;
-        let should_checkpoint = self.pending >= (batch_size as u32);
+        let source_bytes: u64 = inputs.iter().map(|input| input.source.len() as u64).sum();
+        let should_checkpoint = self.record_pending_write(inputs.len(), source_bytes);
 
         let ids: Vec<String> = inputs.iter().map(|i| i.external_id.clone()).collect();
         let applied = self
@@ -1682,6 +1676,7 @@ impl ShardDb {
             Ok(checkpoint) => {
                 self.pending_checkpoints.push_back(checkpoint);
                 self.pending = 0;
+                self.pending_source_bytes = 0;
                 Ok(())
             }
             Err(e) => {
@@ -1689,6 +1684,15 @@ impl ShardDb {
                 Err(e) // WAL stays intact; restart replays it
             }
         }
+    }
+    fn record_pending_write(&mut self, document_count: usize, source_bytes: u64) -> bool {
+        self.pending = self
+            .pending
+            .saturating_add(u32::try_from(document_count).unwrap_or(u32::MAX));
+        self.pending_source_bytes = self.pending_source_bytes.saturating_add(source_bytes);
+        let document_limit = self.options.runtime.indexing_batch_size;
+        usize::try_from(self.pending).unwrap_or(usize::MAX) >= document_limit
+            || self.pending_source_bytes >= CHECKPOINT_SOURCE_BYTES
     }
 
     /// Finishes the checkpoints whose flush is done, without waiting.
