@@ -1,4 +1,8 @@
-use std::{fmt::{self, Formatter}, fs, io, path::{Path, PathBuf}};
+use std::{
+    fmt::{self, Formatter},
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use crate::disk::reader::DiskSegment;
 use crate::lsm::{deletes, manifest};
@@ -12,18 +16,22 @@ pub enum IndexProblem {
 }
 impl fmt::Display for IndexProblem {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        match self{
+        match self {
             Self::IndexIsNotADirectory => write!(formatter, "index path is not a directory"),
             Self::ManifestUnreadable(error) => write!(formatter, "manifest unreadable: {error}"),
             Self::ManifestMissingButSegmentsExist(segments) => write!(
                 formatter,
-                "manifest missing but {} segment files exist", 
+                "manifest missing but {} segment files exist",
                 segments.len()
             ),
-            Self::SegmentUnreadable{segment, error} => {
-                write!(formatter, "segment {} unreadable: {error}", segment.display())
-            },
-            Self::DeletesUnreadable(error) => write!(formatter, "deletes file unreadable: {error}")
+            Self::SegmentUnreadable { segment, error } => {
+                write!(
+                    formatter,
+                    "segment {} unreadable: {error}",
+                    segment.display()
+                )
+            }
+            Self::DeletesUnreadable(error) => write!(formatter, "deletes file unreadable: {error}"),
         }
     }
 }
@@ -49,7 +57,9 @@ pub fn check_index(index_root: &Path) -> Vec<IndexProblem> {
     if listed_segments.is_empty() {
         let segment_files_on_disk = segment_files_in(index_root);
         if !segment_files_on_disk.is_empty() {
-            problems.push(IndexProblem::ManifestMissingButSegmentsExist(segment_files_on_disk));
+            problems.push(IndexProblem::ManifestMissingButSegmentsExist(
+                segment_files_on_disk,
+            ));
         }
     }
 
@@ -74,9 +84,12 @@ fn segment_files_in(index_root: &Path) -> Vec<PathBuf> {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("segment-") && Path::new(name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("idx")))
+                .is_some_and(|name| {
+                    name.starts_with("segment-")
+                        && Path::new(name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("idx"))
+                })
         })
         .collect()
 }

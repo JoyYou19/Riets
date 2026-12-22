@@ -1,10 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::DatabaseOptions;
+use crate::repair::check::{Problem, check_database, shard_directories};
 use core_index::document::IndexPolicy;
 use core_index::document::all_fields::AllFields;
-use crate::repair::check::{Problem, check_database, shard_directories};
-use crate::DatabaseOptions;
 
 pub struct RepairAction(pub String);
 
@@ -25,11 +25,15 @@ fn repair_policy(database_root: &Path, actions: &mut Vec<RepairAction>) -> Resul
     }
     let backup_copy = database_root.join(IndexPolicy::BACKUP_FILE_NAME);
     if IndexPolicy::read_and_validate(&backup_copy).is_err() {
-        return Err("policy.json and policy.json.bak are both broken; set the policy by hand".to_owned());
+        return Err(
+            "policy.json and policy.json.bak are both broken; set the policy by hand".to_owned(),
+        );
     }
     keep_broken_copy(&policy_file, actions)?;
     fs::copy(&backup_copy, &policy_file).map_err(|e| format!("restoring policy.json: {e}"))?;
-    actions.push(RepairAction("restored policy.json from policy.json.full".to_owned()));
+    actions.push(RepairAction(
+        "restored policy.json from policy.json.full".to_owned(),
+    ));
     Ok(())
 }
 
@@ -42,7 +46,9 @@ fn repair_config(database_root: &Path, actions: &mut Vec<RepairAction>) -> Resul
     DatabaseOptions::default()
         .save_to_file(database_root)
         .map_err(|e| format!("writing default config.toml: {e}"))?;
-    actions.push(RepairAction("replaced config.toml with defaults".to_owned()));
+    actions.push(RepairAction(
+        "replaced config.toml with defaults".to_owned(),
+    ));
     Ok(())
 }
 fn repair_all_fields(database_root: &Path, actions: &mut Vec<RepairAction>) -> Result<(), String> {
@@ -72,7 +78,10 @@ fn keep_broken_copy(file: &Path, actions: &mut Vec<RepairAction>) -> Result<(), 
     kept_name.push(format!(".broken-{seconds}"));
     let kept_path = PathBuf::from(kept_name);
     fs::rename(file, &kept_path).map_err(|e| format!("keeping {}: {e}", file.display()))?;
-    actions.push(RepairAction(format!("kept the broken file as {}", kept_path.display())));
+    actions.push(RepairAction(format!(
+        "kept the broken file as {}",
+        kept_path.display()
+    )));
     Ok(())
 }
 /// Moves the index of every shard that must be rebuilt to `index.broken-<unix seconds>`,
@@ -83,7 +92,9 @@ pub fn move_broken_indexes_aside(
     actions: &mut Vec<RepairAction>,
 ) -> Result<usize, String> {
     let shards_to_rebuild: Vec<PathBuf> = if xpath_registry_broken(database_root) {
-        actions.push(RepairAction("xpath registry broken: rebuilding every shard".to_owned()));
+        actions.push(RepairAction(
+            "xpath registry broken: rebuilding every shard".to_owned(),
+        ));
         shard_directories(database_root)
     } else {
         let mut shards: Vec<PathBuf> = check_database(database_root)
@@ -99,7 +110,10 @@ pub fn move_broken_indexes_aside(
     };
 
     if xpath_registry_broken(database_root) {
-        keep_broken_copy(&database_root.join(IndexPolicy::REGISTRY_FILE_NAME), actions)?;
+        keep_broken_copy(
+            &database_root.join(IndexPolicy::REGISTRY_FILE_NAME),
+            actions,
+        )?;
     }
     for shard_root in &shards_to_rebuild {
         keep_broken_copy(&shard_root.join("index"), actions)?;

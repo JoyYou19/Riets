@@ -141,7 +141,7 @@ where
                     &mut doc_len,
                     &mut scored,
                 );
-                for hit in scored.drain(..) {
+                for hit in scored.clone() {
                     Self::add_exact_hit(&mut token_docs, hit);
                 }
             }

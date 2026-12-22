@@ -239,15 +239,15 @@ pub(crate) async fn info_words_handler(
         }
     };
 
-    let stats = match handle.info_words(req.words).await {
-        Ok(stats) => stats,
+    let info_stats = match handle.info_words(req.words).await {
+        Ok(info_stats) => info_stats,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
     // info_words_handler
-    let results: Vec<OwnedValue> = stats
+    let results: Vec<OwnedValue> = info_stats
         .iter()
         .map(|s| {
             json!({

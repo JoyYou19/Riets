@@ -224,7 +224,6 @@ pub fn fact_part(
         .measures
         .iter()
         .map(|planned_measure| match planned_measure.source {
-            MeasureSource::Documents => None,
             MeasureSource::Values(xpath) => Some(MeasurePairs::Values(field_value_pairs(
                 snapshot, xpath, &documents,
             ))),
@@ -247,7 +246,7 @@ pub fn fact_part(
                 values: field_value_pairs(snapshot, value, &documents),
                 by: field_value_pairs(snapshot, by, &documents),
             }),
-            MeasureSource::KeptValues(_) => None,
+            MeasureSource::Documents | MeasureSource::KeptValues(_) => None,
         })
         .collect();
     let kept_value_pair_lists: Vec<Vec<(DocId, f64)>> = plan

@@ -655,10 +655,12 @@ pub(crate) async fn check_database_handler(
     .await;
 
     match report {
-        Ok(problems) if problems.is_empty() => {
-            HttpOk::with_data("no problems found".to_owned(), json!({ "problems": [] }), &ctx)
-                .into_response()
-        }
+        Ok(problems) if problems.is_empty() => HttpOk::with_data(
+            "no problems found".to_owned(),
+            json!({ "problems": [] }),
+            &ctx,
+        )
+        .into_response(),
         Ok(problems) => HttpOk::with_data(
             format!("{} problem(s) found", problems.len()),
             json!({ "problems": problems }),
@@ -725,27 +727,30 @@ pub(crate) async fn repair_database_handler(
     }
 
     let database_root = slot.1.clone();
-    let repaired = tokio::task::spawn_blocking(move || -> Result<(ShardManager, Vec<String>, usize), String> {
-        let mut actions = core_core::repair::fix::repair_database_files(&database_root)?;
-        let shards_rebuilt =
-            core_core::repair::fix::move_broken_indexes_aside(&database_root, &mut actions)?;
-        let manager = ShardManager::load(
-            database_root,
-            true,
-            crate::corelamo_settings::synonym_registry(),
-            crate::corelamo_settings::model_registry(),
-        )
-        .map_err(|e| format!("database still does not load after repair: {e}"))?;
-        let descriptions = actions.into_iter().map(|action| action.0).collect();
-        Ok((manager, descriptions, shards_rebuilt))
-    })
+    let repaired = tokio::task::spawn_blocking(
+        move || -> Result<(ShardManager, Vec<String>, usize), String> {
+            let mut actions = core_core::repair::fix::repair_database_files(&database_root)?;
+            let shards_rebuilt =
+                core_core::repair::fix::move_broken_indexes_aside(&database_root, &mut actions)?;
+            let manager = ShardManager::load(
+                database_root,
+                true,
+                crate::corelamo_settings::synonym_registry(),
+                crate::corelamo_settings::model_registry(),
+            )
+            .map_err(|e| format!("database still does not load after repair: {e}"))?;
+            let descriptions = actions.into_iter().map(|action| action.0).collect();
+            Ok((manager, descriptions, shards_rebuilt))
+        },
+    )
     .await;
 
     let (manager, actions, shards_rebuilt) = match repaired {
         Ok(Ok(result)) => result,
         Ok(Err(reason)) => {
             slot.set_needs_repair(reason.clone());
-            return HttpError::from_corelamo(&CorelamoError::Conflict(reason), &ctx).into_response();
+            return HttpError::from_corelamo(&CorelamoError::Conflict(reason), &ctx)
+                .into_response();
         }
         Err(e) => {
             slot.set_needs_repair(format!("repair task panicked: {e}"));

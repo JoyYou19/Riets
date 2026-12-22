@@ -772,6 +772,3 @@ pub fn install_graph(
         "index worker dropped install graph reply",
     )
 }
-fn broken_pipe(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, message)
-}

@@ -26,9 +26,10 @@ pub(crate) use backup_handle::{
     list_backups_handler,
 };
 pub(crate) use databases_handle::{
-    clear_database_handler, create_database_handler, delete_database_handler,
-    list_databases_handler, rename_database_handler, restart_database_handler,
-    start_database_handler, stop_database_handler,check_database_handler,repair_database_handler
+    check_database_handler, clear_database_handler, create_database_handler,
+    delete_database_handler, list_databases_handler, rename_database_handler,
+    repair_database_handler, restart_database_handler, start_database_handler,
+    stop_database_handler,
 };
 pub(crate) use documents_handle::{
     analyze_handler, delete_document_handler, get_all_fields_handler, insert_handler,
@@ -68,7 +69,7 @@ fn check_permission(
     let auth = state
         .auth
         .read()
-        .map_err(|_| CorelamoError::Internal("auth service unavailable".into()))?;
+        .map_err(|_unavailable| CorelamoError::Internal("auth service unavailable".into()))?;
     auth.check(principal, permission)
 }
 

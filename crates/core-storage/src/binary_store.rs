@@ -1169,15 +1169,6 @@ fn write_string(writer: &mut impl Write, value: &str) -> io::Result<()> {
     writer.write_all(bytes)
 }
 
-fn read_string(reader: &mut impl Read) -> io::Result<String> {
-    let len = read_u32(reader)? as usize;
-    let mut bytes = vec![0u8; len];
-    reader.read_exact(&mut bytes)?;
-
-    String::from_utf8(bytes)
-        .map_err(|_invalid| io::Error::new(io::ErrorKind::InvalidData, "invalid utf8 string"))
-}
-
 fn write_u8(writer: &mut impl Write, value: u8) -> io::Result<()> {
     writer.write_all(&[value])
 }

@@ -68,14 +68,13 @@ pub(super) fn read_manifest(root: &Path) -> io::Result<Vec<PathBuf>> {
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
-            continue; 
+            continue;
         }
         let (name, removed) = match line.strip_suffix(".del") {
             Some(name) => (name, true),
             None => (line, false),
         };
         if !is_plain_file_name(name) {
-
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("manifest line '{line}' is not a plain segment file name"),
@@ -84,7 +83,7 @@ pub(super) fn read_manifest(root: &Path) -> io::Result<Vec<PathBuf>> {
         if removed {
             live.retain(|listed| listed != name);
         } else if !live.iter().any(|listed| listed == name) {
-            live.push(name.to_owned()); 
+            live.push(name.to_owned());
         }
     }
 
