@@ -206,15 +206,21 @@ fn walk_fields(
 
 pub fn validate_leaf(field: &FieldPolicy, value: &OwnedValue) -> Result<(), FailReason> {
     use simd_json::StaticNode::{Bool as JsonBool, F64, I64, U64};
+    if field.kind == FieldKind::Float && matches!(value, OwnedValue::Static(I64(_) | U64(_))) {
+        return Err(FailReason::InvalidField {
+            field: field.name.clone(),
+            expected: "float with a decimal point (e.g. 10.0)".to_owned(),
+            got: leaf_text(value).unwrap_or_default(),
+        });
+    }
 
     let already_valid = matches!(
         (field.kind, value),
-        (
-            FieldKind::Integer | FieldKind::Float,
-            OwnedValue::Static(I64(_) | U64(_))
-        ) | (FieldKind::Float, OwnedValue::Static(F64(_)))
+        (FieldKind::Integer, OwnedValue::Static(I64(_) | U64(_)))
+            | (FieldKind::Float, OwnedValue::Static(F64(_)))
             | (FieldKind::Bool, OwnedValue::Static(JsonBool(_)))
     );
+    
 
     if already_valid {
         return Ok(());

@@ -327,10 +327,9 @@ pub fn resolve_filters(
             let q = if negate { Query::Not(Box::new(q)) } else { q };
             (q, Some(b))
         } else {
-            let Some(q) = build_node(raw, field, analyzers, wildcards_enabled)? else {
-                continue;
-            };
-            (q, None)
+            let resolved_query = build_node(raw, field, analyzers, wildcards_enabled)?
+                .ok_or_else(|| CorelamoError::InvalidData(format!("blank filter '{name}'")))?;
+            (resolved_query, None)
         };
 
         if !is_same_element && tree_has_exact(&query) && field.exact_xpath(policy).is_none() {

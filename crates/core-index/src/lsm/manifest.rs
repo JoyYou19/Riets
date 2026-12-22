@@ -66,14 +66,34 @@ pub(super) fn read_manifest(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut live = Vec::new();
 
     for line in text.lines() {
-        if let Some(removed) = line.strip_suffix(".del") {
-            live.retain(|name| name != removed);
-        } else {
-            live.push(line.to_owned());
+        let line = line.trim();
+        if line.is_empty() {
+            continue; 
+        }
+        let (name, removed) = match line.strip_suffix(".del") {
+            Some(name) => (name, true),
+            None => (line, false),
+        };
+        if !is_plain_file_name(name) {
+
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("manifest line '{line}' is not a plain segment file name"),
+            ));
+        }
+        if removed {
+            live.retain(|listed| listed != name);
+        } else if !live.iter().any(|listed| listed == name) {
+            live.push(name.to_owned()); 
         }
     }
 
     Ok(live.into_iter().map(|name| root.join(name)).collect())
+}
+
+/// A file name in the index folder itself: no separators, no `.` or `..`.
+fn is_plain_file_name(name: &str) -> bool {
+    !name.contains(['/', '\\']) && name != "." && name != ".."
 }
 pub(super) fn compact_manifest(root: &Path, live: &[PathBuf]) -> io::Result<()> {
     let mut text = String::new();

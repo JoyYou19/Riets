@@ -221,10 +221,7 @@ pub(crate) fn load_or_init_settings(
 }
 
 pub(crate) fn get_bool(settings: &HashMap<String, String>, key: &str) -> bool {
-    match get(settings, key).to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" => true,
-        _ => false,
-    }
+    matches!(get(settings, key).to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on")
 }
 
 pub(crate) fn get(settings: &HashMap<String, String>, key: &str) -> String {
@@ -318,7 +315,7 @@ pub(crate) fn init_models(settings: &HashMap<String, String>) -> Result<(), Stri
         "cache_dir" => %registry.cache_dir().display());
     MODEL_REGISTRY
         .set(Arc::new(registry))
-        .map_err(|_| "model registry initialised twice".to_owned())
+        .map_err(|_twice| "model registry initialised twice".to_owned())
 }
 
 pub(crate) fn model_registry() -> Arc<ModelRegistry> {

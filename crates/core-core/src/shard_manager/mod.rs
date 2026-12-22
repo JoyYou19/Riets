@@ -10,6 +10,7 @@ mod graph_reads;
 mod lifecycle;
 mod search;
 mod settings;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

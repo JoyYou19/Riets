@@ -459,6 +459,7 @@ impl IndexPolicy {
     pub const POLICY_FILE_NAME: &'static str = "policy.json";
     pub const FULL_FILE_NAME: &'static str = "policy.json.full";
     pub const REGISTRY_FILE_NAME: &'static str = "xpath_registry.json";
+    pub const BACKUP_FILE_NAME: &'static str = "policy.json.bak";
 
     fn policy_path(root: &Path) -> PathBuf {
         root.join(Self::POLICY_FILE_NAME)
@@ -724,14 +725,32 @@ impl IndexPolicy {
     }
 
     #[timed(database_lifecycle)]
-    pub fn load(root: impl AsRef<Path>) -> io::Result<Self> {
+    #[timed(database_lifecycle)]
+    pub fn load(root: impl AsRef<Path>) -> io::Result<(Self, Option<String>)> {
         let root = root.as_ref();
         let contents = fs::read_to_string(Self::policy_path(root))?;
         let mut policy: Self = serde_json::from_str(&contents)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         policy.validate()?;
         policy.resolve(root)?;
-        policy.write_full(root)?; // keep policy.json.full in sync
+
+        let copy_problem =
+            write_atomically(&root.join(Self::BACKUP_FILE_NAME), contents.as_bytes())
+                .and_then(|()| policy.write_full(root))
+                .err()
+                .map(|e| {
+                    format!(
+                        "could not refresh the policy copies in {}: {e}",
+                        root.display()
+                    )
+                });
+        Ok((policy, copy_problem))
+    }
+    pub fn read_and_validate(policy_file_path: &Path) -> io::Result<Self> {
+        let contents = fs::read_to_string(policy_file_path)?;
+        let policy: Self = serde_json::from_str(&contents)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        policy.validate()?;
         Ok(policy)
     }
 

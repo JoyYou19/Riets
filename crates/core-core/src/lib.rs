@@ -16,6 +16,7 @@ pub mod graph_edges;
 pub mod graph_journal;
 pub mod graph_relationships;
 pub mod shard_manager_helpers;
+pub mod repair;
 /// Returns the shard that owns `external_id` in a database with `num_shards` shards.
 ///
 /// Where every stored document lives depends on this function, so its output must never

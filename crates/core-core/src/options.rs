@@ -52,18 +52,63 @@ impl DatabaseOptions {
             io::Error::new(e.kind(), format!("database config {}: {e}", path.display()))
         })?;
 
-        toml::from_str(&contents).map_err(|e| {
+        let options: Self = toml::from_str(&contents).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("database config is invalid: {}", e.message()),
             )
-        })
+        })?;
+        options.validate().map_err(|reason| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("database config is invalid: {reason}"),
+            )
+        })?;
+        Ok(options)
     }
 
     #[must_use]
     pub fn doc_cache_budget_bytes(&self, shard_count: u16) -> u64 {
         let shards = u64::from(shard_count.max(1));
         self.doc_cache_mb.max(1).saturating_mul(1024 * 1024) / shards
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        let mut invalid_values: Vec<String> = Vec::new();
+
+        if self.runtime.flush_threshold < 1024 * 1024 {
+            invalid_values.push(format!(
+                "runtime.flush_threshold is {} bytes; it must be at least 1 MB",
+                self.runtime.flush_threshold
+            ));
+        }
+        if self.runtime.indexing_batch_size == 0 {
+            invalid_values.push("runtime.indexing_batch_size must be above 0".to_owned());
+        }
+        for (name, interval) in [
+            ("compaction_interval", self.compaction_interval),
+            (
+                "incremental_backup_interval",
+                self.incremental_backup_interval,
+            ),
+            ("full_backup_interval", self.full_backup_interval),
+            ("backup_lifetime", self.backup_lifetime),
+        ] {
+            if interval.is_zero() {
+                invalid_values.push(format!("{name} must be above 0"));
+            }
+        }
+        if !(self.dead_file_treshold > 0.0 && self.dead_file_treshold <= 1.0) {
+            invalid_values.push(format!(
+                "dead_file_treshold is {}; it must be above 0 and at most 1",
+                self.dead_file_treshold
+            ));
+        }
+
+        if invalid_values.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid_values.join("; "))
+        }
     }
 }
 

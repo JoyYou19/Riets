@@ -47,10 +47,14 @@ use core_storage::{
     binary_store::{
         BinaryDocumentStore, CompletedSegmentCompaction, DEFAULT_SEGMENT_SIZE,
         SegmentCompactionJob, StoreSnapshot, save_maps,
-    }, document_store::{DocumentStore, StoredDocument}, json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node}, search_database::{
+    },
+    document_store::{DocumentStore, StoredDocument},
+    json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node},
+    search_database::{
         DeleteReport, DocumentInput, FlushTicket, IndexMode, InsertReport, ReplaceReport,
         SearchDatabase,
-    }, wal::{MAX_ENTRY_SIZE, SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
+    },
+    wal::{MAX_ENTRY_SIZE, SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
 };
 
 use crate::embed::EmbeddingJob;
@@ -199,7 +203,7 @@ impl ShardDb {
             })?;
 
         let log = logger::shard_logger(&root, &name);
-        let restore_committed = GraphJournal::resotre_is_comitted(db_root.as_ref());
+        let restore_committed = GraphJournal::restore_is_comitted(db_root.as_ref());
         let finished_restore = match recover_interrupted_restore(&root, restore_committed) {
             Ok(true) => {
                 warn!(log, "finished an interrupted restore"; "shard" => &name);
@@ -507,6 +511,13 @@ impl ShardDb {
                     stale.insert(doc_id);
                 }
             }
+        }
+        if live.is_empty() && !stale.is_empty() {
+            return Err(CorelamoError::Internal(format!(
+                "document store is empty but the index has {} documents; \
+         the documents were lost: restore this shard from a backup",
+                stale.len()
+            )));
         }
         if !stale.is_empty() {
             db.index_worker()

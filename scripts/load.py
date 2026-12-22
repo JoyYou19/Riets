@@ -37,11 +37,13 @@ POLICY = json.dumps({
             "$list": True,
             "$exact": "case-insensitive",
             "$weight": {"min": 80, "max": 80},
+            "$vector": True
         },
         "text": {
             "$type": "text",
             "$list": True,
-            "$weight": {"min": 20, "max": 30}
+            "$weight": {"min": 20, "max": 30},
+            "$vector":True
         },
     },
 })

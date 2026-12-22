@@ -37,12 +37,22 @@ pub(crate) async fn list_databases_handler(
     let entries = tokio::task::spawn_blocking(move || {
         slots
             .into_iter()
-            .filter_map(|slot| {
-                if slot.state() != SlotState::Live {
-                    return None;
+            .filter_map(|slot| match slot.state() {
+                SlotState::Live => {
+                    let manager = slot.manager().ok()?;
+                    Some(json!({
+                        "name": slot.0.clone(),
+                        "state": "live",
+                        "running": manager.all_running(),
+                    }))
                 }
-                let manager = slot.manager().ok()?;
-                Some(json!({ "name": slot.0.clone(), "running": manager.all_running() }))
+                SlotState::NeedsRepair => Some(json!({
+                    "name": slot.0.clone(),
+                    "state": "needs_repair",
+                    "running": false,
+                    "load_error": slot.load_error().unwrap_or_default(),
+                })),
+                SlotState::Creating | SlotState::Deleting | SlotState::Renaming => None,
             })
             .collect::<Vec<_>>()
     })
@@ -206,38 +216,41 @@ pub(crate) async fn delete_database_handler(
 
     let _gate = slot.3.write().await;
 
-    let manager = match slot.manager() {
-        Ok(manager) => manager,
-        Err(e) => {
-            return HttpError::from_corelamo(&e, &ctx).into_response();
-        }
-    };
-
-    slot.set_state(SlotState::Deleting);
-
-    let db = Arc::clone(&manager);
-    match tokio::task::spawn_blocking(move || db.shutdown()).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            slot.set_state(SlotState::Live);
-            error!(log, "delete: shutdown failed, database kept"; "db" => %db_name, "error" => %e);
-            return HttpError::from_corelamo(
-                &CorelamoError::Internal(format!(
-                    "failed to shut down '{db_name}' before deleting: {e}; \
+    let state_before_delete = slot.state();
+    if state_before_delete == SlotState::NeedsRepair {
+        slot.set_state(SlotState::Deleting);
+    } else {
+        let manager = match slot.manager() {
+            Ok(manager) => manager,
+            Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+        };
+        slot.set_state(SlotState::Deleting);
+        let db = Arc::clone(&manager);
+        match tokio::task::spawn_blocking(move || db.shutdown()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                slot.set_state(SlotState::Live);
+                error!(log, "delete: shutdown failed, database kept"; "db" => %db_name, "error" => %e);
+                return HttpError::from_corelamo(
+                    &CorelamoError::Internal(format!(
+                        "failed to shut down '{db_name}' before deleting: {e}; \
                      it is stopped and was not removed"
-                )),
-                &ctx,
-            )
-            .into_response();
-        }
-        Err(e) => {
-            slot.set_state(SlotState::Live);
-            error!(log, "delete: shutdown task panicked"; "db" => %db_name, "error" => %e);
-            return HttpError::from_corelamo(
-                &CorelamoError::Internal(format!("shutdown task panicked for '{db_name}': {e}")),
-                &ctx,
-            )
-            .into_response();
+                    )),
+                    &ctx,
+                )
+                .into_response();
+            }
+            Err(e) => {
+                slot.set_state(SlotState::Live);
+                error!(log, "delete: shutdown task panicked"; "db" => %db_name, "error" => %e);
+                return HttpError::from_corelamo(
+                    &CorelamoError::Internal(format!(
+                        "shutdown task panicked for '{db_name}': {e}"
+                    )),
+                    &ctx,
+                )
+                .into_response();
+            }
         }
     }
 
@@ -590,4 +603,178 @@ pub(crate) async fn clear_database_handler(
 
         Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }
+}
+#[timed(database_lifecycle)]
+pub(crate) async fn check_database_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, &Permission::RepairDatabase) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let slot = match state.databases.get(&db_name) {
+        Ok(slot) => slot,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let _gate = slot.write().await; // nothing starts or stops while we read the files
+
+    match slot.state() {
+        SlotState::NeedsRepair => {}
+        SlotState::Live => {
+            let running = slot.manager().is_ok_and(|manager| manager.any_running());
+            if running {
+                return HttpError::from_corelamo(
+                    &CorelamoError::Conflict(format!(
+                        "database '{db_name}' is running; stop it before checking"
+                    )),
+                    &ctx,
+                )
+                .into_response();
+            }
+        }
+        SlotState::Creating | SlotState::Deleting | SlotState::Renaming => {
+            return HttpError::from_corelamo(
+                &CorelamoError::Conflict(format!("database '{db_name}' is busy")),
+                &ctx,
+            )
+            .into_response();
+        }
+    }
+
+    let database_root = slot.1.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        core_core::repair::check::check_database(&database_root)
+            .iter()
+            .map(|problem| {
+                json!({ "problem": problem.describe(), "repairable": problem.repairable() })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+
+    match report {
+        Ok(problems) if problems.is_empty() => {
+            HttpOk::with_data("no problems found".to_owned(), json!({ "problems": [] }), &ctx)
+                .into_response()
+        }
+        Ok(problems) => HttpOk::with_data(
+            format!("{} problem(s) found", problems.len()),
+            json!({ "problems": problems }),
+            &ctx,
+        )
+        .into_response(),
+        Err(e) => HttpError::from_corelamo(
+            &CorelamoError::Internal(format!("check task panicked: {e}")),
+            &ctx,
+        )
+        .into_response(),
+    }
+}
+#[timed(database_lifecycle)]
+pub(crate) async fn repair_database_handler(
+    State(state): State<AppState>,
+    Path(db_name): Path<String>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, &Permission::RepairDatabase) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let slot = match state.databases.get(&db_name) {
+        Ok(slot) => slot,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let _gate = slot.write().await;
+
+    // a stopped live database still owns its shard threads: shut them down first
+    let state_before_repair = slot.state();
+    match state_before_repair {
+        SlotState::NeedsRepair => {}
+        SlotState::Live => {
+            let manager = match slot.manager() {
+                Ok(manager) => manager,
+                Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+            };
+            if manager.any_running() {
+                return HttpError::from_corelamo(
+                    &CorelamoError::Conflict(format!(
+                        "database '{db_name}' is running; stop it before repairing"
+                    )),
+                    &ctx,
+                )
+                .into_response();
+            }
+            let shutdown = tokio::task::spawn_blocking(move || manager.shutdown()).await;
+            if !matches!(shutdown, Ok(Ok(()))) {
+                return HttpError::from_corelamo(
+                    &CorelamoError::Internal(format!("could not release '{db_name}' for repair")),
+                    &ctx,
+                )
+                .into_response();
+            }
+        }
+        SlotState::Creating | SlotState::Deleting | SlotState::Renaming => {
+            return HttpError::from_corelamo(
+                &CorelamoError::Conflict(format!("database '{db_name}' is busy")),
+                &ctx,
+            )
+            .into_response();
+        }
+    }
+
+    let database_root = slot.1.clone();
+    let repaired = tokio::task::spawn_blocking(move || -> Result<(ShardManager, Vec<String>, usize), String> {
+        let mut actions = core_core::repair::fix::repair_database_files(&database_root)?;
+        let shards_rebuilt =
+            core_core::repair::fix::move_broken_indexes_aside(&database_root, &mut actions)?;
+        let manager = ShardManager::load(
+            database_root,
+            true,
+            crate::corelamo_settings::synonym_registry(),
+            crate::corelamo_settings::model_registry(),
+        )
+        .map_err(|e| format!("database still does not load after repair: {e}"))?;
+        let descriptions = actions.into_iter().map(|action| action.0).collect();
+        Ok((manager, descriptions, shards_rebuilt))
+    })
+    .await;
+
+    let (manager, actions, shards_rebuilt) = match repaired {
+        Ok(Ok(result)) => result,
+        Ok(Err(reason)) => {
+            slot.set_needs_repair(reason.clone());
+            return HttpError::from_corelamo(&CorelamoError::Conflict(reason), &ctx).into_response();
+        }
+        Err(e) => {
+            slot.set_needs_repair(format!("repair task panicked: {e}"));
+            return HttpError::from_corelamo(
+                &CorelamoError::Internal(format!("repair task panicked: {e}")),
+                &ctx,
+            )
+            .into_response();
+        }
+    };
+
+    let manager = Arc::new(manager);
+    if shards_rebuilt > 0
+        && let Err(e) = manager.reindex()
+    {
+        slot.set_live(Arc::clone(&manager));
+        return HttpError::from_corelamo(
+            &CorelamoError::Internal(format!("repaired, but the rebuild did not start: {e}")),
+            &ctx,
+        )
+        .into_response();
+    }
+    manager.start_backup_scheduler();
+    slot.set_live(manager);
+
+    HttpOk::with_data(
+        format!("database '{db_name}' repaired; {shards_rebuilt} shard index(es) rebuilding"),
+        json!({ "actions": actions, "shards_rebuilding": shards_rebuilt }),
+        &ctx,
+    )
+    .into_response()
 }

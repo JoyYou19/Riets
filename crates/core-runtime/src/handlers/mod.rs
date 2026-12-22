@@ -28,7 +28,7 @@ pub(crate) use backup_handle::{
 pub(crate) use databases_handle::{
     clear_database_handler, create_database_handler, delete_database_handler,
     list_databases_handler, rename_database_handler, restart_database_handler,
-    start_database_handler, stop_database_handler,
+    start_database_handler, stop_database_handler,check_database_handler,repair_database_handler
 };
 pub(crate) use documents_handle::{
     analyze_handler, delete_document_handler, get_all_fields_handler, insert_handler,

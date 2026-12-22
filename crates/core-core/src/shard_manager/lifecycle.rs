@@ -16,6 +16,7 @@ use core_query::dictionary::SynonymRegistry;
 use core_timing::timed;
 use crossbeam_channel::bounded;
 use parking_lot::{Mutex, RwLock};
+use slog::warn;
 
 use crate::graph_journal::GraphJournal;
 use crate::metrics::DbStats;
@@ -42,12 +43,14 @@ impl ShardManager {
         }
 
         let shards_dir = root.join("shards");
+        options.validate().map_err(CorelamoError::InvalidData)?;
+        options.save_to_file(&root)?;
         fs::create_dir_all(&shards_dir)?;
 
         //single policy and config
         let mut policy = IndexPolicy::default_document();
         policy.save(&root)?;
-        options.save_to_file(&root)?;
+
         let backup_dir = root.join("backups");
         let db_stats = DbStats::new(shard_count as usize);
         let mut shards = Vec::new();
@@ -135,6 +138,12 @@ impl ShardManager {
                 .and_then(|s| s.parse::<u16>().ok())
                 .unwrap_or(u16::MAX)
         });
+        if shard_paths.is_empty() {
+            return Err(CorelamoError::InvalidData(format!(
+                "no shard directories in {}; the database was not fully created",
+                shards_dir.display()
+            )));
+        }
 
         // Routing returns a position in `shards`, while document ids carry the shard id, so
         // the shard at position i must be shard-i. Checked before any shard is started.
@@ -169,7 +178,11 @@ impl ShardManager {
             )));
         }
 
-        let policy = IndexPolicy::load(&root)?;
+        let (policy, policy_copy_problem) = IndexPolicy::load(&root)?;
+        if let Some(reason) = policy_copy_problem {
+            warn!(slog_scope::logger(), "policy loaded, but its copies were not written";
+        "reason" => %reason);
+        }
 
         let options = match DatabaseOptions::load_from_file(&root) {
             Ok(o) => o,
@@ -184,10 +197,14 @@ impl ShardManager {
         let mut shards = Vec::new();
         let mut joins = Vec::new();
         let mut boot_rxs = Vec::new();
-        let all_fields = AllFields::load(&root)?;
+        let (all_fields, all_fields_problem) = AllFields::load_or_empty(&root);
+        if let Some(reason) = all_fields_problem {
+            warn!(slog_scope::logger(), "all_fields.json is broken, starting with an empty field list";
+        "reason" => %reason);
+        }
         let synonyms = Arc::new(synonym_registry.open_database(&root)?);
         let shards_started_by_workers = options.bootable && manual_load;
-        let finishing_restore = GraphJournal::resotre_is_comitted(&root);
+        let finishing_restore = GraphJournal::restore_is_comitted(&root);
         //TODO: sitaa jobnutaa hujna nenotiek paraleeli, tapec start_database it leens
         for (i, shard_path) in shard_paths.iter().enumerate() {
             let db = ShardDb::load(
@@ -247,12 +264,16 @@ impl ShardManager {
 
     #[timed(database_lifecycle)]
     pub async fn start(&self) -> Result<(), CorelamoError> {
-        if GraphJournal::resotre_is_comitted(&self.root) {
+        if GraphJournal::restore_is_comitted(&self.root) {
             return Err(CorelamoError::Busy(
                 "a restore was interrupted; restart the server to finish it".into(),
             ));
         }
-        let policy = IndexPolicy::load(&self.root)?;
+        let (policy, policy_copy_problem) = IndexPolicy::load(&self.root)?;
+        if let Some(reason) = policy_copy_problem {
+            warn!(slog_scope::logger(), "policy loaded, but its copies were not written";
+        "reason" => %reason);
+        }
         let options = DatabaseOptions::load_from_file(&self.root)?;
 
         *self.policy.write() = Arc::new(policy.clone());
