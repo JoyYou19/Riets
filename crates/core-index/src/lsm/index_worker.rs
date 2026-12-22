@@ -747,7 +747,7 @@ pub fn build_segment_batch(
     analyzer: &AnalyzerSet,
     documents: Vec<IndexedDocument>,
 ) -> ImmutableSegment {
-    let mut mem = MemIndex::with_capacity(documents.len(), documents.len() * 8);
+    let mut mem = MemIndex::with_capacity(documents.len());
 
     for document in documents {
         mem.add_indexed_document(analyzer, &document);
