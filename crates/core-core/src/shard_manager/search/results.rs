@@ -57,10 +57,10 @@ impl ShardManager {
         command: &SearchCommand,
         policy: Arc<IndexPolicy>,
         highlight: Option<HighlightSpec>,
-        groups: Arc<Vec<QueryGroup>>,
+        groups: Arc<[QueryGroup]>,
         prepared: &[Arc<PreparedShardSearch>],
         corpus: Option<Arc<CorpusStats>>,
-        plans: Arc<Vec<RankPlan>>,
+        plans: Arc<[RankPlan]>,
     ) -> Result<(Vec<SearchDocumentHit>, TotalHits), CorelamoError> {
         if offset >= just_hits.len() {
             // past the last hit: nothing to show, but the query still matched what it matched
@@ -114,7 +114,7 @@ impl ShardManager {
                         let handle = handle.clone();
                         let hits = bare_hits.clone();
                         Some(tokio::task::spawn_blocking(move || {
-                            handle.matched_terms_for(&hits, groups.as_slice(), &plans, &prep, &corp)
+                            handle.matched_terms_for(&hits, &groups, &plans, &prep, &corp)
                         }))
                     }
                     _ => None,

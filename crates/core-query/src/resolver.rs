@@ -95,14 +95,14 @@ pub fn compile_query(
     policy: &IndexPolicy,
     synonyms: Option<&Synonyms>,
     wildcards_enabled: bool,
-) -> Result<Arc<Vec<QueryGroup>>, CorelamoError> {
+) -> Result<Arc<[QueryGroup]>, CorelamoError> {
     if is_blank_query(raw) {
         let fields: Vec<&FieldPolicy> = match search_fields {
             Some(names) => resolve_search_fields(names, false, policy)?,
             None => policy.searchable_fields(),
         };
         let ctxs: Vec<FieldCtx> = fields.iter().map(|f| field_ctx(f, policy)).collect();
-        return Ok(Arc::new(vec![QueryGroup {
+        return Ok(Arc::new([QueryGroup {
             analyzer: analyzers.default_analyzer().clone(),
             query: Some(Query::MatchAll),
             ctxs,
@@ -152,17 +152,15 @@ pub fn compile_query(
         entry.3.push(field_ctx(field, policy));
     }
 
-    Ok(Arc::new(
-        by_name
-            .into_values()
-            .map(|(analyzer, query, negatives, ctxs)| QueryGroup {
-                analyzer,
-                query,
-                ctxs,
-                negatives,
-            })
-            .collect(),
-    ))
+    Ok(by_name
+        .into_values()
+        .map(|(analyzer, query, negatives, ctxs)| QueryGroup {
+            analyzer,
+            query,
+            ctxs,
+            negatives,
+        })
+        .collect())
 }
 #[must_use]
 pub fn is_blank_query(v: &OwnedValue) -> bool {

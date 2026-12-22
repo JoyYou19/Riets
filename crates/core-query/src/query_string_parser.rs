@@ -37,7 +37,6 @@ fn classify_word(word: &str, default: fn(Vec<Query>) -> Query, wildcard_enabled:
     }
 }
 
-
 fn has_wildcard(word: &str) -> bool {
     let without_punctuation = word.trim_end_matches(|character: char| {
         !character.is_alphanumeric() && !matches!(character, '*' | ']')

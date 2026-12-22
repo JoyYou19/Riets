@@ -107,11 +107,13 @@ pub(crate) async fn logout_handler(
         )
         .into_response();
     };
-    let auth = match state.auth.read().map_err(auth_unavailable) {
+
+    match state.auth.read().map_err(auth_unavailable) {
         Ok(auth) => auth,
         Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
-    };
-    auth.logout(&Token(token.to_owned()));
+    }
+    .logout(&Token(token.to_owned()));
+
     HttpOk::new("logged out", &ctx).into_response()
 }
 

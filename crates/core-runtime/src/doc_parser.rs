@@ -275,7 +275,7 @@ fn skip_value(buf: &[u8], i: usize) -> Result<usize, CorelamoError> {
         b'{' => skip_balanced(buf, i, b'{', b'}'),
         b'[' => skip_balanced(buf, i, b'[', b']'),
         b'"' => skip_string(buf, i),
-        _ => skip_scalar(buf, i),
+        _ => Ok(skip_scalar(buf, i)),
     }
 }
 
@@ -329,12 +329,12 @@ fn skip_string(buf: &[u8], i: usize) -> Result<usize, CorelamoError> {
     Err(CorelamoError::InvalidData("unterminated string".into()))
 }
 
-const fn skip_scalar(buf: &[u8], i: usize) -> Result<usize, CorelamoError> {
+const fn skip_scalar(buf: &[u8], i: usize) -> usize {
     let mut j = i;
     while j < buf.len() && !is_json_delimiter(buf[j]) {
         j += 1;
     }
-    Ok(j)
+    j
 }
 
 const fn is_json_delimiter(c: u8) -> bool {

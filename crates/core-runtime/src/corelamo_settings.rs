@@ -221,7 +221,10 @@ pub(crate) fn load_or_init_settings(
 }
 
 pub(crate) fn get_bool(settings: &HashMap<String, String>, key: &str) -> bool {
-    matches!(get(settings, key).to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on")
+    matches!(
+        get(settings, key).to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes" | "on"
+    )
 }
 
 pub(crate) fn get(settings: &HashMap<String, String>, key: &str) -> String {
@@ -239,12 +242,14 @@ pub(crate) fn get_usize(settings: &HashMap<String, String>, key: &str) -> usize 
 }
 
 pub(crate) fn validate_settings(settings: &HashMap<String, String>) -> Result<(), String> {
-    let max_payload_size: usize = get(settings, "max_payload_size").parse().map_err(|_error| {
-        format!(
-            "invalid max_payload_size '{}': must be a valid integer",
-            get(settings, "max_payload_size")
-        )
-    })?;
+    let max_payload_size: usize = get(settings, "max_payload_size")
+        .parse()
+        .map_err(|_error| {
+            format!(
+                "invalid max_payload_size '{}': must be a valid integer",
+                get(settings, "max_payload_size")
+            )
+        })?;
 
     if max_payload_size < 1 {
         return Err(format!(
@@ -253,12 +258,14 @@ pub(crate) fn validate_settings(settings: &HashMap<String, String>) -> Result<()
     }
 
     let max_request_timeout: usize =
-        get(settings, "max_request_timeout").parse().map_err(|_error| {
-            format!(
-                "invalid max_request_timeout '{}': must be a valid integer",
-                get(settings, "max_request_timeout")
-            )
-        })?;
+        get(settings, "max_request_timeout")
+            .parse()
+            .map_err(|_error| {
+                format!(
+                    "invalid max_request_timeout '{}': must be a valid integer",
+                    get(settings, "max_request_timeout")
+                )
+            })?;
 
     if max_request_timeout < 1 {
         return Err(format!(
