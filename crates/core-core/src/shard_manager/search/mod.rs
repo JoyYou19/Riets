@@ -63,12 +63,12 @@ struct PageRequest {
 /// holly porno
 struct CompiledSearch {
     filters: Option<Arc<std::collections::HashMap<String, FieldQuery>>>,
-    groups: Arc<Vec<QueryGroup>>,
+    groups: Arc<[QueryGroup]>,
     //the bools are anything related to arrays
     highlight: Option<HighlightSpec>,
     match_mode: MatchMode,
-    plans_full: Arc<Vec<RankPlan>>,
-    plans_no_fuzzy: Arc<Vec<RankPlan>>,
+    plans_full: Arc<[RankPlan]>,
+    plans_no_fuzzy: Arc<[RankPlan]>,
     policy: Arc<IndexPolicy>,
     semantic: Option<(String, Vec<XPathId>)>,
     //when pnly asked for example just the lasets movies..
@@ -79,7 +79,7 @@ struct CompiledSearch {
     /// hits each shard ranks: the page, or the fusion depth when vectors are fused
     word_fetch: usize,
     //pers shard only documnets search return
-    graph_allowed: Option<Arc<Vec<RoaringTreemap>>>,
+    graph_allowed: Option<Arc<[RoaringTreemap]>>,
     //walk stopped at max nodes
     graph_truncated: bool,
 }
@@ -88,7 +88,7 @@ struct CompiledSearch {
 struct ShardStatistics {
     corpus: Arc<CorpusStats>,
     /// the plans the shards were prepared with: rank with exactly these
-    plans: Arc<Vec<RankPlan>>,
+    plans: Arc<[RankPlan]>,
     //a typed word is in at most TYPO MAX DOC FREQ documents it may be a typo
     shards: Vec<Arc<PreparedShardSearch>>,
 }
@@ -180,7 +180,7 @@ impl ShardManager {
         let more =
             (!complete && (shard_more || total_hits > MAX_TOTAL_HITS)) || search.graph_truncated;
         let total_hits = total_hits.min(MAX_TOTAL_HITS);
-        let groups = Arc::clone(&search.groups);
+        let groups = search.groups;
         items.truncate(page.fetch);
         let hits: Vec<SearchHit> = items.into_iter().map(|(hit, _)| hit).collect();
         let CompiledSearch {
@@ -297,8 +297,8 @@ impl ShardManager {
         has_sort: bool,
         window: usize,
         word_fetch: usize,
-    ) -> (Arc<Vec<RankPlan>>, Arc<Vec<RankPlan>>) {
-        let full: Arc<Vec<RankPlan>> = Arc::new(
+    ) -> (Arc<[RankPlan]>, Arc<[RankPlan]>) {
+        let full: Arc<[RankPlan]> = Arc::from(
             query_groups
                 .iter()
                 .map(|group| match (query, group.query.as_ref()) {
@@ -319,9 +319,9 @@ impl ShardManager {
                     }
                     _ => RankPlan::default(),
                 })
-                .collect(),
+                .collect::<Vec<_>>(),
         );
-        let no_fuzzy = Arc::new(full.iter().map(RankPlan::without_fuzzy).collect());
+        let no_fuzzy = Arc::from(full.iter().map(RankPlan::without_fuzzy).collect::<Vec<_>>());
         (full, no_fuzzy)
     }
 
@@ -352,7 +352,7 @@ impl ShardManager {
             return Ok(ShardStatistics {
                 corpus: Arc::new(corpus),
                 shards: shards.into_iter().map(Arc::new).collect(),
-                plans: Arc::clone(&search.plans_no_fuzzy),
+                plans: search.plans_full.clone(),
             });
         }
         // only the fuzzy leaves are new: everything else is already in `shards`
@@ -368,7 +368,7 @@ impl ShardManager {
         Ok(ShardStatistics {
             corpus: Arc::new(corpus),
             shards: shards.into_iter().map(Arc::new).collect(),
-            plans: Arc::clone(&search.plans_full),
+            plans: search.plans_full.clone(),
         })
     }
 
@@ -376,11 +376,11 @@ impl ShardManager {
     /// which a second round extends instead of preparing again.
     async fn collect_statistics_once(
         &self,
-        groups: &Arc<Vec<QueryGroup>>,
-        plans: &Arc<Vec<RankPlan>>,
+        groups: &Arc<[QueryGroup]>,
+        plans: &Arc<[RankPlan]>,
         filters: Option<Arc<std::collections::HashMap<String, FieldQuery>>>,
         previous: Option<Vec<PreparedShardSearch>>,
-        allowed: Option<Arc<Vec<RoaringTreemap>>>,
+        allowed: Option<Arc<[RoaringTreemap]>>,
     ) -> Result<(CorpusStats, Vec<PreparedShardSearch>), CorelamoError> {
         let mut previous: Vec<Option<PreparedShardSearch>> = match previous {
             Some(shards) => shards.into_iter().map(Some).collect(),

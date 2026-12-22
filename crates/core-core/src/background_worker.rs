@@ -73,7 +73,7 @@ impl BackgroundWorker {
             current: Arc::clone(&current),
             embedder: None,
             last_model_error: None,
-            model_load_logged:false,
+            model_load_logged: false,
             last_measure: None,
             measured: None,
         };
@@ -124,7 +124,7 @@ struct BackgroundLoop {
     current: Arc<Mutex<Option<Arc<ReindexProgress>>>>,
     embedder: Option<Arc<Embedder>>,
     last_model_error: Option<String>,
-    model_load_logged:bool,
+    model_load_logged: bool,
     last_measure: Option<Instant>,
     measured: Option<(u64, u64)>,
     next_store_check: Instant,

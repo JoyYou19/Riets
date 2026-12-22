@@ -45,17 +45,17 @@ pub(crate) async fn stats_handler(
     }
 
     // atomics only: this never queues behind an fsync or a reindex commit
-    let stats = handle.stats();
-    let indexing = &stats.indexing;
-    let reindexing = &stats.reindexing;
-    let metrics = &stats.metrics;
-    let backup = &stats.backup;
-    let background = &stats.background;
+    let statistics = handle.stats();
+    let indexing = &statistics.indexing;
+    let reindexing = &statistics.reindexing;
+    let metrics = &statistics.metrics;
+    let backup = &statistics.backup;
+    let background = &statistics.background;
     HttpOk::with_data(
         format!("stats for '{db_name}'"),
         json!({
-            "background_compaction_enabled": stats.background_compaction_enabled,
-            "shard_count": stats.shard_count,
+            "background_compaction_enabled": statistics.background_compaction_enabled,
+            "shard_count": statistics.shard_count,
             "metrics": {
                 "average_search_ms": metrics.average_search_time().map(millis),
                 "search_p50_ms": metrics.search_percentile(500).map(millis),
@@ -71,9 +71,9 @@ pub(crate) async fn stats_handler(
                 "reindex_errors": metrics.reindex_errors,
             },
             "indexed": {
-                "documents": stats.document_count,
+                "documents": statistics.document_count,
                 "deleted": indexing.total_documents_deleted,
-                "segments": stats.segment_count,
+                "segments": statistics.segment_count,
             },
             "reindexing": {
                 "status": reindexing.status,
@@ -103,7 +103,7 @@ pub(crate) async fn stats_handler(
             "mb_done": backup.mb_done,
             "mb_total": backup.mb_total,
             "eta_seconds": backup.eta_seconds,
-            "restoring": stats.restoring,
+            "restoring": statistics.restoring,
             }
         }),
         &ctx,
@@ -112,6 +112,7 @@ pub(crate) async fn stats_handler(
 }
 
 /// `GET /api/metrics`: every live database's counters in the Prometheus text format.
+#[allow(unused_must_use)]
 pub(crate) async fn prometheus_metrics_handler(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -134,7 +135,7 @@ pub(crate) async fn prometheus_metrics_handler(
             ("corelamo_search_seconds", "histogram"),
             ("corelamo_indexing_seconds", "histogram"),
         ] {
-            let _ = writeln!(out, "# TYPE {name} {kind}");
+            writeln!(out, "# TYPE {name} {kind}");
         }
         for slot in slots {
             if slot.state() != SlotState::Live {
@@ -143,35 +144,35 @@ pub(crate) async fn prometheus_metrics_handler(
             let Ok(manager) = slot.manager() else {
                 continue;
             };
-            let stats = manager.stats();
-            let m = &stats.metrics;
+            let metrics_stats = manager.stats();
+            let m = &metrics_stats.metrics;
             let db = slot.0.replace('\\', "\\\\").replace('"', "\\\"");
-            let _ = writeln!(
+            writeln!(
                 out,
                 "corelamo_documents{{db=\"{db}\"}} {}",
-                stats.document_count
+                metrics_stats.document_count
             );
-            let _ = writeln!(
+            writeln!(
                 out,
                 "corelamo_segments{{db=\"{db}\"}} {}",
-                stats.segment_count
+                metrics_stats.segment_count
             );
-            let _ = writeln!(
+            writeln!(
                 out,
                 "corelamo_search_requests_total{{db=\"{db}\"}} {}",
                 m.search_requests
             );
-            let _ = writeln!(
+            writeln!(
                 out,
                 "corelamo_search_errors_total{{db=\"{db}\"}} {}",
                 m.search_errors
             );
-            let _ = writeln!(
+            writeln!(
                 out,
                 "corelamo_indexing_requests_total{{db=\"{db}\"}} {}",
                 m.indexing_requests
             );
-            let _ = writeln!(
+            writeln!(
                 out,
                 "corelamo_indexing_errors_total{{db=\"{db}\"}} {}",
                 m.indexing_errors
@@ -206,6 +207,7 @@ pub(crate) async fn prometheus_metrics_handler(
 }
 
 /// One histogram in the Prometheus text format: cumulative `le` buckets, `+Inf`, sum, count.
+#[allow(unused_must_use)]
 fn write_histogram(
     out: &mut String,
     name: &str,
@@ -218,11 +220,11 @@ fn write_histogram(
     for (i, &count) in counts.iter().enumerate() {
         cumulative += count;
         let le = core_core::metrics::bucket_upper_bound(i).as_secs_f64();
-        let _ = writeln!(out, "{name}_bucket{{db=\"{db}\",le=\"{le}\"}} {cumulative}");
+        writeln!(out, "{name}_bucket{{db=\"{db}\",le=\"{le}\"}} {cumulative}");
     }
-    let _ = writeln!(out, "{name}_bucket{{db=\"{db}\",le=\"+Inf\"}} {cumulative}");
-    let _ = writeln!(out, "{name}_sum{{db=\"{db}\"}} {}", sum.as_secs_f64());
-    let _ = writeln!(out, "{name}_count{{db=\"{db}\"}} {cumulative}");
+    writeln!(out, "{name}_bucket{{db=\"{db}\",le=\"+Inf\"}} {cumulative}");
+    writeln!(out, "{name}_sum{{db=\"{db}\"}} {}", sum.as_secs_f64());
+    writeln!(out, "{name}_count{{db=\"{db}\"}} {cumulative}");
 }
 
 //needs to become configurable

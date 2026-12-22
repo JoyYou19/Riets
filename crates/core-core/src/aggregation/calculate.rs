@@ -439,8 +439,9 @@ fn collect_names<'expression>(
                 collect_names(argument, names);
             }
         }
-        Expression::Window { input, .. } => collect_names(input, names),
-        Expression::InTimeContext { input, .. } => collect_names(input, names),
+        Expression::Window { input, .. } | Expression::InTimeContext { input, .. } => {
+            collect_names(input, names)
+        }
     }
 }
 

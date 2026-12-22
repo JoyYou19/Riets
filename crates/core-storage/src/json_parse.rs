@@ -220,7 +220,6 @@ pub fn validate_leaf(field: &FieldPolicy, value: &OwnedValue) -> Result<(), Fail
             | (FieldKind::Float, OwnedValue::Static(F64(_)))
             | (FieldKind::Bool, OwnedValue::Static(JsonBool(_)))
     );
-    
 
     if already_valid {
         return Ok(());

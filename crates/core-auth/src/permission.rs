@@ -46,5 +46,3 @@ pub enum Permission {
     BackupIncremental,
     DeleteBackup,
 }
-
-

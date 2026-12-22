@@ -20,7 +20,7 @@ use crate::shard_manager::graph_reads::{
 /// What a search's `graph` block adds before ranking.
 pub(super) struct SearchGraphParts {
     /// `restrict`: per shard, the only documents the search may return.
-    pub(super) allowed: Option<Arc<Vec<RoaringTreemap>>>,
+    pub(super) allowed: Option<Arc<[RoaringTreemap]>>,
     /// The `restrict` walk stopped at max_nodes: some connected documents were not searched.
     pub(super) truncated: bool,
 }
@@ -64,7 +64,7 @@ impl ShardManager {
         };
         let (allowed, truncated) = self.allowed_by_walk(restrict).await?;
         Ok(SearchGraphParts {
-            allowed: Some(Arc::new(allowed)),
+            allowed: Some(Arc::from(allowed)),
             truncated,
         })
     }

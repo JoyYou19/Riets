@@ -74,8 +74,8 @@ impl ShardManager {
 
         let k = fetch.min(MAX_VECTOR_RESULTS);
         //stupid but so that this works too insetead of passing filters
-        let empty_groups = Arc::new(Vec::<QueryGroup>::new());
-        let empty_plans = Arc::new(Vec::<RankPlan>::new());
+        let empty_groups: Arc<[QueryGroup]> = Arc::from([]);
+        let empty_plans: Arc<[RankPlan]> = Arc::from([]);
         let (_, prepared_shards) = self
             .collect_statistics_once(&empty_groups, &empty_plans, filters, None, None)
             .await?;
@@ -118,10 +118,10 @@ impl ShardManager {
                 command,
                 policy,
                 None,
-                Arc::new(Vec::new()),
+                Arc::from([]),
                 &[],
                 None,
-                Arc::new(Vec::new()),
+                Arc::new([]),
             )
             .await?;
         Ok((hits, total))

@@ -196,6 +196,7 @@ impl Databases {
             )));
         }
         slots.insert(slot.0.clone(), slot);
+        drop(slots);
         Ok(())
     }
 

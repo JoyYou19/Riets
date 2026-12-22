@@ -3,14 +3,16 @@ use crate::types::{ARRAY_ROW_FLAG, DocId};
 use memmap2::Mmap;
 use std::{fmt, sync::Arc};
 mod sealed {
-    pub trait Sealed {}
+    pub(crate) trait Sealed {}
     impl Sealed for u32 {}
     impl Sealed for u64 {}
 }
 
 /// A little-endian integer a column can hold in place. Only `u32` and `u64`: every bit
 /// pattern is a valid value, which is what makes reading them straight from mapped bytes sound.
-pub trait Word: sealed::Sealed + Copy + Ord + Default + fmt::Debug + Send + Sync + 'static {
+pub(crate) trait Word:
+    sealed::Sealed + Copy + Ord + Default + fmt::Debug + Send + Sync + 'static
+{
     const BYTES: usize;
     fn append_le_bytes(self, buffer: &mut Vec<u8>);
 }
@@ -34,7 +36,7 @@ impl Word for u64 {
 compile_error!("numeric columns are read in place from little-endian files");
 
 /// no heap: the OS pages it in on first use and can drop those pages under memory pressure.
-pub enum Column<T: Word> {
+pub(crate) enum Column<T: Word> {
     /// in-memory segments
     Owned(Arc<[T]>),
 
@@ -47,14 +49,14 @@ pub enum Column<T: Word> {
 
 impl<T: Word> Column<T> {
     #[must_use]
-    pub fn owned(values: Vec<T>) -> Self {
+    pub(crate) fn owned(values: Vec<T>) -> Self {
         Self::Owned(values.into())
     }
 
     /// A view of `length` words at byte `offset` of `map`, or `None` when that range does not
     /// fit inside the map or is not aligned.
     #[must_use]
-    pub fn mapped(map: &Arc<Mmap>, offset: usize, length: usize) -> Option<Self> {
+    pub(crate) fn mapped(map: &Arc<Mmap>, offset: usize, length: usize) -> Option<Self> {
         let byte_length = length.checked_mul(T::BYTES)?;
         let end = offset.checked_add(byte_length)?;
         let bytes = map.get(offset..end)?;
@@ -72,7 +74,7 @@ impl<T: Word> Column<T> {
 
     #[inline]
     #[must_use]
-    pub fn as_slice(&self) -> &[T] {
+    pub(crate) fn as_slice(&self) -> &[T] {
         match self {
             Self::Owned(values) => values,
             Self::Mapped {
@@ -99,7 +101,7 @@ impl<T: Word> Column<T> {
 
     #[inline]
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::Owned(values) => values.len(),
             Self::Mapped { length, .. } => *length,
@@ -108,13 +110,13 @@ impl<T: Word> Column<T> {
 
     #[inline]
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// True when the column reads from a mapped file rather than the heap.
     #[must_use]
-    pub const fn is_mapped(&self) -> bool {
+    pub(crate) const fn is_mapped(&self) -> bool {
         matches!(self, Self::Mapped { .. })
     }
 }
