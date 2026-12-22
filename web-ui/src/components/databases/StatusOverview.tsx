@@ -90,8 +90,6 @@ function MetricGroup({
   p99Ms?: number | null;
 
 }) {
-  const errorRate =
-    requests != null && requests > 0 && errors != null ? (errors / requests) * 100 : null;
   return (
     <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
       <p className="text-sm font-semibold text-gray-900">{title}</p>
@@ -104,10 +102,6 @@ function MetricGroup({
                 value={
                   <span className={errors&&errors > 0 ? "text-red-600" : undefined}>
                     {formatNumber(errors)}
-                    {errors != null &&
-                      errors > 0 &&
-                      errorRate != null &&
-                      ` (${errorRate < 0.1 ? "<0.1" : errorRate.toFixed(1)}%)`}
                   </span>
                 }
               />

@@ -3,7 +3,7 @@ export default function CorelamoConfigPage(){
     return(
         <form className="rounded-lg border border-gray-200 bg-white m-4">
             <header className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
-                <h2 className="text-sm font-semibold text-gray-900">Corelamo Configuration</h2>
+                <h2 className="text-sm font-semibold text-gray-900">Corelamo configuration</h2>
             </header>
             <div className="space-y-6 p-4">
                 embedding-max-chars = "4096"<br/>

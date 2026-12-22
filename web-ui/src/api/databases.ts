@@ -9,6 +9,7 @@ import type {
   renameDatabaseRequest,
 } from "../types/database";
 import type { DefaultResponse } from "../types/api";
+import type { DatabaseDictionary } from "../types/dictionary";
 const dbPath = (name: string) => `/api/databases/${seg(name)}`;
 
 export const listDatabases = (signal?: AbortSignal) =>
@@ -69,3 +70,12 @@ export const setDatabaseConfig = (name: string, req: DatabaseConfig, signal?: Ab
 
 export const renameDatabase = (name: string, req: renameDatabaseRequest, signal?: AbortSignal) =>
   apiFetch<DefaultResponse>(`${dbPath(name)}/rename-database`, { method:"POST", body:req, signal });
+
+export const setDatabaseDict = (name: string, req: DatabaseDictionary, signal?: AbortSignal) =>
+  apiFetch<DefaultResponse>(`${dbPath(name)}/set-dictionary`, { method:"POST", TomlBody:req, signal });
+
+export const reloadDatabaseDict = (name: string, signal?: AbortSignal) =>
+  apiFetch<DefaultResponse>(`${dbPath(name)}/reload-dictionary`, { method:"POST", signal });
+
+export const getDatabaseDict = (name: string, signal?: AbortSignal) =>
+  apiFetch<DatabaseDictionary>(`${dbPath(name)}/dictionary`, { signal });

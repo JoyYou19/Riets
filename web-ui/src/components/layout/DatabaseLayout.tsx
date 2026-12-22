@@ -78,6 +78,9 @@ export default function DatabaseLayout() {
           <NavLink to={`${base}/logs`} className={tabClass}>
             Logs
           </NavLink>
+          <NavLink to={`${base}/dictionary`} className={tabClass}>
+            Dictionary
+          </NavLink>
         </nav>
       </header>
 

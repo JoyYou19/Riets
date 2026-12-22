@@ -15,6 +15,9 @@ export const keys = {
   allFields: (db: string) => ["databases", db, "all-fields"] as const,
   databaseConfig: (db: string) => ["databases", db, "config"] as const,
   databasePolicy: (db: string) => ["databases", db, "policy"] as const,
+  databaseDict: (db: string) => ["databases", db, "dictionary"] as const,
+  databaseBackups: (db: string) => ["databases", db, "backups"] as const,
+  databaseLogs: (db: string, date?: string) => ["databases", db, "logs", date ?? "latest"] as const,
 
   retrieve: (db: string, ids: string[]) => ["databases", db, "documents", "retrieve", ids] as const,
   lookup: (db: string, req: LookupRequest) => ["databases", db, "documents", "lookup", req] as const,

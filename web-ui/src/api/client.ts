@@ -1,6 +1,7 @@
 import * as toml from "toml";
 import * as json2toml from "json2toml";
 import type { DatabaseConfig } from "../types/database";
+import type { DatabaseDictionary } from "../types/dictionary";
 
 const BASE_URL: string = import.meta.env.VITE_API_URL ?? "";
 
@@ -39,8 +40,9 @@ type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export interface RequestOptions {
   method?: Method;
   body?: unknown;
-  TomlBody?: DatabaseConfig;
+  TomlBody?: DatabaseConfig|DatabaseDictionary;
   signal?: AbortSignal;
+  returnText?: boolean;
 }
 
 export const seg = (value: string) => encodeURIComponent(value);
@@ -86,10 +88,18 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     throw new ApiError(res.status, title, message, requestId, responseBody);
   }
 
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  if (!text) return undefined as T;
+  if (res.status === 204) {
+  return (options.returnText ? "" : undefined) as T;
+  }
 
+  const text = await res.text();
+
+  if (!text) {
+    return (options.returnText ? "" : undefined) as T;
+  }
+
+  if(options.returnText)return text as T;
+  
   const isJson = res.headers.get("Content-Type")?.includes("application/json");
   return (isJson ? JSON.parse(text) : toml.parse(text)) as T;
 }

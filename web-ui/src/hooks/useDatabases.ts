@@ -12,9 +12,13 @@ import {
   setDatabasePolicy,
   renameDatabase,
   abortDatabaseReindex,
+  getDatabaseDict,
+  setDatabaseDict,
+  reloadDatabaseDict
 } from "../api/databases";
 import type { DatabaseConfig, DatabaseStatusResponse, ListDatabasesResponse, Policy } from "../types/database";
 import { keys } from "./queryKeys";
+import type { DatabaseDictionary } from "../types/dictionary";
 
 export const useDatabaseList = () =>
   useQuery({
@@ -54,7 +58,7 @@ function applyToList(
 }
 
 const hasBackgroundWork = (res?: DatabaseStatusResponse) =>
-  !!res && ((res.data.reindexing.status === "preparing" || res.data.reindexing.status === "active") || (res.data.backup.status === "preparing" || res.data.backup.status === "active"));
+  !!res && ((res.data.reindexing.status === "preparing" || res.data.reindexing.status === "reindexing") || (res.data.backup.status === "preparing" || res.data.backup.status === "running"));
 
 
 export function useCreateDatabase(){
@@ -117,15 +121,15 @@ export function useRenameDatabase(){
   });
 }
 
-export const useDatabaseStatus = (name: string) =>
+export const useDatabaseStatus = (name: string, forcePoll?: boolean) =>
   useQuery({
     queryKey: keys.databaseStatus(name),
     queryFn: ({ signal }) => getDatabaseStatus(name, signal),
     select: (res) => res.data,
     enabled: !!name,
-    refetchInterval: (query) => (hasBackgroundWork(query.state.data) ? 2000 : false),
+    refetchInterval: (query) => (forcePoll || hasBackgroundWork(query.state.data) ? 500 : false),
   });
-
+  
 export const useAllFields = (name: string) =>
   useQuery({
     queryKey: keys.allFields(name),
@@ -240,5 +244,50 @@ export function useDatabasePolicy(name: string){
     isSaving: mutation.isPending,
     saveError: mutation.error,
     resetSaveError: mutation.reset,
+  };
+}
+
+export function useDatabaseDict(name: string){
+  const qc = useQueryClient();
+  const key = keys.databaseDict(name);
+
+  const query =useQuery({
+    queryKey: keys.databaseDict(name),
+    queryFn: ({ signal }) => getDatabaseDict(name, signal),
+    enabled: !!name,
+  });
+  const mutation = useMutation({
+    mutationFn: (dict: DatabaseDictionary) => setDatabaseDict(name, dict),
+    onSuccess: (_res, dict) => {
+      qc.setQueryData<DatabaseDictionary>(key, dict);
+      qc.invalidateQueries({ queryKey: key });
+    },
+  });
+  const rel = useMutation({
+    mutationFn: () => reloadDatabaseDict(name),
+    onSuccess: (_res) => {
+      qc.invalidateQueries({ queryKey: key });
+    },
+  });
+  return {
+    // reading
+    dictionary: query.data,
+    isLoading: query.isPending,
+    loadError: query.error,
+    refetch: query.refetch,
+
+    // writing
+    save: mutation.mutate,
+    saveAsync: mutation.mutateAsync,
+    isSaving: mutation.isPending,
+    saveError: mutation.error,
+    resetSaveError: mutation.reset,
+    
+    // reloading
+    reload: rel.mutate,
+    reloadAsync: rel.mutateAsync,
+    isReloading: rel.isPending,
+    reloadError: rel.error,
+    resetReloadError: rel.reset,
   };
 }

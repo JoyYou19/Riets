@@ -14,6 +14,7 @@ import DatabaseConfigPage from "./pages/DatabaseConfigPage"
 import DatabaseBackupsPage from "./pages/DatabaseBackupsPage"
 import DatabaseLogsPage from "./pages/DatabaseLogsPage"
 import CorelamoConfigPage from "./pages/CorelamoConfigPage"
+import DatabaseDictionaryPage from "./pages/DatabaseDictionaryPage";
 
 
 
@@ -40,7 +41,7 @@ export default function App() {
           <Route path="db_config" element={<DatabaseConfigPage />} />
           <Route path="backups" element={<DatabaseBackupsPage />} />
           <Route path="logs" element={<DatabaseLogsPage />} />
-
+          <Route path="dictionary" element={<DatabaseDictionaryPage />} />
         </Route>
 
         <Route path="users" element={<UsersPage />} />

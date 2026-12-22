@@ -1,5 +1,5 @@
 import type { ApiResponse } from "./api"
-export const STATUS =["disabled", "preparing", "waiting", "embedding", "active","failing", "failed", "idle", "complete"] as const;
+export const STATUS =["disabled", "preparing", "waiting", "embedding", "active","failing", "failed", "idle", "complete", "running", "reindexing"] as const;
 export type Status = (typeof STATUS)[number];
 
 export interface CreateDatabaseRequest{
@@ -119,11 +119,6 @@ export interface FieldPolicy {
 export const EXACT_MODES = ["case-sensitive", "case-insensitive"] as const;
 export type ExactMode = (typeof EXACT_MODES)[number];
 
-/**
- * A node in the document policy:
- * - FieldPolicy: a leaf field (has `$type`)
- * - [DocumentPolicy]: a list of nested objects, e.g. `"cast": [{ "name": {...}, "surname": {...} }]`
- */
 export type PolicyNode = FieldPolicy | [DocumentPolicy];
 export type DocumentPolicy = { [field: string]: PolicyNode };
 export type SyncMode = "SyncEach"|"Manual";
