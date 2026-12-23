@@ -111,16 +111,16 @@ export default function DBConfig({ configuration, db }: Props) {
 
   return (
     <form
-      className="rounded-lg border border-gray-200 bg-white"
+      className="rounded-lg border border-line bg-surface"
       onSubmit={(e) => {
         e.preventDefault();
         save(config, { onSuccess: () => setJustSaved(true) });
       }}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
         <div>
-          <h2 className="text-sm font-semibold text-gray-900">Database configuration</h2>
-          {dirty && <p className="text-xs text-amber-700">Unsaved changes</p>}
+          <h2 className="text-sm font-semibold text-fg">Database configuration</h2>
+          {dirty && <p className="text-xs text-warning-fg">Unsaved changes</p>}
         </div>
         <div className="flex gap-2">
           {!same(config, defaultConfig)&& !same(defaultConfig, configuration) && (
@@ -287,7 +287,7 @@ export default function DBConfig({ configuration, db }: Props) {
             />
           ))}
           {cascadeHasDuplicates && (
-            <p className="text-xs text-amber-700 sm:col-span-2">Two or more steps share the same position.</p>
+            <p className="text-xs text-warning-fg sm:col-span-2">Two or more steps share the same position.</p>
           )}
         </Section>
       </div>
@@ -297,13 +297,13 @@ export default function DBConfig({ configuration, db }: Props) {
 
 
 const inputClass =
-  "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 invalid:border-red-400";
+  "rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent invalid:border-danger-line";
 
 function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <fieldset>
-      <legend className="text-xs font-semibold uppercase tracking-wide text-gray-500">{title}</legend>
-      {description && <p className="mt-1 text-xs text-gray-500">{description}</p>}
+      <legend className="text-xs font-semibold uppercase tracking-wide text-muted">{title}</legend>
+      {description && <p className="mt-1 text-xs text-muted">{description}</p>}
       <div className="mt-2 grid gap-x-10 gap-y-1 sm:grid-cols-2">{children}</div>
     </fieldset>
   );
@@ -311,12 +311,12 @@ function Section({ title, description, children }: { title: string; description?
 
 function Row({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-gray-100 py-1.5">
+    <div className="flex items-center justify-between gap-4 border-b border-line-soft py-1.5">
       <div className="min-w-0">
-        <label htmlFor={id} className="block text-sm text-gray-700">
+        <label htmlFor={id} className="block text-sm text-fg-soft">
           {label}
         </label>
-        {hint && <p className="text-xs text-gray-400">{hint}</p>}
+        {hint && <p className="text-xs text-faint">{hint}</p>}
       </div>
       <div className="shrink-0">{children}</div>
     </div>
@@ -332,7 +332,7 @@ function CheckboxField({ label, checked, onChange }: { label: string; checked: b
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 cursor-pointer accent-blue-600"
+        className="h-4 w-4 cursor-pointer accent-accent"
       />
     </Row>
   );
@@ -410,7 +410,7 @@ function NumberField({ label, value, onChange, hint, suffix, min = 0, max, step 
           }}
           className={`${inputClass} w-32 text-right tabular-nums`}
         />
-        <span className="w-8 text-xs text-gray-400">{suffix}</span>
+        <span className="w-8 text-xs text-faint">{suffix}</span>
       </div>
     </Row>
   );

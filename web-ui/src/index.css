@@ -1,13 +1,116 @@
 @import "tailwindcss";
 
-/* Tailwind v4 makes plain `border` use the text color; this restores v3's light gray default. */
-@layer base {
-  *,
-  ::after,
-  ::before,
-  ::backdrop,
-  ::file-selector-button {
-    border-color: var(--color-gray-200, currentColor);
-  }
+/*
+ * Dark mode = a "dark" class on <html>, set by ThemeContext (and by the small script in
+ * index.html before React loads). `dark:` still works for one-off cases.
+ */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Colors by ROLE, not by shade. Components use these names (bg-surface, text-muted,
+ * border-line, ...) and never a raw gray/blue, so they switch with the theme on their own.
+ * Light values here; dark values in .dark below. Every token must exist in both.
+ */
+@theme {
+  /* backgrounds */
+  --color-canvas: #f9fafb; /* page background behind everything */
+  --color-surface: #ffffff; /* panels, cards, tables, inputs, modals, sidebar */
+  --color-subtle: #f3f4f6; /* table headers, code blocks, chips, segmented-control track */
+  --color-hover: #f3f4f6; /* row and ghost-button hover */
+
+  /* borders */
+  --color-line: #e5e7eb; /* panel and table borders, dividers */
+  --color-line-soft: #f3f4f6; /* row dividers inside a panel */
+  --color-line-strong: #d1d5db; /* input and secondary-button borders */
+
+  /* text */
+  --color-fg: #111827; /* headings, main text, values */
+  --color-fg-soft: #374151; /* labels, body text */
+  --color-muted: #6b7280; /* hints, secondary text, table head labels */
+  --color-faint: #9ca3af; /* placeholders, timestamps, disabled, the very quiet stuff */
+
+  /* accent (links, primary buttons, selection, focus) */
+  --color-accent: #2563eb; /* primary button background, focus ring, progress bar */
+  --color-accent-hover: #1d4ed8;
+  --color-accent-fg: #1d4ed8; /* accent-colored text and links */
+  --color-accent-soft: #eff6ff; /* selected chip / active nav background */
+  --color-accent-line: #bfdbfe; /* border of accent-soft boxes */
+  --color-on-accent: #ffffff; /* text on an accent (or danger) background */
+
+  /* status: -fg text, -soft background, -line border */
+  --color-danger: #dc2626; /* danger button background */
+  --color-danger-hover: #b91c1c;
+  --color-danger-fg: #b91c1c;
+  --color-danger-soft: #fef2f2;
+  --color-danger-line: #fecaca;
+
+  --color-success-fg: #15803d;
+  --color-success-soft: #f0fdf4;
+  --color-success-line: #bbf7d0;
+  --color-success-dot: #22c55e; /* "running" dot */
+
+  --color-warning-fg: #b45309;
+  --color-warning-soft: #fffbeb;
+  --color-warning-line: #fde68a;
+
+  /* search-term highlight (<mark>) */
+  --color-highlight: #fef08a;
+  --color-highlight-fg: #111827;
+
+  /* modal backdrop */
+  --color-backdrop: rgb(0 0 0 / 0.4);
 }
 
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark; /* native checkboxes, selects, date pickers and scrollbars turn dark too */
+
+  --color-canvas: #0d1117;
+  --color-surface: #161b22;
+  --color-subtle: #1f2630;
+  --color-hover: #222a35;
+
+  --color-line: #2d333b;
+  --color-line-soft: #21262d;
+  --color-line-strong: #3d444d;
+
+  --color-fg: #e6edf3;
+  --color-fg-soft: #c9d1d9;
+  --color-muted: #8b949e;
+  --color-faint: #6e7681;
+
+  --color-accent: #2f81f7;
+  --color-accent-hover: #4493f8;
+  --color-accent-fg: #58a6ff;
+  --color-accent-soft: #15263f;
+  --color-accent-line: #1f4a7f;
+  --color-on-accent: #ffffff;
+
+  --color-danger: #da3633;
+  --color-danger-hover: #f85149;
+  --color-danger-fg: #ff7b72;
+  --color-danger-soft: #2d1517;
+  --color-danger-line: #6e2a2b;
+
+  --color-success-fg: #3fb950;
+  --color-success-soft: #12261a;
+  --color-success-line: #235232;
+  --color-success-dot: #3fb950;
+
+  --color-warning-fg: #d29922;
+  --color-warning-soft: #2b2111;
+  --color-warning-line: #5e4618;
+
+  --color-highlight: #6b5a12;
+  --color-highlight-fg: #fff8c5;
+
+  --color-backdrop: rgb(1 4 9 / 0.7);
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-fg);
+}

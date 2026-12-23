@@ -13,7 +13,7 @@ export default function Input({ label, hint, error, id, className = "", ...rest 
   return (
     <div className="space-y-1">
       {label && (
-        <label htmlFor={inputId} className="block text-sm font-medium text-gray-700">
+        <label htmlFor={inputId} className="block text-sm font-medium text-fg-soft">
           {label}
         </label>
       )}
@@ -21,14 +21,14 @@ export default function Input({ label, hint, error, id, className = "", ...rest 
         id={inputId}
         aria-invalid={!!error}
         {...rest}
-        className={`w-full rounded-md border bg-white px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 ${
-          error ? "border-red-400" : "border-gray-300"
+        className={`w-full rounded-md border bg-surface px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent ${
+          error ? "border-danger-line" : "border-line-strong"
         } ${className}`}
       />
       {error ? (
-        <p className="text-xs text-red-600">{error}</p>
+        <p className="text-xs text-danger-fg">{error}</p>
       ) : (
-        hint && <p className="text-xs text-gray-500">{hint}</p>
+        hint && <p className="text-xs text-muted">{hint}</p>
       )}
     </div>
   );

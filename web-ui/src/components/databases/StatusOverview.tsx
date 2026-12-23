@@ -31,8 +31,8 @@ export default function StatusOverview({ status, name }: { status: Status, name:
           p50Ms={m.indexing_p50_ms} p95Ms={m.indexing_p95_ms} p99Ms={m.indexing_p99_ms}
         />
         <MetricGroup title="Reindex" requests={m.reindex_requests} errors={m.reindex_errors} />
-        <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
-          <p className="text-sm font-semibold text-gray-900">Background</p>
+        <div className="rounded-lg border border-line bg-surface px-4 py-3">
+          <p className="text-sm font-semibold text-fg">Background</p>
           <dl className="mt-2 space-y-1 text-sm">
             <Row label="Shards compacting" value={formatNumber(background.shards_compacting)} />
             <Row label="Shards embedding" value={formatNumber(background.shards_embedding)} />
@@ -91,8 +91,8 @@ function MetricGroup({
 
 }) {
   return (
-    <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
-      <p className="text-sm font-semibold text-gray-900">{title}</p>
+    <div className="rounded-lg border border-line bg-surface px-4 py-3">
+      <p className="text-sm font-semibold text-fg">{title}</p>
       <dl className="mt-2 space-y-1 text-sm">
         { title != "Search" && (
             <>
@@ -100,7 +100,7 @@ function MetricGroup({
               <Row
                 label="Errors"
                 value={
-                  <span className={errors&&errors > 0 ? "text-red-600" : undefined}>
+                  <span className={errors&&errors > 0 ? "text-danger-fg" : undefined}>
                     {formatNumber(errors)}
                   </span>
                 }
@@ -126,8 +126,8 @@ function MetricGroup({
 function Row({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex justify-between gap-4">
-      <dt className="text-gray-500">{label}</dt>
-      <dd className="tabular-nums text-gray-900">{value}</dd>
+      <dt className="text-muted">{label}</dt>
+      <dd className="tabular-nums text-fg">{value}</dd>
     </div>
   );
 }
@@ -149,12 +149,12 @@ function JobCard({
 }) {
   const abortReindex = db_name ? useAbortReindex(db_name): undefined;
   return (
-    <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
+    <div className="rounded-lg border border-line bg-surface px-4 py-3">
       <div className="flex items-center justify-between">
         <div className="flex gap-2 items-center">
-          <p className="text-sm font-semibold text-gray-900">{title}</p>
+          <p className="text-sm font-semibold text-fg">{title}</p>
           {(abortReindex && (status === "active" || status === "preparing" || status === "waiting" || status === "failing")) && (
-            <span className="cursor-pointer text-red-700 inline-flex text-xs font-medium" onClick={() => abortReindex.mutate()}>
+            <span className="cursor-pointer text-danger-fg inline-flex text-xs font-medium" onClick={() => abortReindex.mutate()}>
               abort
             </span>
           )}
@@ -164,7 +164,7 @@ function JobCard({
       {status=== "active" ? (
         <div className="mt-3 space-y-1.5">
           <ProgressBar percent={percent} />
-          <div className="flex justify-between text-xs text-gray-500">
+          <div className="flex justify-between text-xs text-muted">
             <span>{detail}</span>
             <span className="tabular-nums">
               {percent}% · ETA {formatEta(etaSeconds)}
@@ -172,7 +172,7 @@ function JobCard({
           </div>
         </div>
       ) : (
-        <p className="mt-2 text-xs text-gray-500">{detail}</p>
+        <p className="mt-2 text-xs text-muted">{detail}</p>
       )}
     </div>
   );
@@ -189,7 +189,7 @@ function statusToTone(status: string) {
     case "disabled":
       return "gray";
     case "complete":
-      return "green";
+      return "success";
     case "failing":
     case "failed":
       return "red";

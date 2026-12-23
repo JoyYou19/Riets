@@ -47,7 +47,7 @@ interface Props {
 }
 
 const inputClass =
-  "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500";
+  "rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent";
 
 export default function SearchOptions(props: Props) {
   const { allFields } = props;
@@ -56,7 +56,7 @@ export default function SearchOptions(props: Props) {
   return (
     <div className="space-y-3">
       {noFields && (
-        <p className="text-sm text-gray-500">No fields yet. Field pickers fill in once the database has documents.</p>
+        <p className="text-sm text-muted">No fields yet. Field pickers fill in once the database has documents.</p>
       )}
 
       <Section title="Filters" hint="Every result must meet all of these.">
@@ -74,7 +74,7 @@ export default function SearchOptions(props: Props) {
 
       <Section title="Return fields" hint="Fields each result includes. Overwrites the policy list field settings.">
         <div className="space-y-2">
-          <label className="mb-1 block text-xs text-gray-700 text-mono">List true:</label>
+          <label className="mb-1 block text-xs text-fg-soft text-mono">List true:</label>
           <FieldChips
             label="List fields"
             fields={Object.keys(allFields).sort()}
@@ -93,7 +93,7 @@ export default function SearchOptions(props: Props) {
               props.onReturnFieldsChange(next);
             }}
           />
-          <label className="mb-1 block text-xs text-gray-700 text-mono">List false:</label>
+          <label className="mb-1 block text-xs text-fg-soft text-mono">List false:</label>
           <FieldChips
             label="List not fields"
             fields={Object.keys(allFields).sort()}
@@ -129,10 +129,10 @@ export default function SearchOptions(props: Props) {
       </Section>
 
       <Section title="Other">
-        <label className="flex items-center gap-2 text-sm text-gray-700">
+        <label className="flex items-center gap-2 text-sm text-fg-soft">
           <input
             type="checkbox"
-            className="size-4 accent-blue-600"
+            className="size-4 accent-accent"
             checked={props.wildcardEnabled}
             onChange={(e) => props.onWildcardEnabledChange(e.target.checked)}
           />
@@ -146,9 +146,9 @@ export default function SearchOptions(props: Props) {
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
-    <section className="rounded-lg border border-gray-200 bg-white p-3">
-      <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
-      {hint && <p className="mb-2 text-xs text-gray-500">{hint}</p>}
+    <section className="rounded-lg border border-line bg-surface p-3">
+      <h3 className="text-sm font-semibold text-fg">{title}</h3>
+      {hint && <p className="mb-2 text-xs text-muted">{hint}</p>}
       {children}
     </section>
   );
@@ -292,11 +292,11 @@ function FilterEditor({
           onRemove={() => onChange(withoutKey(filters, field))}
         />
       ))}
-      {entries.length === 0 && <p className="text-xs text-gray-500">No filters.</p>}
+      {entries.length === 0 && <p className="text-xs text-muted">No filters.</p>}
       <Button
         size="sm"
         variant="ghost"
-        className="text-blue-700"
+        className="text-accent-fg"
         disabled={unused.length === 0}
         onClick={() => {
           const f = unused[0];
@@ -353,10 +353,10 @@ function FilterRow({
           // a plain number is sent as a JSON number, anything else (">=1990", "1990..1995") as a string
           onCommit={(t) => onValueChange(/^\s*-?\d+(\.\d+)?\s*$/.test(t) ? Number(t) : t.trim())}
           placeholder="2000, >=1990, 1990..1995"
-          className={`w-48 font-mono ${invalid ? "border-red-400" : ""}`}
+          className={`w-48 font-mono ${invalid ? "border-danger-line" : ""}`}
           title="a..b (inclusive), >=a, >a, <=a, <a, or an exact number"
         />
-        {invalid && <span className="text-xs text-red-600">not a number or range</span>}
+        {invalid && <span className="text-xs text-danger-fg">not a number or range</span>}
       </>
     );
   } else if (text) {
@@ -389,7 +389,7 @@ function FilterRow({
   } else {
     // same_element, explicit { range }, or anything else from a shared URL: keep it, show it read-only
     editor = (
-      <code className="min-w-0 flex-1 truncate rounded bg-gray-50 px-2 py-1 text-xs text-gray-600" title={JSON.stringify(value)}>
+      <code className="min-w-0 flex-1 truncate rounded bg-subtle px-2 py-1 text-xs text-fg-soft" title={JSON.stringify(value)}>
         {JSON.stringify(value)}
       </code>
     );
@@ -418,7 +418,7 @@ function FieldChips({
   onChange: (list: string[]) => void;
 }) {
   const all = [...new Set([...fields, ...selected])];
-  if (all.length === 0) return <p className="text-xs text-gray-500">No fields available.</p>;
+  if (all.length === 0) return <p className="text-xs text-muted">No fields available.</p>;
 
   const toggle = (f: string) =>
     onChange(selected.includes(f) ? selected.filter((x) => x !== f) : all.filter((x) => x === f || selected.includes(x)));
@@ -431,8 +431,8 @@ function FieldChips({
         return (
           <label
             key={f}
-            className={`cursor-pointer select-none rounded-full border px-2.5 py-0.5 font-mono text-xs has-focus-visible-ring-2 has-focus-visible-ring-blue-500 ${
-              on ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-300 text-gray-600 hover:bg-gray-50"
+            className={`cursor-pointer select-none rounded-full border px-2.5 py-0.5 font-mono text-xs has-focus-visible-ring-2 has-focus-visible-ring-accent ${
+              on ? "border-accent bg-accent-soft text-accent-fg" : "border-line-strong text-fg-soft hover:bg-hover"
             }`}
           >
             <input type="checkbox" className="sr-only" checked={on} onChange={() => toggle(f)} />
@@ -478,7 +478,7 @@ function SortEditor({
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
-        <label htmlFor={`${id}-mode`} className="text-sm text-gray-700">
+        <label htmlFor={`${id}-mode`} className="text-sm text-fg-soft">
           Mode
         </label>
         <select
@@ -496,7 +496,7 @@ function SortEditor({
             </option>
           ))}
         </select>
-        <span className="text-xs text-gray-500">
+        <span className="text-xs text-muted">
           {mode === "blend"
             ? "Mix field values with relevance by ratio."
             : "Sort by fields in this order, then relevance."}
@@ -505,7 +505,7 @@ function SortEditor({
 
       {entries.map(([field, opts], i) => (
         <div key={field} className="flex flex-wrap items-center gap-2">
-          {mode === "strict" && <span className="w-4 text-right text-xs text-gray-400">{i + 1}.</span>}
+          {mode === "strict" && <span className="w-4 text-right text-xs text-faint">{i + 1}.</span>}
           <FieldSelect
             label="Sort field"
             value={field}
@@ -541,7 +541,7 @@ function SortEditor({
             ))}
           </select>
           {mode === "blend" && (
-            <label className="flex items-center gap-1 text-xs text-gray-600">
+            <label className="flex items-center gap-1 text-xs text-fg-soft">
               ratio
               <input
                 type="number"
@@ -570,13 +570,13 @@ function SortEditor({
       ))}
 
       {mode === "blend" && ratioSum > 100 && (
-        <p className="text-xs text-red-600">Ratios add up to {ratioSum}. They must total 100 or less.</p>
+        <p className="text-xs text-danger-fg">Ratios add up to {ratioSum}. They must total 100 or less.</p>
       )}
-      {entries.length === 0 && <p className="text-xs text-gray-500">Sorted by relevance.</p>}
+      {entries.length === 0 && <p className="text-xs text-muted">Sorted by relevance.</p>}
       <Button
         size="sm"
         variant="ghost"
-        className="text-blue-700"
+        className="text-accent-fg"
         disabled={unused.length === 0}
         onClick={() => setFields({ ...fields, [unused[0]]: {} })}
       >
@@ -637,7 +637,7 @@ function HighlightEditor({
                   </option>
                 ))}
               </select>
-              <label className="flex items-center gap-1 text-xs text-gray-600">
+              <label className="flex items-center gap-1 text-xs text-fg-soft">
                 fragments
                 <input
                   type="number"
@@ -651,7 +651,7 @@ function HighlightEditor({
                   className={`${inputClass} w-16`}
                 />
               </label>
-              <label className="flex items-center gap-1 text-xs text-gray-600">
+              <label className="flex items-center gap-1 text-xs text-fg-soft">
                 size
                 <input
                   type="number"
@@ -666,10 +666,10 @@ function HighlightEditor({
                   title="Max bytes per fragment"
                 />
               </label>
-              <label className="flex items-center gap-1 text-xs text-gray-600">
+              <label className="flex items-center gap-1 text-xs text-fg-soft">
                 <input
                   type="checkbox"
-                  className="size-4 accent-blue-600"
+                  className="size-4 accent-accent"
                   checked={opts.sentence ?? false}
                   onChange={(e) => setOpt(key, opts, { sentence: e.target.checked || undefined })}
                 />
@@ -686,18 +686,18 @@ function HighlightEditor({
               </Button>
             </div>
             {notSearched && (
-              <p className="text-xs text-amber-700">
+              <p className="text-xs text-warning-fg">
                 {key} isn't in "Search in", so the search will fail. Add it there or use "every searched field".
               </p>
             )}
           </div>
         );
       })}
-      {entries.length === 0 && <p className="text-xs text-gray-500">No highlighting.</p>}
+      {entries.length === 0 && <p className="text-xs text-muted">No highlighting.</p>}
       <Button
         size="sm"
         variant="ghost"
-        className="text-blue-700"
+        className="text-accent-fg"
         disabled={unused.length === 0}
         onClick={() => setFields({ ...fields, [unused[0]]: {} })}
       >

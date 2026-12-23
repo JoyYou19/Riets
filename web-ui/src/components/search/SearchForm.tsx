@@ -54,7 +54,7 @@ interface Props {
 }
 
 const inputClass =
-  "rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500";
+  "rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent";
 
 export default function SearchForm({ onReset, onSubmit, all_fields, db_name, query, onQueryChange, filters, onFiltersChange, searchFields, onSearchFieldsChange, docs, onDocsChange, offset, returnFields, onReturnFieldsChange, sort, onSortChange, highlight, onHighlightChange, onOffsetChange, wildcardEnabled, onWildcardEnabledChange }: Props) {
   const [showOptions, setShowOptions]=useState(false);
@@ -71,7 +71,7 @@ export default function SearchForm({ onReset, onSubmit, all_fields, db_name, que
       >
         <fieldset className="min-w-0 flex-1 basis-96">
           <div className="flex justify-between">
-            <label className="text-sm font-medium text-gray-700">Query</label>
+            <label className="text-sm font-medium text-fg-soft">Query</label>
             <Button id="reset-query" size="sm" variant="ghost" onClick={()=>setBoxQuery("")}>
               Reset
             </Button>
@@ -82,7 +82,7 @@ export default function SearchForm({ onReset, onSubmit, all_fields, db_name, que
           ⌕
         </Button>
         <div>
-          <label htmlFor="search-docs" className="mb-1 block text-sm font-medium text-gray-700">
+          <label htmlFor="search-docs" className="mb-1 block text-sm font-medium text-fg-soft">
             Results
           </label>
           <input
@@ -98,7 +98,7 @@ export default function SearchForm({ onReset, onSubmit, all_fields, db_name, que
           />
         </div>
         <div>
-          <label htmlFor="search-offset" className="mb-1 block text-sm font-medium text-gray-700">
+          <label htmlFor="search-offset" className="mb-1 block text-sm font-medium text-fg-soft">
             Offset
           </label>
           <input
@@ -118,7 +118,7 @@ export default function SearchForm({ onReset, onSubmit, all_fields, db_name, que
         {showOptions ? (
             <>
               <div className="flex justify-between">
-                <span className="cursor-pointer mb-1 text-sm font-medium text-gray-700" onClick={()=>setShowOptions(false)}>
+                <span className="cursor-pointer mb-1 text-sm font-medium text-fg-soft" onClick={()=>setShowOptions(false)}>
                   Search options &#11206;
                   </span>
                 <Button size="sm" variant="ghost" title="reset options" onClick={onReset}>
@@ -137,7 +137,7 @@ export default function SearchForm({ onReset, onSubmit, all_fields, db_name, que
             </>
           ):(
             <div className="flex justify-between">
-              <span className="cursor-pointer mb-1 text-sm font-medium text-gray-700" onClick={()=>setShowOptions(true)}>
+              <span className="cursor-pointer mb-1 text-sm font-medium text-fg-soft" onClick={()=>setShowOptions(true)}>
                 Search options &#11208;
               </span>
               <Button size="sm" variant="ghost" title="reset options" onClick={onReset}>
@@ -397,7 +397,7 @@ function AutocompleteInput({
         <ul
           id={listId}
           role="listbox"
-          className="absolute left-0 right-0 z-10 mt-1 max-h-60 overflow-auto rounded-md border border-gray-300 bg-white py-1 text-sm shadow-lg"
+          className="absolute left-0 right-0 z-10 mt-1 max-h-60 overflow-auto rounded-md border border-line-strong bg-surface py-1 text-sm shadow-lg"
         >
           {options.map((opt, i) => (
             <li
@@ -411,11 +411,11 @@ function AutocompleteInput({
                 choose(opt);
               }}
               onMouseEnter={() => setActive(i)}
-              className={`cursor-pointer px-2 py-1 font-mono ${i === active ? "bg-blue-100" : ""}`}
+              className={`cursor-pointer px-2 py-1 font-mono ${i === active ? "bg-accent-soft" : ""}`}
             >
               {opt}
               {i === 0 && opt === data?.corrected.trim() && (
-                <span className="ml-2 text-xs text-gray-500">best match</span>
+                <span className="ml-2 text-xs text-muted">best match</span>
               )}
             </li>
           ))}
@@ -442,7 +442,7 @@ function GroupItems({
   const setItems = (next: QueryNode[]) => onQueryChange(makeCombinator(kind, next));
 
   return (
-    <div className="ml-3 space-y-2 border-l-2 border-gray-200 pl-3">
+    <div className="ml-3 space-y-2 border-l-2 border-line pl-3">
       {items.map((child, i) => (
         <QueryBox
           db_name={db_name}
@@ -453,8 +453,8 @@ function GroupItems({
           onRemove={() => setItems(items.filter((_, j) => j !== i))}
         />
       ))}
-      {items.length === 0 && <p className="text-xs text-gray-500">Empty group, add something to match.</p>}
-      <Button size="sm" variant="ghost" className="text-blue-700" onClick={() => setItems([...items, ""])}>
+      {items.length === 0 && <p className="text-xs text-muted">Empty group, add something to match.</p>}
+      <Button size="sm" variant="ghost" className="text-accent-fg" onClick={() => setItems([...items, ""])}>
         + Add
       </Button>
     </div>

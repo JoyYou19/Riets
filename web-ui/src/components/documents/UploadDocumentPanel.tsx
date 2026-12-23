@@ -153,17 +153,17 @@ export default function UploadDocumentPanel({ db, initialMode = "insert" }: Prop
         />
         <label
           htmlFor={inputId}
-          className="block cursor-pointer rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-500 hover:bg-gray-50 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500"
+          className="block cursor-pointer rounded-md border border-line-strong bg-surface px-3 py-1.5 text-sm text-muted hover:bg-hover peer-focus-visible:ring-2 peer-focus-visible:ring-accent"
         >
           {files.length === 0
             ? "Select JSON files"
             : files.map((file, i) => (
                 <div className="flex items-center gap-2" key={`${file.name}-${i}`}>
-                  <span className="truncate font-mono text-xs text-gray-800">{file.name}</span>
+                  <span className="truncate font-mono text-xs text-fg">{file.name}</span>
                 </div>
               ))}
         </label>
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-muted">
           Select one or more JSON files to upload. Each file should contain a valid JSON object or an array of objects,
           where each object is a document that contains the id field specified in the database policy, unless AutoID is
           set.

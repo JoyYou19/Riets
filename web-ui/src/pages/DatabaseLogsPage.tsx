@@ -12,15 +12,15 @@ import { LEVEL_ORDER, levelTone, parseLogs, type LevelTone, type LogLine } from 
 const PAGE = 500; // rows rendered at once; long logs get a "show more" button
 
 const levelClass: Record<LevelTone, string> = {
-  red: "text-red-700",
-  amber: "text-amber-800",
-  blue: "text-blue-700",
-  gray: "text-gray-600",
+  red: "text-danger-fg",
+  amber: "text-warning-fg",
+  blue: "text-accent-fg",
+  gray: "text-fg-soft",
 };
 
 const rowTint: Record<LevelTone, string> = {
-  red: "bg-red-50/60",
-  amber: "bg-amber-50/60",
+  red: "bg-danger-soft/60",
+  amber: "bg-warning-soft/60",
   blue: "",
   gray: "",
 };
@@ -84,7 +84,7 @@ export default function DatabaseLogsPage() {
             setSearch(e.target.value);
             setLimit(PAGE);
           }}
-          className="min-w-48 flex-1 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+          className="min-w-48 flex-1 rounded-md border border-line-strong bg-surface px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent"
         />
         <div className="flex flex-wrap gap-1" role="group" aria-label="Levels">
           {levelCounts.map(([level, count]) => {
@@ -96,7 +96,7 @@ export default function DatabaseLogsPage() {
                 aria-pressed={on}
                 onClick={() => toggleLevel(level)}
                 className={`cursor-pointer rounded-full px-2.5 py-0.5 font-semibold text-xs ${
-                  on ? levelClass[levelTone(level)] : "bg-white text-gray-400 ring-gray-200 line-through"
+                  on ? levelClass[levelTone(level)] : "bg-surface text-faint ring-line-soft line-through"
                 }`}
                 title={on ? `Hide ${level}` : `Show ${level}`}
               >
@@ -105,8 +105,8 @@ export default function DatabaseLogsPage() {
             );
           })}
         </div>
-        <label className="flex items-center gap-1.5 text-sm text-gray-700">
-          <input type="checkbox" className="size-4 accent-blue-600" checked={live} onChange={(e) => setLive(e.target.checked)} />
+        <label className="flex items-center gap-1.5 text-sm text-fg-soft">
+          <input type="checkbox" className="size-4 accent-accent" checked={live} onChange={(e) => setLive(e.target.checked)} />
           Live
         </label>
         <Button size="sm" onClick={() => setNewestFirst((v) => !v)} title="Change order">
@@ -118,7 +118,7 @@ export default function DatabaseLogsPage() {
         <Button
           size="sm"
           variant="ghost"
-          className="text-red-600"
+          className="text-danger-fg"
           disabled={lines.length === 0}
           onClick={() => {
             clear.reset();
@@ -130,9 +130,9 @@ export default function DatabaseLogsPage() {
       </div>
 
       {field && (
-        <div className="flex items-center gap-2 text-sm text-gray-600">
+        <div className="flex items-center gap-2 text-sm text-fg-soft">
           Only lines with
-          <span className="rounded bg-blue-50 px-2 py-0.5 font-mono text-xs text-blue-700">
+          <span className="rounded bg-accent-soft px-2 py-0.5 font-mono text-xs text-accent-fg">
             {field.key}: {field.value}
           </span>
           <Button size="sm" variant="ghost" onClick={() => setField(null)}>
@@ -150,14 +150,14 @@ export default function DatabaseLogsPage() {
         <EmptyState title="No log lines">Logs appear here as the database starts, indexes and backs up.</EmptyState>
       ) : (
         <>
-          <p className="flex items-center gap-2 text-xs text-gray-500">
+          <p className="flex items-center gap-2 text-xs text-muted">
             {filtering ? `${filtered.length} of ${lines.length} lines` : `${lines.length} lines`}
             {live && isRefreshing && <Spinner size="sm" />}
           </p>
           {filtered.length === 0 ? (
             <EmptyState title="Nothing matches">Change the search or level filters.</EmptyState>
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+            <div className="overflow-x-auto rounded-lg border border-line bg-surface">
               <table className="w-full font-mono text-xs">
                 <tbody>
                   {shown.map((line, i) => (
@@ -175,7 +175,7 @@ export default function DatabaseLogsPage() {
                 </tbody>
               </table>
               {filtered.length > limit && (
-                <div className="border-t border-gray-100 p-2 text-center">
+                <div className="border-t border-line-soft p-2 text-center">
                   <Button size="sm" variant="ghost" onClick={() => setLimit((n) => n + PAGE)}>
                     Show {Math.min(PAGE, filtered.length - limit)} more ({filtered.length - limit} hidden)
                   </Button>
@@ -221,13 +221,13 @@ function LogRow({
     <>
       {showDate && line.date && (
         <tr>
-          <td colSpan={3} className="border-b border-gray-100 bg-gray-50 px-3 py-1 text-[11px] font-semibold text-gray-500">
+          <td colSpan={3} className="border-b border-line-soft bg-subtle px-3 py-1 text-[11px] font-semibold text-muted">
             {line.date}
           </td>
         </tr>
       )}
-      <tr className={`border-b border-gray-50 align-top ${rowTint[tone]}`}>
-        <td className="whitespace-nowrap px-3 py-1 text-gray-400 tabular-nums">{line.clock}</td>
+      <tr className={`border-b border-line-soft align-top ${rowTint[tone]}`}>
+        <td className="whitespace-nowrap px-3 py-1 text-faint tabular-nums">{line.clock}</td>
         <td className="px-1 py-1">
           {line.level && (
             <span className={`inline-block w-12 text-center text-[10px] font-semibold ${levelClass[tone]}`}>
@@ -235,7 +235,7 @@ function LogRow({
             </span>
           )}
         </td>
-        <td className="w-full px-3 py-1 text-gray-800">
+        <td className="w-full px-3 py-1 text-fg">
           <span className="whitespace-pre-wrap wrap-break-word">
             <Highlight text={line.message} query={query} />
           </span>
@@ -245,9 +245,9 @@ function LogRow({
               type="button"
               onClick={() => onFieldClick(key, value)}
               title={`Show only lines with ${key}: ${value}`}
-              className="ml-2 cursor-pointer rounded bg-gray-100 px-1.5 text-gray-600 hover:bg-blue-100 hover:text-blue-800"
+              className="ml-2 cursor-pointer rounded bg-subtle px-1.5 text-fg-soft hover:bg-accent-soft"
             >
-              <span className="text-gray-400">{key}</span> <Highlight text={value} query={query} />
+              <span className="text-faint">{key}</span> <Highlight text={value} query={query} />
             </button>
           ))}
         </td>
@@ -263,7 +263,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
   const out: ReactNode[] = [];
   let from = 0;
   for (let at = lower.indexOf(query); at !== -1; at = lower.indexOf(query, from)) {
-    out.push(text.slice(from, at), <mark key={at} className="rounded-sm bg-yellow-200 text-inherit">{text.slice(at, at + query.length)}</mark>);
+    out.push(text.slice(from, at), <mark key={at} className="rounded-sm bg-highlight text-highlight-fg">{text.slice(at, at + query.length)}</mark>);
     from = at + query.length;
   }
   out.push(text.slice(from));

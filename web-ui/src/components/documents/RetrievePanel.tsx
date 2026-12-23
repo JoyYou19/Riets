@@ -31,7 +31,7 @@ export default function RetrievePanel({ db, onEdit }: Props) {
       description="Look up documents by id."
       actions={
         foundIds.length > 1 && (
-          <Button size="sm" variant="ghost" className="text-red-600" onClick={() => setToDelete(foundIds)}>
+          <Button size="sm" variant="ghost" className="text-danger-fg" onClick={() => setToDelete(foundIds)}>
             Delete all {foundIds.length}
           </Button>
         )
@@ -49,7 +49,7 @@ export default function RetrievePanel({ db, onEdit }: Props) {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="doc-1, doc-2"
-          className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-3 py-1.5 font-mono text-sm outline-none focus:ring-2 focus:ring-blue-500"
+          className="min-w-0 flex-1 rounded-md border border-line-strong bg-surface px-3 py-1.5 font-mono text-sm outline-none focus:ring-2 focus:ring-accent"
         />
         <Button type="submit" variant="primary" disabled={parseIds(input).length === 0}>
           Retrieve
@@ -58,7 +58,7 @@ export default function RetrievePanel({ db, onEdit }: Props) {
 
       <div className="mt-4 space-y-3">
         {ids.length === 0 ? (
-          <p className="text-sm text-gray-500">Enter one or more ids, separated by commas or spaces.</p>
+          <p className="text-sm text-muted">Enter one or more ids, separated by commas or spaces.</p>
         ) : retrieve.isPending ? (
           <Loading />
         ) : retrieve.isError ? (
@@ -108,8 +108,8 @@ export default function RetrievePanel({ db, onEdit }: Props) {
 function IdList({ label, ids }: { label: string; ids: string[] }) {
   if (ids.length === 0) return null;
   return (
-    <p className="text-sm text-gray-500">
-      {label}: <span className="font-mono text-gray-700">{ids.join(", ")}</span>
+    <p className="text-sm text-muted">
+      {label}: <span className="font-mono text-fg-soft">{ids.join(", ")}</span>
     </p>
   );
 }

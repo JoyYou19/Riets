@@ -117,7 +117,7 @@ export default function SearchPage() {
       />
 
       {sendQuery === undefined || resultsCleared ? (
-        <p className="text-sm text-gray-500">
+        <p className="text-sm text-muted">
           Create and search a query to see results from <span className="font-mono">{name}</span>.
         </p>
       ) : search.isPending ? (

@@ -89,7 +89,7 @@ function DictionaryEditor({ db, dictionary }: { db: string; dictionary: Database
     >
       {/* header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-prose text-sm text-gray-600">
+        <p className="max-w-prose text-sm text-fg-soft">
           Words that should find each other in searches. Changes apply after saving and reloading the dictionary, which
           Save does for you.
         </p>
@@ -113,27 +113,27 @@ function DictionaryEditor({ db, dictionary }: { db: string; dictionary: Database
         <div className="space-y-1">
           <ErrorMessage error={reloadError} prefix="Saved, but couldn't reload" />
           {needsReload && (
-            <p className="text-xs text-amber-800">
+            <p className="text-xs text-warning-fg">
               The new dictionary is saved but not in use yet. Press Reload to try again.
             </p>
           )}
         </div>
       )}
       {phase === "applied" && !dirty && <SuccessMessage>Dictionary saved and applied.</SuccessMessage>}
-      {dirty && <p className="text-xs text-amber-700">Unsaved changes.</p>}
+      {dirty && <p className="text-xs text-warning-fg">Unsaved changes.</p>}
 
       {/* default */}
-      <section className="rounded-lg border border-gray-200 bg-white p-4">
+      <section className="rounded-lg border border-line bg-surface p-4">
         <label className="flex items-start gap-3">
           <input
             type="checkbox"
-            className="mt-0.5 size-4 accent-blue-600"
+            className="mt-0.5 size-4 accent-accent"
             checked={draft.default}
             onChange={(e) => update((d) => void (d.default = e.target.checked))}
           />
           <span>
-            <span className="block text-sm font-medium text-gray-900">Use the built-in dictionary</span>
-            <span className="block text-xs text-gray-500">
+            <span className="block text-sm font-medium text-fg">Use the built-in dictionary</span>
+            <span className="block text-xs text-muted">
               Short forms, formulas and Roman numerals. Off: searches use only your groups below.
             </span>
           </span>
@@ -158,7 +158,7 @@ function DictionaryEditor({ db, dictionary }: { db: string; dictionary: Database
         onChange={(groups) => update((d) => void (d.one_way.groups = groups))}
       />
 
-      <p className="text-xs text-gray-500">
+      <p className="text-xs text-muted">
         A word with a capital letter only matches when typed exactly like that. Put <code>~</code> in front (
         <code>~NASA</code>) to match any case.
       </p>
@@ -182,11 +182,11 @@ function GroupSection({
   onChange: (g: string[][]) => void;
 }) {
   return (
-    <section className="rounded-lg border border-gray-200 bg-white p-4">
-      <h3 className="text-sm font-semibold text-gray-900">
-        {title} <span className="font-normal text-gray-400">({groups.length})</span>
+    <section className="rounded-lg border border-line bg-surface p-4">
+      <h3 className="text-sm font-semibold text-fg">
+        {title} <span className="font-normal text-faint">({groups.length})</span>
       </h3>
-      <p className="mb-3 text-xs text-gray-500">{hint}</p>
+      <p className="mb-3 text-xs text-muted">{hint}</p>
       <div className="space-y-2">
         {groups.map((group, i) => (
           <div key={i} className="flex items-start gap-2">
@@ -207,8 +207,8 @@ function GroupSection({
             </Button>
           </div>
         ))}
-        {groups.length === 0 && <p className="text-xs text-gray-500">No groups yet.</p>}
-        <Button size="sm" variant="ghost" className="text-blue-700" onClick={() => onChange([...groups, []])}>
+        {groups.length === 0 && <p className="text-xs text-muted">No groups yet.</p>}
+        <Button size="sm" variant="ghost" className="text-accent-fg" onClick={() => onChange([...groups, []])}>
           + Add group
         </Button>
       </div>
@@ -252,13 +252,13 @@ function WordChips({
 
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2 py-1 focus-within:ring-2 focus-within:ring-blue-500">
+      <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2 py-1 focus-within:ring-2 focus-within:ring-accent">
         {words.map((w, i) => (
           <span key={w} className="flex items-center gap-1">
-            {oneWay && i === 1 && <span className="text-xs text-gray-400" aria-hidden>→</span>}
+            {oneWay && i === 1 && <span className="text-xs text-faint" aria-hidden>→</span>}
             <span
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-xs ${
-                oneWay && i === 0 ? "bg-blue-100 text-blue-800" : "bg-gray-100 text-gray-700"
+                oneWay && i === 0 ? "bg-accent-soft text-accent-fg" : "bg-subtle text-fg-soft"
               }`}
               title={oneWay && i === 0 ? "Finds the words after the arrow" : undefined}
             >
@@ -266,7 +266,7 @@ function WordChips({
               <button
                 type="button"
                 onClick={() => onChange(words.filter((x) => x !== w))}
-                className="cursor-pointer text-gray-400 hover:text-gray-700"
+                className="cursor-pointer text-faint hover:text-fg-soft"
                 aria-label={`Remove ${w}`}
               >
                 ×
@@ -291,7 +291,7 @@ function WordChips({
           className="min-w-24 flex-1 border-0 bg-transparent py-0.5 font-mono text-xs outline-none"
         />
       </div>
-      {tooFew && <p className="mt-0.5 text-xs text-amber-700">Add at least one more word, or the group does nothing.</p>}
+      {tooFew && <p className="mt-0.5 text-xs text-warning-fg">Add at least one more word, or the group does nothing.</p>}
     </div>
   );
 }

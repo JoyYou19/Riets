@@ -12,8 +12,8 @@ interface Props {
   db: string;
 }
 
-const inputClass ="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 invalid:border-red-400";
-const labelClass="block text-sm text-gray-700";
+const inputClass ="rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent invalid:border-danger-line";
+const labelClass="block text-sm text-fg-soft";
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -142,7 +142,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
     
   return(
     <form
-        className="rounded-lg border border-gray-200 bg-white"
+        className="rounded-lg border border-line bg-surface"
         onSubmit={(e) => {
         e.preventDefault();
         const policyToSave = structuredClone(policy);
@@ -170,10 +170,10 @@ export default function DBPolicy({ db_policy, db }: Props) {
         });
         }}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
         <div>
-            <h2 className="text-sm font-semibold text-gray-900">Database policy</h2>
-            {dirty && <p className="text-xs text-amber-700">Unsaved changes</p>}
+            <h2 className="text-sm font-semibold text-fg">Database policy</h2>
+            {dirty && <p className="text-xs text-warning-fg">Unsaved changes</p>}
         </div>
         <div className="flex gap-2">
             {((!same(policy, defaultPolicy)&&!same(defaultPolicy, db_policy))||literalSymbolsDirty||stopwordsDirty) && (
@@ -203,8 +203,8 @@ export default function DBPolicy({ db_policy, db }: Props) {
         }
         <section className="space-y-4">
           <div>
-            <h2 className="text-sm font-semibold text-gray-900">Document fields</h2>
-            <p className="mt-1 text-sm text-gray-500">Configure the type and search behavior for each field.</p>
+            <h2 className="text-sm font-semibold text-fg">Document fields</h2>
+            <p className="mt-1 text-sm text-muted">Configure the type and search behavior for each field.</p>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {Object.entries(policy.document).map(([field, node]) => (
@@ -222,10 +222,10 @@ export default function DBPolicy({ db_policy, db }: Props) {
             </div>
           </div>
         </section>
-        <section className="space-y-4 border-t border-gray-200 pt-6">
+        <section className="space-y-4 border-t border-line pt-6">
           <div>
-            <h2 className="text-sm font-semibold text-gray-900">Analyzers</h2>
-            <p className="mt-1 text-sm text-gray-500">Available analyzer configurations for this database.</p>
+            <h2 className="text-sm font-semibold text-fg">Analyzers</h2>
+            <p className="mt-1 text-sm text-muted">Available analyzer configurations for this database.</p>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {Object.entries(policy.analyzers).map(([name, analyzer]) => {
@@ -236,9 +236,9 @@ export default function DBPolicy({ db_policy, db }: Props) {
                 stopwordsCustom[name] ?? Array.isArray(analyzer.stopwords);
               const selectedLiteralSymbols= literalSymbols[name] ?? (analyzer.literal_symbols === undefined ? "" : spaceStringArray(analyzer.literal_symbols));
               return(
-              <div key={name} className="min-w-0 rounded-xl border border-gray-200 p-4">
-                <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-gray-100 pb-3">
-                  <p className="mb-2 break-all text-sm font-semibold text-gray-900">{name}</p>
+              <div key={name} className="min-w-0 rounded-xl border border-line p-4">
+                <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-line-soft pb-3">
+                  <p className="mb-2 break-all text-sm font-semibold text-fg">{name}</p>
                   {name!="$default"&&<Button variant="ghost" size="sm" className="shrink-0" onClick={() => update((draft) => { delete draft.analyzers[name]; })}>✕</Button>}
                 </div>
                 <div className="space-y-3">
@@ -269,16 +269,16 @@ export default function DBPolicy({ db_policy, db }: Props) {
                       {STEM_LANGS.map((type) => <option key={type} value={type}>{type}</option>)}
                     </select>
                   </div>
-                  <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+                  <label className="flex items-center justify-between gap-3 text-sm text-fg-soft">
                     <span>Lowercase</span>
-                    <input className="size-4 accent-blue-600" type="checkbox" checked={analyzer.lowercase === undefined ? true : analyzer.lowercase} onChange={(e) => {
+                    <input className="size-4 accent-accent" type="checkbox" checked={analyzer.lowercase === undefined ? true : analyzer.lowercase} onChange={(e) => {
                       const lowercase = e.currentTarget.checked;
                       update((draft) => { draft.analyzers[name].lowercase = lowercase; });
                     }} />
                   </label>
-                  <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+                  <label className="flex items-center justify-between gap-3 text-sm text-fg-soft">
                     <span>Ascii folding</span>
-                    <input className="size-4 accent-blue-600" type="checkbox" checked={analyzer.ascii_folding === undefined ? false : analyzer.ascii_folding} onChange={(e) => {
+                    <input className="size-4 accent-accent" type="checkbox" checked={analyzer.ascii_folding === undefined ? false : analyzer.ascii_folding} onChange={(e) => {
                       const ascii = e.currentTarget.checked;
                       update((draft) => { draft.analyzers[name].ascii_folding = ascii; });
                     }} />
@@ -320,14 +320,14 @@ export default function DBPolicy({ db_policy, db }: Props) {
                     <span className={labelClass}>Length</span>
                     <div className="space-y-2">
                       <div className="flex items-center gap-2">
-                        <label className="w-8 text-xs text-gray-500">Min</label>
+                        <label className="w-8 text-xs text-muted">Min</label>
                         <input className={`${inputClass} w-20`} type="number" min={0} max={analyzer.max_length} value={analyzer.min_length === undefined ? 1 : analyzer.min_length} onChange={(e) => {
                           const min = Number(e.currentTarget.value);
                           update((draft) => { draft.analyzers[name].min_length = min; });
                         }} />
                       </div>
                       <div className="flex items-center gap-2">
-                        <label className="w-8 text-xs text-gray-500">Max</label>
+                        <label className="w-8 text-xs text-muted">Max</label>
                         <input className={`${inputClass} w-20`} type="number" min={analyzer.min_length === undefined ? 1 : analyzer.min_length} value={analyzer.max_length === undefined ? 40 : analyzer.max_length} onChange={(e) => {
                           const max = Number(e.currentTarget.value);
                           update((draft) => { draft.analyzers[name].max_length = max; });
@@ -335,19 +335,19 @@ export default function DBPolicy({ db_policy, db }: Props) {
                       </div>
                     </div>
                   </div>
-                  <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+                  <label className="flex items-center justify-between gap-3 text-sm text-fg-soft">
                     <span>Preserve original</span>
-                    <input className="size-4 accent-blue-600" type="checkbox" checked={analyzer.preserve_original === undefined ? true : analyzer.preserve_original} onChange={(e) => {
+                    <input className="size-4 accent-accent" type="checkbox" checked={analyzer.preserve_original === undefined ? true : analyzer.preserve_original} onChange={(e) => {
                       const original = e.currentTarget.checked;
                       update((draft) => { draft.analyzers[name].preserve_original = original; });
                     }} />
                   </label>
-                  <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+                  <label className="flex items-center justify-between gap-3 text-sm text-fg-soft">
                     <span>Literal symbols</span>
                     <input className={`${inputClass}`} value={selectedLiteralSymbols} onChange={(e) => {const value = e.currentTarget.value;setLiteralSymbols((previous)=>({...previous,[name]: value}))}} />
                   </label>
-                  <div className="flex flex-col gap-1 text-sm text-gray-700">
-                    <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+                  <div className="flex flex-col gap-1 text-sm text-fg-soft">
+                    <label className="flex items-center justify-between gap-3 text-sm text-fg-soft">
                       <span>Char filters</span>
                       <div className=" flex gap-2">
                         <select
@@ -386,7 +386,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                         switch(Object.keys(filter)[0]){
                           case "html_strip":
                             return (
-                              <div className="w-full rounded-lg p-2 border-gray-200 border">
+                              <div className="w-full rounded-lg p-2 border-line border">
                                 <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   HTML strip
                                 </button>
@@ -394,7 +394,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                             )
                           case "markdown_strip":
                             return (
-                              <div className="w-full rounded-lg p-2 border-gray-200 border">
+                              <div className="w-full rounded-lg p-2 border-line border">
                                 <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   Markdown strip
                                 </button>
@@ -402,7 +402,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                             )
                           case "pattern_replace":
                             return (
-                              <div className="flex flex-col items-start gap-1 w-full rounded-lg p-2 border-gray-200 border">
+                              <div className="flex flex-col items-start gap-1 w-full rounded-lg p-2 border-line border">
                                 <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   Pattern replace
                                 </button>
@@ -572,15 +572,15 @@ function FieldCard({ path, node, analyzers, update }: FieldCardProps) {
 
   return (
     <div
-      className={`min-w-0 rounded-xl border border-gray-200 bg-white p-4 ${
+      className={`min-w-0 rounded-xl border border-line bg-surface p-4 ${
         mode !== "field" && !nested ? "sm:col-span-2 xl:col-span-3" : ""
       }`}
     >
-      <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-gray-100 pb-3">
-        <p className="min-w-0 break-all text-sm font-semibold text-gray-900">
-          {path.length > 1 && <span className="font-normal text-gray-400">{path.slice(0, -1).join("/")}/</span>}
+      <div className="mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-line-soft pb-3">
+        <p className="min-w-0 break-all text-sm font-semibold text-fg">
+          {path.length > 1 && <span className="font-normal text-faint">{path.slice(0, -1).join("/")}/</span>}
           {name}
-          {mode === "list" && <span className="ml-1 font-normal text-gray-400">[ ]</span>}
+          {mode === "list" && <span className="ml-1 font-normal text-faint">[ ]</span>}
         </p>
         <Button variant="ghost" size="sm" className="shrink-0" onClick={() => setNode(undefined)}>✕</Button>
       </div>
@@ -617,16 +617,16 @@ function FieldCard({ path, node, analyzers, update }: FieldCardProps) {
                 </select>
               </div>
             }
-            <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+            <label className="flex items-center justify-between gap-3 text-sm text-fg-soft">
               <span>Searchable</span>
-              <input className="size-4 accent-blue-600" type="checkbox" checked={node.$searchable ?? true} onChange={(e) => {
+              <input className="size-4 accent-accent" type="checkbox" checked={node.$searchable ?? true} onChange={(e) => {
                 const v = e.currentTarget.checked;
                 editField((f) => { f.$searchable = v; });
               }} />
             </label>
-            <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+            <label className="flex items-center justify-between gap-3 text-sm text-fg-soft">
               <span>List</span>
-              <input className="size-4 accent-blue-600" type="checkbox" checked={node.$list ?? true} onChange={(e) => {
+              <input className="size-4 accent-accent" type="checkbox" checked={node.$list ?? true} onChange={(e) => {
                 const v = e.currentTarget.checked;
                 editField((f) => { f.$list = v; });
               }} />
@@ -635,14 +635,14 @@ function FieldCard({ path, node, analyzers, update }: FieldCardProps) {
               <span className={labelClass}>Weight</span>
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <label className="w-8 text-xs text-gray-500">Min</label>
+                  <label className="w-8 text-xs text-muted">Min</label>
                   <input className={`${inputClass} w-20`} type="number" min={0} max={node.$weight?.max ?? 100} value={node.$weight?.min ?? 0} onChange={(e) => {
                     const min = Number(e.currentTarget.value);
                     editField((f) => { f.$weight = { min, max: f.$weight?.max ?? 100 }; });
                   }} />
                 </div>
                 <div className="flex items-center gap-2">
-                  <label className="w-8 text-xs text-gray-500">Max</label>
+                  <label className="w-8 text-xs text-muted">Max</label>
                   <input className={`${inputClass} w-20`} type="number" min={node.$weight?.min ?? 0} max={100} value={node.$weight?.max ?? 100} onChange={(e) => {
                     const max = Number(e.currentTarget.value);
                     editField((f) => { f.$weight = { max, min: f.$weight?.min ?? 0 }; });
@@ -680,9 +680,9 @@ function FieldCard({ path, node, analyzers, update }: FieldCardProps) {
                 {analyzers.map((a) => <option key={a} value={a}>{a}</option>)}
               </select>
             </div>
-            <label className="flex items-center justify-between gap-3 text-sm text-gray-700">
+            <label className="flex items-center justify-between gap-3 text-sm text-fg-soft">
               <span>Vector</span>
-              <input className="size-4 accent-blue-600" type="checkbox" checked={node.$vector ?? false} onChange={(e) => {
+              <input className="size-4 accent-accent" type="checkbox" checked={node.$vector ?? false} onChange={(e) => {
                 const v = e.currentTarget.checked;
                 editField((f) => { f.$vector = v; });
               }} />
@@ -691,14 +691,14 @@ function FieldCard({ path, node, analyzers, update }: FieldCardProps) {
         )}
 
         {subfields && (
-          <div className="space-y-3 border-l-2 border-gray-200 pl-3">
+          <div className="space-y-3 border-l-2 border-line pl-3">
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {Object.entries(subfields).map(([sub, child]) => (
                 <FieldCard key={sub} path={[...path, sub]} node={child} analyzers={analyzers} update={update} />
               ))}
             </div>
             {Object.keys(subfields).length === 0 && (
-              <p className="text-xs text-gray-500">No sub-fields yet.</p>
+              <p className="text-xs text-muted">No sub-fields yet.</p>
             )}
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <input

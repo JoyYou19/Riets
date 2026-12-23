@@ -5,6 +5,7 @@ import ErrorMessage from "../components/ui/ErrorMessage";
 import Input from "../components/ui/Input";
 import { useAuth } from "../context/AuthContext";
 import { useLogin } from "../hooks/useAuthApi";
+import ThemeToggle from "../components/ui/ThemeToggle";
 
 export default function LoginPage() {
   const { token } = useAuth();
@@ -20,17 +21,20 @@ export default function LoginPage() {
   if (token) return <Navigate to={from} replace />;
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gray-50 px-4">
+    <div className="flex min-h-screen items-center justify-center bg-canvas px-4">
       <form
-        className="w-full max-w-sm space-y-4 rounded-lg border border-gray-200 bg-white p-6 shadow-sm"
+        className="w-full max-w-sm space-y-4 rounded-lg border border-line bg-surface p-6 "
         onSubmit={(e) => {
           e.preventDefault();
           login.mutate({ username, password });
         }}
       >
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-gray-900">Corelamo</h1>
-          <p className="mt-1 text-sm text-gray-500">Sign in to manage your databases.</p>
+          <div className="flex justify-between items-center">
+            <h1 className="text-xl font-semibold tracking-tight text-fg">Corelamo</h1>
+            <ThemeToggle/>
+          </div>
+          <p className="mt-1 text-sm text-muted">Sign in to manage your databases.</p>
         </div>
         <Input
           label="Username"

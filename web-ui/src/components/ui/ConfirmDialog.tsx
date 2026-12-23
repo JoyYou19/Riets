@@ -38,7 +38,7 @@ export default function ConfirmDialog({
           if (canConfirm) onConfirm();
         }}
       >
-        <div className="text-sm text-gray-700">{message}</div>
+        <div className="text-sm text-fg-soft">{message}</div>
         {requireText && (
           <Input
             label={`Type "${requireText}" to confirm`}

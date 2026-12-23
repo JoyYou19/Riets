@@ -47,7 +47,7 @@ export default function CreateDatabaseDialog({ onClose }: { onClose: () => void 
           hint="Letters, digits, _ and - only"
           error={trimmed && !valid ? "Letters, digits, _ and - only (max 64)" : undefined}
         />
-        <label htmlFor="shard-count" className="mb-1 block text-sm font-medium text-gray-700">
+        <label htmlFor="shard-count" className="mb-1 block text-sm font-medium text-fg-soft">
           Shard count
         </label>
         <input
@@ -57,7 +57,7 @@ export default function CreateDatabaseDialog({ onClose }: { onClose: () => void 
           id="shard-count"
           value={shard_count}
           onChange={(e) => setShardCount(Number(e.target.value))}
-          className={`w-36 font-mono rounded-md border border-gray-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500`}
+          className={`w-36 font-mono rounded-md border border-line-strong bg-surface px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-accent`}
         />
         <ErrorMessage error={action.error} />
         <div className="flex justify-end gap-2">

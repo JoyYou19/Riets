@@ -83,7 +83,7 @@ export default function PartialReplacePanel({ db }: { db: string }) {
   );
   function partialReplaceForm(index:number){
     return(
-      <div key={index} className="border rounded-lg border-gray-300 p-2">
+      <div key={index} className="border rounded-lg border-line-strong p-2">
         <div>
           <Input 
             label="Document id"

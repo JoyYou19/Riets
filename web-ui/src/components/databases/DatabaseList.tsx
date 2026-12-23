@@ -10,9 +10,9 @@ export default function DatabaseList({ databases }: { databases: DatabaseSummary
   const busyName = action.isPending ? action.variables?.name : undefined;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+    <div className="overflow-hidden rounded-lg border border-line bg-surface">
       <table className="w-full text-sm">
-        <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+        <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
           <tr>
             <th className="px-4 py-2 font-medium">Name</th>
             <th className="px-4 py-2 font-medium">Status</th>
@@ -21,13 +21,13 @@ export default function DatabaseList({ databases }: { databases: DatabaseSummary
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-100">
+        <tbody className="divide-y divide-line-soft">
           {databases.map((db) => {
             const base = `/databases/${encodeURIComponent(db.name)}`;
             return (
-              <tr key={db.name} className="hover:bg-gray-50">
+              <tr key={db.name} className="hover:bg-hover">
                 <td className="px-4 py-2.5">
-                  <Link to={base} className="font-medium text-blue-700 hover:underline">
+                  <Link to={base} className="font-medium text-accent-fg hover:underline">
                     {db.name}
                   </Link>
                 </td>
@@ -36,10 +36,10 @@ export default function DatabaseList({ databases }: { databases: DatabaseSummary
                 </td>
                 <td className="px-4 py-2.5">
                   <div className="flex items-center justify-end gap-3">
-                    <Link to={`${base}/documents`} className="text-xs text-gray-600 hover:text-gray-900">
+                    <Link to={`${base}/documents`} className="text-xs text-fg-soft hover:text-fg">
                       Documents
                     </Link>
-                    <Link to={`${base}/search`} className="text-xs text-gray-600 hover:text-gray-900">
+                    <Link to={`${base}/search`} className="text-xs text-fg-soft hover:text-fg">
                       Search
                     </Link>
                     <Button
@@ -61,7 +61,7 @@ export default function DatabaseList({ databases }: { databases: DatabaseSummary
         </tbody>
       </table>
       {action.isError && (
-        <div className="border-t border-gray-200 p-3">
+        <div className="border-t border-line p-3">
           <ErrorMessage error={action.error} prefix={action.variables?.name} />
         </div>
       )}

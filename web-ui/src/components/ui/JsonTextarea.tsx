@@ -16,10 +16,10 @@ export default function JsonTextarea({ label, message, value, onChange, error, r
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between">
-        <label htmlFor={id} className="block text-sm font-medium text-gray-700">
+        <label htmlFor={id} className="block text-sm font-medium text-fg-soft">
           {label}
         </label>
-        {message && <p className="text-xs font-mono text-gray-500">{message}</p>}
+        {message && <p className="text-xs font-mono text-muted">{message}</p>}
       </div>
       <textarea
         id={id}
@@ -29,11 +29,11 @@ export default function JsonTextarea({ label, message, value, onChange, error, r
         spellCheck={false}
         placeholder={placeholder}
         aria-invalid={!!error}
-        className={`w-full rounded-md border bg-white px-3 py-2 font-mono text-xs leading-relaxed outline-none focus:ring-2 focus:ring-blue-500 ${
-          error ? "border-red-400" : "border-gray-300"
+        className={`w-full rounded-md border bg-surface px-3 py-2 font-mono text-xs leading-relaxed outline-none focus:ring-2 focus:ring-accent ${
+          error ? "border-danger-line" : "border-line-strong"
         }`}
       />
-      {error && <p className="text-xs text-red-600">{error}</p>}
+      {error && <p className="text-xs text-danger-fg">{error}</p>}
     </div>
   );
 }

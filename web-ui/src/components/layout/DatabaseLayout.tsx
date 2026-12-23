@@ -10,7 +10,7 @@ import Button from "../ui/Button";
 
 const tabClass = ({ isActive }: { isActive: boolean }) =>
   `-mb-px border-b-2 pb-3 text-sm ${
-    isActive ? "border-blue-600 font-medium text-gray-900" : "border-transparent text-gray-500 hover:text-gray-800"
+    isActive ? "border-accent font-medium text-fg" : "border-transparent text-muted hover:text-fg"
   }`;
 
 export default function DatabaseLayout() {
@@ -26,10 +26,10 @@ export default function DatabaseLayout() {
   if (databases && !db) {
     return (
       <div className="px-4 py-10 sm:px-8">
-        <p className="text-gray-900">
+        <p className="text-fg">
           Database <span className="font-mono">{name}</span> doesn't exist.
         </p>
-        <Link to="/databases" className="mt-2 inline-block text-sm text-blue-700 hover:underline">
+        <Link to="/databases" className="mt-2 inline-block text-sm text-accent-fg hover:underline">
           Back to databases
         </Link>
       </div>
@@ -40,14 +40,14 @@ export default function DatabaseLayout() {
 
   return (
     <div>
-      <header className="border-b border-gray-200 bg-white px-4 pt-6 sm:px-8">
+      <header className="border-b border-line bg-surface px-4 pt-6 sm:px-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <Link to="/databases" className="text-xs text-gray-500 hover:text-gray-800">
+            <Link to="/databases" className="text-xs text-muted hover:text-fg">
               Databases
             </Link>
             <div className="mt-1 flex flex-col gap-3">
-              <h1 onClick={() => setRenaming(true)} className="text-2xl font-semibold tracking-tight cursor-pointer text-gray-900 hover:text-gray-600">
+              <h1 onClick={() => setRenaming(true)} className="text-2xl font-semibold tracking-tight cursor-pointer text-fg hover:text-fg-soft">
                 {name}
               </h1>
               {db && <RunningBadge running={db.running} />}

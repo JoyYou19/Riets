@@ -25,7 +25,7 @@ export default function SearchResults({ db, hits, timeTaken, refreshing, onClear
   return (
     <div className={` transition-opacity ${refreshing ? "opacity-60" : ""}`}>
       <div className="flex justify-between mb-0.5">
-        <p className="flex items-center gap-2 text-sm text-gray-500">
+        <p className="flex items-center gap-2 text-sm text-muted">
           {hits.length} result{hits.length === 1 ? "" : "s"} · {timeTaken}
           {refreshing && <Spinner size="sm" />}
         </p>

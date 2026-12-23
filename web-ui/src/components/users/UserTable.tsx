@@ -12,9 +12,9 @@ interface Props {
 /** Presentational: shows users and reports clicks upward. The page decides what each click opens. */
 export default function UserTable({ users, onEditRoles, onChangePassword, onDelete }: Props) {
   return (
-    <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+    <div className="overflow-hidden rounded-lg border border-line bg-surface">
       <table className="w-full text-sm">
-        <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+        <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
           <tr>
             <th className="px-4 py-2 font-medium">Username</th>
             <th className="px-4 py-2 font-medium">Roles</th>
@@ -23,14 +23,14 @@ export default function UserTable({ users, onEditRoles, onChangePassword, onDele
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-100">
+        <tbody className="divide-y divide-line-soft">
           {users.map((user) => (
-            <tr key={user.username} className="hover:bg-gray-50">
-              <td className="px-4 py-2.5 font-medium text-gray-900">{user.username}</td>
+            <tr key={user.username} className="hover:bg-hover">
+              <td className="px-4 py-2.5 font-medium text-fg">{user.username}</td>
               <td className="px-4 py-2.5">
                 <div className="flex flex-wrap gap-1">
                   {user.roles.length === 0 ? (
-                    <span className="text-xs text-gray-400">no roles</span>
+                    <span className="text-xs text-faint">no roles</span>
                   ) : (
                     user.roles.map((r) => (
                       <Badge key={r} tone={r === "admin" ? "amber" : "gray"}>
@@ -48,7 +48,7 @@ export default function UserTable({ users, onEditRoles, onChangePassword, onDele
                   <Button size="sm" variant="ghost" onClick={() => onChangePassword(user)}>
                     Password
                   </Button>
-                  <Button size="sm" variant="ghost" className="text-red-600" onClick={() => onDelete(user)}>
+                  <Button size="sm" variant="ghost" className="text-danger-fg" onClick={() => onDelete(user)}>
                     Delete
                   </Button>
                 </div>

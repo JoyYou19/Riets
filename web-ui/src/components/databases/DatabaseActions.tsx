@@ -49,7 +49,7 @@ export default function DatabaseActions({ name, running }: Props) {
         <Button onClick={() => run("reindex")} loading={isBusy("reindex")} disabled={action.isPending}>
           Reindex
         </Button>
-        <Button variant="ghost" className="text-red-600" onClick={() => openConfirm("clear-database")}>
+        <Button variant="ghost" className="text-danger-fg" onClick={() => openConfirm("clear-database")}>
           Clear
         </Button>
         <Button variant="danger" onClick={() => openConfirm("delete-database")}>

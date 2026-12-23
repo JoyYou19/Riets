@@ -13,7 +13,7 @@ interface Props<T extends string> {
 /** A row of toggle buttons where exactly one is selected. Generic, so onChange gets the exact type. */
 export default function SegmentedControl<T extends string>({ value, onChange, options, label }: Props<T>) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-gray-300 bg-gray-50 p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-line-strong bg-subtle p-0.5">
       {options.map((o) => {
         const selected = o.value === value;
         return (
@@ -24,7 +24,7 @@ export default function SegmentedControl<T extends string>({ value, onChange, op
             aria-checked={selected}
             onClick={() => onChange(o.value)}
             className={`cursor-pointer rounded px-3 py-1 text-xs font-medium ${
-              selected ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
+              selected ? "bg-surface text-fg shadow-sm" : "text-fg-soft hover:text-fg"
             }`}
           >
             {o.label}

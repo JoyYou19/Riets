@@ -25,24 +25,24 @@ export default function FieldsTable({ fields }: { fields: Record<string, FieldTy
           onChange={(e) => setFilter(e.target.value)}
         />
       </div>
-      <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+      <div className="overflow-hidden rounded-lg border border-line bg-surface">
         <table className="w-full text-sm">
-          <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+          <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
             <tr>
               <th className="px-4 py-2 font-medium">Field</th>
               <th className="px-4 py-2 font-medium">Index policy</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-gray-100">
+          <tbody className="divide-y divide-line-soft">
             {rows.map(([field, policy]) => (
               <tr key={field}>
-                <td className="px-4 py-2 font-mono text-xs text-gray-900">{field}</td>
-                <td className="px-4 py-2 font-mono text-xs text-gray-600">{formatPolicy(policy)}</td>
+                <td className="px-4 py-2 font-mono text-xs text-fg">{field}</td>
+                <td className="px-4 py-2 font-mono text-xs text-fg-soft">{formatPolicy(policy)}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {rows.length === 0 && <p className="px-4 py-3 text-sm text-gray-500">No fields match "{filter}".</p>}
+        {rows.length === 0 && <p className="px-4 py-3 text-sm text-muted">No fields match "{filter}".</p>}
       </div>
     </div>
   );

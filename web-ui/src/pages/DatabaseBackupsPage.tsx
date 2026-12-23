@@ -64,7 +64,7 @@ export default function DatabaseBackupsPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-prose text-sm text-gray-600">
+        <p className="max-w-prose text-sm text-fg-soft">
           A full backup copies the whole database. An incremental backup only stores changes since the backup it builds
           on, and needs a full backup to exist.
         </p>
@@ -91,31 +91,31 @@ export default function DatabaseBackupsPage() {
       <ErrorMessage error={start.error} prefix="Couldn't start the backup" />
 
       {backupRunning && backupProgress && (
-        <div className="space-y-2 rounded-lg border border-blue-200 bg-blue-50/50 p-4">
+        <div className="space-y-2 rounded-lg border border-accent-line bg-accent-soft/50 p-4">
           <div className="flex items-center justify-between text-sm">
-            <span className="flex items-center gap-2 font-medium text-gray-900">
+            <span className="flex items-center gap-2 font-medium text-fg">
               <Spinner size="sm" /> {backupProgress.restoring ? "Restoring" : "Backing up"}
             </span>
-            <span className="tabular-nums text-gray-600">
+            <span className="tabular-nums text-fg-soft">
               {Math.round(backupProgress.progress_percent)}% · ETA {formatEta(backupProgress.eta_seconds)}
             </span>
           </div>
           <ProgressBar percent={backupProgress.progress_percent} />
-          <p className="text-xs text-gray-500 tabular-nums">
+          <p className="text-xs text-muted tabular-nums">
             {backupProgress.mb_done.toFixed(1)} of {backupProgress.mb_total.toFixed(1)} MB
           </p>
         </div>
       )}
 
       {restore.isPending && restore.variables && (
-        <div role="status" className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        <div role="status" className="flex items-center gap-2 rounded-lg border border-warning-line bg-warning-soft p-3 text-sm text-warning-fg">
           <Spinner size="sm" />
           Restoring <span className="font-mono">{restore.variables}</span>. This can take a while; the restore keeps
           running on the server even if you leave this page.
         </div>
       )}
       <ErrorMessage error={restore.error} prefix="Restore failed" />
-      {restore.isSuccess && <p className="text-sm text-green-700">Restored {restore.variables}.</p>}
+      {restore.isSuccess && <p className="text-sm text-success-fg">Restored {restore.variables}.</p>}
 
       {isLoading ? (
         <Loading label="Loading backups…" />
@@ -124,9 +124,9 @@ export default function DatabaseBackupsPage() {
       ) : backups.length === 0 ? (
         <EmptyState title="No backups yet">Make a full backup to be able to restore this database later.</EmptyState>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+        <div className="overflow-x-auto rounded-lg border border-line bg-surface">
           <table className="w-full text-sm">
-            <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+            <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
               <tr>
                 <th className="px-4 py-2 font-medium">Type</th>
                 <th className="px-4 py-2 font-medium">Created</th>
@@ -138,30 +138,30 @@ export default function DatabaseBackupsPage() {
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-100">
+            <tbody className="divide-y divide-line-soft">
               {backups.map((b) => {
                 const created = toDate(b.created_at);
                 return (
-                  <tr key={b.backup_id} className="hover:bg-gray-50">
+                  <tr key={b.backup_id} className="hover:bg-hover">
                     <td className="px-4 py-2.5">
                       <Badge tone={b.backup_type === "Full" ? "blue" : "gray"}>{b.backup_type}</Badge>
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5">
                       <span title={created.toLocaleString()}>
                         {created.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
-                        <span className="ml-2 text-xs text-gray-400">{formatAgo(created)}</span>
+                        <span className="ml-2 text-xs text-faint">{formatAgo(created)}</span>
                       </span>
                     </td>
                     <td className="px-4 py-2.5">
-                      <div className="whitespace-nowrap font-mono text-xs text-gray-700">{b.backup_id}</div>
+                      <div className="whitespace-nowrap font-mono text-xs text-fg-soft">{b.backup_id}</div>
                       {b.parent_backup_id && (
-                        <div className="whitespace-nowrap font-mono text-[11px] text-gray-400" title="This backup only stores changes since:">
+                        <div className="whitespace-nowrap font-mono text-[11px] text-faint" title="This backup only stores changes since:">
                           ↳ builds on {b.parent_backup_id}
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-gray-700">{formatNumber(b.document_count)}</td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-gray-500">{formatNumber(b.record_count)}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-fg-soft">{formatNumber(b.document_count)}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-muted">{formatNumber(b.record_count)}</td>
                     <td className="px-4 py-2.5">
                       <div className="flex justify-end gap-1">
                         <Button
@@ -177,7 +177,7 @@ export default function DatabaseBackupsPage() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="text-red-600"
+                          className="text-danger-fg"
                           disabled={busy}
                           onClick={() => {
                             del.reset();
@@ -224,7 +224,7 @@ export default function DatabaseBackupsPage() {
             <>
               Delete <span className="font-mono">{confirm.backup.backup_id}</span>? It can't be restored afterwards.
               {toDelete.length > 0 && (
-                <span className="mt-2 block text-amber-800">
+                <span className="mt-2 block text-warning-fg">
                   {toDelete.length} incremental backup{toDelete.length === 1 ? "" : "s"} build
                   {toDelete.length === 1 ? "s" : ""} on it and may stop working:{" "}
                   <span className="font-mono text-xs">{toDelete.map((b) => b.backup_id).join(", ")}</span>

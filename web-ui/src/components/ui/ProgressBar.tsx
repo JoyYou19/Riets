@@ -6,9 +6,9 @@ export default function ProgressBar({ percent }: { percent: number }) {
       aria-valuenow={p}
       aria-valuemin={0}
       aria-valuemax={100}
-      className="h-2 w-full overflow-hidden rounded-full bg-gray-200"
+      className="h-2 w-full overflow-hidden rounded-full bg-subtle"
     >
-      <div className="h-full rounded-full bg-blue-600 transition-all" style={{ width: `${p}%` }} />
+      <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${p}%` }} />
     </div>
   );
 }

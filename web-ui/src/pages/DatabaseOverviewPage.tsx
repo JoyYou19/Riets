@@ -16,16 +16,16 @@ export default function DatabaseOverviewPage() {
   return (
     <div className="space-y-8">
       <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Status</h2>
+        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Status</h2>
         {statusQuery.isPending ? (
           <Loading />
         ) : statusQuery.isError ? (
           (statusQuery.error instanceof ApiError && statusQuery.error.title === "Database Not Running") ? (
           <>
-          <p className="text-gray-900 ">
+          <p className="text-fg ">
             Database is stopped.
           </p>
-          <p className="text-sm text-gray-600">
+          <p className="text-sm text-fg-soft">
             To see status, start the database.
           </p>
           </>
@@ -37,16 +37,16 @@ export default function DatabaseOverviewPage() {
         )}
       </section>
       <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Problems</h2>
+        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Problems</h2>
         {checkQuery.isPending ? (
           <Loading />
         ) : checkQuery.isError ? (
           (checkQuery.error instanceof ApiError && checkQuery.error.title === "Conflict") ? (
           <>
-          <p className="text-gray-900 ">
+          <p className="text-fg ">
             Database is running.
           </p>
-          <p className="text-sm text-gray-600">
+          <p className="text-sm text-fg-soft">
             To see problems, stop the database.
           </p>
           </>
@@ -58,7 +58,7 @@ export default function DatabaseOverviewPage() {
         )}
       </section>
       <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Fields</h2>
+        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Fields</h2>
         {fieldsQuery.isPending ? (
           <Loading />
         ) : fieldsQuery.isError ? (
