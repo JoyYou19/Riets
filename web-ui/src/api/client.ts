@@ -1,7 +1,7 @@
 import * as toml from "toml";
 import * as json2toml from "json2toml";
 import type { DatabaseConfig } from "../types/database";
-import type { DatabaseDictionary } from "../types/dictionary";
+import type { DatabaseDictionary } from "../types/database";
 
 const BASE_URL: string = import.meta.env.VITE_API_URL ?? "";
 

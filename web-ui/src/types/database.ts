@@ -172,3 +172,41 @@ export interface Policy{
 export interface renameDatabaseRequest{//needs stopped
     name: string,
 }
+
+export interface DatabaseDictionary{//from TOML
+    default: boolean,
+    // roman?:{
+    //     enabled:boolean,
+    //     min_value:number,
+    //     max_value:number,
+    //     min_len:number,
+    //     arabic_to_roman:boolean,
+    //     denylist:string[],
+    // },
+    // acronyms:{
+    //     groups:Record<string,string>,
+    // },
+    // formulas:{
+    //     groups:Record<string,string>,
+    // },
+    synonyms:{
+        groups:string[][],
+    },
+    one_way:{
+        groups:string[][],
+    }
+}
+
+export interface Problem{
+    problem: string,
+    repairable: boolean,
+}
+
+export type CheckDatabaseResponse=ApiResponse<{
+    problems:Problem[]
+}>;
+
+export type RepairDatabaseResponse=ApiResponse<{
+    actions:string[],
+    shards_rebuilding:number,
+}>;

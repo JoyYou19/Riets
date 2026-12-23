@@ -3,14 +3,16 @@ import FieldsTable from "../components/databases/FieldsTable";
 import StatusOverview from "../components/databases/StatusOverview";
 import ErrorMessage from "../components/ui/ErrorMessage";
 import Loading from "../components/ui/Loading";
-import { useAllFields, useDatabaseStatus } from "../hooks/useDatabases";
+import { useAllFields, useCheckDatabase, useDatabaseStatus, useRepairDatabase } from "../hooks/useDatabases";
 import { ApiError } from "../api/client";
 
 export default function DatabaseOverviewPage() {
   const { name = "" } = useParams();
   const statusQuery = useDatabaseStatus(name);
   const fieldsQuery = useAllFields(name);
-
+  const checkQuery = useCheckDatabase(name);
+  const repairQuery = useRepairDatabase(name);
+  
   return (
     <div className="space-y-8">
       <section>
@@ -34,7 +36,27 @@ export default function DatabaseOverviewPage() {
           <StatusOverview status={statusQuery.data} name={name} />
         )}
       </section>
-
+      <section>
+        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Problems</h2>
+        {checkQuery.isPending ? (
+          <Loading />
+        ) : checkQuery.isError ? (
+          (checkQuery.error instanceof ApiError && checkQuery.error.title === "Conflict") ? (
+          <>
+          <p className="text-gray-900 ">
+            Database is running.
+          </p>
+          <p className="text-sm text-gray-600">
+            To see problems, stop the database.
+          </p>
+          </>
+          ) : (
+          <ErrorMessage error={checkQuery.error} prefix="Couldn't load problems" />
+          )
+        ) : (
+          <div>{JSON.stringify(checkQuery.data, null, 2)}</div>
+        )}
+      </section>
       <section>
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Fields</h2>
         {fieldsQuery.isPending ? (

@@ -14,11 +14,12 @@ import {
   abortDatabaseReindex,
   getDatabaseDict,
   setDatabaseDict,
-  reloadDatabaseDict
+  reloadDatabaseDict,
+  checkDatabase,
+  repairDatabase
 } from "../api/databases";
-import type { DatabaseConfig, DatabaseStatusResponse, ListDatabasesResponse, Policy } from "../types/database";
+import type { DatabaseDictionary, DatabaseConfig, DatabaseStatusResponse, ListDatabasesResponse, Policy } from "../types/database";
 import { keys } from "./queryKeys";
-import type { DatabaseDictionary } from "../types/dictionary";
 
 export const useDatabaseList = () =>
   useQuery({
@@ -118,6 +119,24 @@ export function useRenameDatabase(){
     onSuccess: (_res, { name }) => {
       qc.invalidateQueries({ queryKey: keys.database(name) });
     },
+  });
+}
+
+export const useCheckDatabase = (name: string)=>
+  useQuery({
+    queryKey: keys.databaseProblems(name),
+    queryFn: ({ signal }) => checkDatabase(name, signal),
+    select: (res) => res.data,
+    enabled: !!name,
+  });
+
+export function useRepairDatabase(name: string){
+  const qc=useQueryClient();
+  return useMutation({
+    mutationFn: () => repairDatabase(name),
+    onSuccess: () => {
+      qc.invalidateQueries({queryKey: keys.databaseProblems(name)})
+    }
   });
 }
 

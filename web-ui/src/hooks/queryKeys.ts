@@ -18,6 +18,7 @@ export const keys = {
   databaseDict: (db: string) => ["databases", db, "dictionary"] as const,
   databaseBackups: (db: string) => ["databases", db, "backups"] as const,
   databaseLogs: (db: string, date?: string) => ["databases", db, "logs", date ?? "latest"] as const,
+  databaseProblems: (db: string) => ["databases", db, "problems"] as const,
 
   retrieve: (db: string, ids: string[]) => ["databases", db, "documents", "retrieve", ids] as const,
   lookup: (db: string, req: LookupRequest) => ["databases", db, "documents", "lookup", req] as const,

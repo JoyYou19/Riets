@@ -5,7 +5,7 @@ import ErrorMessage from "../components/ui/ErrorMessage";
 import Loading from "../components/ui/Loading";
 import SuccessMessage from "../components/ui/SuccessMessage";
 import { useDatabaseDict } from "../hooks/useDatabases";
-import type { DatabaseDictionary} from "../types/dictionary";
+import type { DatabaseDictionary} from "../types/database";
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 

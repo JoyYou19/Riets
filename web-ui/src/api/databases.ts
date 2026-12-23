@@ -7,9 +7,11 @@ import type {
   Policy,
   DatabaseConfig,
   renameDatabaseRequest,
+  DatabaseDictionary,
+  RepairDatabaseResponse,
+  CheckDatabaseResponse
 } from "../types/database";
 import type { DefaultResponse } from "../types/api";
-import type { DatabaseDictionary } from "../types/dictionary";
 const dbPath = (name: string) => `/api/databases/${seg(name)}`;
 
 export const listDatabases = (signal?: AbortSignal) =>
@@ -79,3 +81,9 @@ export const reloadDatabaseDict = (name: string, signal?: AbortSignal) =>
 
 export const getDatabaseDict = (name: string, signal?: AbortSignal) =>
   apiFetch<DatabaseDictionary>(`${dbPath(name)}/dictionary`, { signal });
+
+export const repairDatabase = (name: string, signal?: AbortSignal) =>
+  apiFetch<RepairDatabaseResponse>(`${dbPath(name)}/repair-database`, { method:"POST", signal });
+
+export const checkDatabase = (name: string, signal?: AbortSignal) =>
+  apiFetch<CheckDatabaseResponse>(`${dbPath(name)}/check-database`, { signal });
