@@ -1,0 +1,319 @@
+diff --git a/README.md b/README.md
+index 8b13789..a2484a3 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,108 @@
++# Corelamo
+ 
++Corelamo is a search database written in Rust. You store JSON documents in it and search them over an HTTP API.
++
++- Full-text search with typo tolerance, phrases, wildcards and synonyms
++- Filters, sorting and highlighting
++- Semantic (vector) search with built-in embedding models
++- Users, roles and token login, on by default
++- Full and incremental backups
++- Prometheus metrics
++
++> Corelamo is at an early stage (0.1). The API and file formats may still change between versions, so keep backups of your data.
++
++## Install
++
++macOS and Linux:
++
++```sh
++curl --proto '=https' --tlsv1.2 -LsSf https://github.com/JoyYou19/Riets/releases/latest/download/corelamo-installer.sh | sh
++```
++
++Windows (PowerShell):
++
++```powershell
++powershell -ExecutionPolicy Bypass -c "irm https://github.com/JoyYou19/Riets/releases/latest/download/corelamo-installer.ps1 | iex"
++```
++
++You can also download an archive from the [Releases page](https://github.com/JoyYou19/Riets/releases), or build from source with a recent stable Rust:
++
++```sh
++git clone https://github.com/JoyYou19/Riets.git
++cd Riets
++cargo build --release
++./target/release/corelamo
++```
++
++## Quick start
++
++**1. Start the server**
++
++```sh
++corelamo
++```
++
++It listens on `http://127.0.0.1:6006` and stores its data in `./corelamo-data`, inside the folder you start it from. Use `--root-path <path>` to choose another place.
++
++On the first start it prints a password for the user `corelamo`. It is shown only once, so save it.
++
++**2. Log in** (in a second terminal)
++
++```sh
++curl -s -X POST http://127.0.0.1:6006/api/login \
++  -d '{"username": "corelamo", "password": "YOUR_PASSWORD"}'
++```
++
++Copy the value of `data.token` from the answer. It is valid for 24 hours, or until the server restarts:
++
++```sh
++TOKEN="paste-the-token-here"
++```
++
++**3. Create a database**
++
++```sh
++curl -s -X POST http://127.0.0.1:6006/api/databases/movies/create-database \
++  -H "X-Corelamo-Key: $TOKEN"
++```
++
++A new database already knows the fields `id`, `title`, `body` and `year`. To define your own, see [Document schema](docs/policy.md).
++
++**4. Add documents**
++
++```sh
++curl -s -X POST http://127.0.0.1:6006/api/databases/movies/insert \
++  -H "X-Corelamo-Key: $TOKEN" \
++  -d '[{"id": "1", "title": "Dune", "year": 2021}, {"id": "2", "title": "Arrival", "year": 2016}]'
++```
++
++**5. Search**
++
++```sh
++curl -s -X POST http://127.0.0.1:6006/api/databases/movies/search \
++  -H "X-Corelamo-Key: $TOKEN" \
++  -d '{"query": "dune", "filters": {"year": ">=2000"}}'
++```
++
++## Good to know
++
++- **Network access:** by default only your own computer can connect. `--host 0.0.0.0` opens it to the network. Corelamo speaks plain HTTP, so put it behind a reverse proxy with HTTPS and keep `auth` on.
++- **Durability:** by default Corelamo does not force every write to disk, so a power failure can lose the most recent writes. Set `sync_mode = "SyncEach"` in the [database config](docs/config.md) for safer, slower writes.
++- **Semantic search:** embedding models are large and are downloaded separately from the program.
++
++## Documentation
++
++- [HTTP commands](docs/commands.md)
++- [Search](docs/search.md)
++- [Document schema (policy)](docs/policy.md)
++- [Synonym dictionary](docs/dictionary.md)
++- [Server settings](docs/settings.md)
++- [Database config](docs/config.md)
++
++## Contributing and security
++
++See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
++
++## License
++
++Corelamo is licensed under [AGPL-3.0-only](LICENSE).
+diff --git a/crates/core-runtime/src/corelamo_settings.rs b/crates/core-runtime/src/corelamo_settings.rs
+index 540c88a..ba6aa10 100644
+--- a/crates/core-runtime/src/corelamo_settings.rs
++++ b/crates/core-runtime/src/corelamo_settings.rs
+@@ -14,7 +14,7 @@ use slog::{info, warn};
+ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
+     ("root-path", "./corelamo-data"),
+     ("name", "corelamo"),
+-   ("host", "127.0.0.1"),
++    ("host", "127.0.0.1"),
+     ("port", "6006"),
+     ("format", "json"),
+     ("pretty", "true"),
+@@ -30,18 +30,18 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
+ ];
+ 
+ pub(crate) const HELP: &str = "\
+-corelamo-runtime 
++corelamo
+ USAGE:
+-    corelamo-runtime [OPTIONS]
++    corelamo [OPTIONS]
+ OPTIONS:
+     --root-path <path>    Root directory for all databases and config
+-                          [default: /var/lib/corelamo]
++                          [default: ./corelamo-data]
+ 
+     --name <name>         Name of this corelamo instance
+                           [default: corelamo]
+ 
+     --host <host>         Host address to bind the HTTP server to
+-                          [default: 0.0.0.0]
++                          [default: 127.0.0.1]
+                           
+ 
+     --port <port>         Port to bind the HTTP server to
+@@ -50,7 +50,7 @@ OPTIONS:
+     --format <format>     Default format for requests, responses and documents (json)
+                           [default: json]
+ 
+-    --auth <true|false>   Enable/Disabe any form of auth  
++    --auth <true|false>   Enable/disable any form of auth  
+                           [default: true]
+ 
+     --max_payload_size <MB>      
+diff --git a/crates/core-runtime/src/main.rs b/crates/core-runtime/src/main.rs
+index 94abb86..492f7b1 100644
+--- a/crates/core-runtime/src/main.rs
++++ b/crates/core-runtime/src/main.rs
+@@ -145,7 +145,7 @@ fn print_password(password: &str) {
+     reason = "interactive first-start prompt on the terminal"
+ )]
+ async fn announce_superuser(auth: &mut AuthService, password: &str, log: &slog::Logger) {
+-    eprintln!("\n Inital start: superuser created.");
++    eprintln!("\n Initial start: superuser created.");
+     print_password(password);
+     warn!(log, "created the superuser with a generated password (printed on stderr)";
+         "user" => SUPERUSER);
+diff --git a/deny.toml b/deny.toml
+index b054945..1ce3c0e 100644
+--- a/deny.toml
++++ b/deny.toml
+@@ -19,4 +19,11 @@ allow = [
+     "MPL-2.0",
+ ]
+ [licenses.private]
+-ignore = true
+\ No newline at end of file
++ignore = true
++
++[advisories]
++ignore = [
++    { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, replacement planned" },
++    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, replacement planned" },
++    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained, replacement planned" },
++]
+diff --git a/docs/commands.md b/docs/commands.md
+index b1c2671..8841e4b 100644
+--- a/docs/commands.md
++++ b/docs/commands.md
+@@ -9,11 +9,11 @@ All routes live under `/api`. Everything except `/api/login` is a protected rout
+ cargo build --release
+ 
+ # run the binary
+-target/release/core-runtime --root-path /var/lib/corelamo --host 0.0.0.0 --port 6006 --auth true
++target/release/corelamo --root-path ./corelamo-data --host 127.0.0.1 --port 6006 --auth true
+ ```
+ 
+-- Binary: `target/release/core-runtime` (debug builds: `target/debug/core-runtime`; the package is `core-runtime`).
+-- Via cargo: `cargo run --release -p core-runtime -- --root-path /var/lib/corelamo --port 6006 --auth true`.
++- Binary: `target/release/corelamo` (debug builds: `target/debug/corelamo`; the package is `corelamo`).
++- Via cargo: `cargo run --release -p corelamo -- --root-path ./corelamo-data --port 6006 --auth true`.
+ - Optional features: `--features timing` (per-stage timing counters, served by `POST /api/timings`), `--features cuda` (CUDA embeddings).
+ - The rest of the flags and the config file are in "Server flags" below.
+ 
+@@ -37,7 +37,7 @@ Most command endpoints wrap their result in a fixed JSON envelope; the payload i
+   "title": "Login successful",
+   "instance": "/api/login",
+   "request_id": "9f4c2c1e-…",
+-  "time_taken": "1.2ms",
++  "time_taken_ms": 1.2,
+   "data": { }
+ }
+ ```
+@@ -48,13 +48,14 @@ Errors use a separate shape:
+ 
+ ```json
+ {
+-  "type": "http://corelamo.com/errors/unauthorized",
++  "type": "about:blank",
+   "title": "Unauthorized",
+   "status": 401,
++  "code": "unauthorized",
+   "detail": "missing X-Corelamo-Key header",
+   "instance": "/api/…",
+   "request_id": "…",
+-  "time_taken_ms": 0
++  "time_taken_ms": 0.041
+ }
+ ```
+ 
+@@ -97,7 +98,7 @@ Success (HTTP 200; the token is at **`data.token`**):
+   "title": "Login successful",
+   "instance": "/api/login",
+   "request_id": "…",
+-  "time_taken": "…",
++  "time_taken_ms": 1.2,
+   "data": { "token": "64 hex characters" }
+ }
+ ```
+diff --git a/docs/search.md b/docs/search.md
+index 0e47568..63fed1e 100644
+--- a/docs/search.md
++++ b/docs/search.md
+@@ -40,7 +40,7 @@ The reply is a JSON envelope; the page of hits is `data`:
+   "title": "…",
+   "instance": "/api/databases/movies/search",
+   "request_id": "…",
+-  "time_taken": "1.7ms",
++  "time_taken_ms": 1.7,
+   "data": [
+     {
+       "id": "doc1",
+diff --git a/docs/settings.md b/docs/settings.md
+index 93e0683..6b06833 100644
+--- a/docs/settings.md
++++ b/docs/settings.md
+@@ -13,18 +13,17 @@ With `--overwrite_config true`: **CLI flag > config file > default**, and the CL
+ ## Full default example
+ 
+ ```toml
+-root-path = "/var/lib/corelamo"
++root-path = "./corelamo-data"
+ name = "corelamo"
+-host = "0.0.0.0"
++host = "127.0.0.1"
+ port = "6006"
+ format = "json"
+ pretty = "true"
+ auth = "true"
+-max_payload_size = "1024"
++max_payload_size = "100"
+ max_request_timeout = "240"
+-embedding-model = ""
++embedding-model = "bge-m3"
+ embedding-device = "auto"
+-embedding-runtime = "bge-m3"
+ embedding-instances = "1"
+ embedding-batch-size = "64"
+ embedding-max-tokens = "512"
+@@ -35,18 +34,17 @@ embedding-max-chars = "4096"
+ 
+ | Key | Default | Meaning |
+ |---|---|---|
+-| `root-path` | `/var/lib/corelamo` | Root directory for all databases and config. |
++| `root-path` | `./corelamo-data` | Root directory for all databases and config. |
+ | `name` | `corelamo` | Instance name. |
+-| `host` | `0.0.0.0` | Host address to bind the HTTP server to. |
++| `host` | `127.0.0.1` | Host address to bind the HTTP server to. |
+ | `port` | `6006` | HTTP port. |
+ | `format` | `json` | Default request/response/document format. |
+ | `pretty` | `true` | Pretty-print JSON responses. |
+ | `auth` | `true` | Enable/disable authentication entirely. |
+-| `max_payload_size` | `1024` | Max request payload size, in **MB**. |
++| `max_payload_size` | `100` | Max request payload size, in **MB**. |
+ | `max_request_timeout` | `240` | Max time before responding, in **seconds**. |
+ | `embedding-model` | `bge-m3` | Embedding model for `$vector` fields, shared by all databases. |
+ | `embedding-device` | `auto` | `auto`, `cpu`, `cuda`, `mps`, … |
+-| `embedding-runtime` | `` | Path to the ONNX runtime library; empty = auto-install to `<root>/runtime`. |
+ | `embedding-instances` | `1` | Number of model instances. |
+ | `embedding-batch-size` | `64` | Documents per embedding call. |
+ | `embedding-max-tokens` | `512` | Max tokens per embedded text. |
+@@ -54,12 +52,11 @@ embedding-max-chars = "4096"
+ 
+ ## CLI flags
+ 
+-Every key (except `root-path` special-casing) is also a `--key value` flag, e.g. `--port 6007 --auth false`. Run `corelamo-runtime --help` for the full list. Flags do not change the file unless `--overwrite_config true`.
++Every key (except `root-path` special-casing) is also a `--key value` flag, e.g. `--port 6007 --auth false`. Run `corelamo --help` for the full list. Flags do not change the file unless `--overwrite_config true`.
+ 
+ ## Related files in the data root
+ 
+ - `CorelamoSettings.toml` — this file.
+ - `CorelamoDictionary.toml` — the default synonym dictionary (see `dictionary.md`).
+ - `models/` — downloaded embedding models.
+-- `runtime/` — the auto-installed embedding runtime.
+ - `databases/<db>/` — one directory per database (its `policy.json`, `config.toml`, `dictionary.toml`, …).

@@ -14,7 +14,7 @@ use slog::{info, warn};
 pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("root-path", "./corelamo-data"),
     ("name", "corelamo"),
-   ("host", "127.0.0.1"),
+    ("host", "127.0.0.1"),
     ("port", "6006"),
     ("format", "json"),
     ("pretty", "true"),
@@ -30,18 +30,18 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
 ];
 
 pub(crate) const HELP: &str = "\
-corelamo-runtime 
+corelamo
 USAGE:
-    corelamo-runtime [OPTIONS]
+    corelamo [OPTIONS]
 OPTIONS:
     --root-path <path>    Root directory for all databases and config
-                          [default: /var/lib/corelamo]
+                          [default: ./corelamo-data]
 
     --name <name>         Name of this corelamo instance
                           [default: corelamo]
 
     --host <host>         Host address to bind the HTTP server to
-                          [default: 0.0.0.0]
+                          [default: 127.0.0.1]
                           
 
     --port <port>         Port to bind the HTTP server to
@@ -50,7 +50,7 @@ OPTIONS:
     --format <format>     Default format for requests, responses and documents (json)
                           [default: json]
 
-    --auth <true|false>   Enable/Disabe any form of auth  
+    --auth <true|false>   Enable/disable any form of auth  
                           [default: true]
 
     --max_payload_size <MB>      
