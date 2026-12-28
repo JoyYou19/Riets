@@ -102,8 +102,11 @@ impl DbSlot {
                 "database '{}' failed to load and needs repair:{}",
                 self.0,
                 inner.load_error.as_deref().unwrap_or("unknown error")
+
+
             ))),
         }
+
     }
 
     pub(crate) fn set_live(&self, manager: Arc<ShardManager>) {

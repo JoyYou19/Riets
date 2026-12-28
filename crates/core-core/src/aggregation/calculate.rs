@@ -440,7 +440,7 @@ fn collect_names<'expression>(
             }
         }
         Expression::Window { input, .. } | Expression::InTimeContext { input, .. } => {
-            collect_names(input, names)
+            collect_names(input, names);
         }
     }
 }

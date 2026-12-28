@@ -13,6 +13,7 @@ use core_index::{
     },
     search::SearchIndex,
     types::{ARRAY_ROW_FLAG, DocId, ShardId},
+
 };
 use core_protocol::{
     command_response_definitions::{LookupCommand, LookupResponse},
