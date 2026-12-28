@@ -29,3 +29,4 @@ __pycache__/
 
 # Model cache
 .fastembed_cache/
+/corelamo-data/

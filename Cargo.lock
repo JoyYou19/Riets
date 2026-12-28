@@ -635,9 +635,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
 dependencies = [
  "percent-encoding",
  "time",
@@ -846,48 +846,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "core-auth",
- "core-backup",
- "core-core",
- "core-embed",
- "core-index",
- "core-logs",
- "core-protocol",
- "core-query",
- "core-storage",
- "core-timing",
- "crossbeam-channel",
- "governor",
- "http-body-util",
- "hyper",
- "indexmap",
- "libc",
- "mimalloc",
- "parking_lot 0.13.0",
- "rayon",
- "reqwest 0.13.5",
- "rpassword",
- "serde",
- "serde_json",
- "simd-json 0.19.0",
- "slog",
- "slog-async",
- "slog-scope",
- "slog-term",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "tower",
- "tower-http 0.7.1",
- "tower_governor",
- "uuid",
-]
-
-[[package]]
 name = "core-storage"
 version = "0.1.0"
 dependencies = [
@@ -927,6 +885,48 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
+name = "corelamo"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "core-auth",
+ "core-backup",
+ "core-core",
+ "core-embed",
+ "core-index",
+ "core-logs",
+ "core-protocol",
+ "core-query",
+ "core-storage",
+ "core-timing",
+ "crossbeam-channel",
+ "governor",
+ "http-body-util",
+ "hyper",
+ "indexmap",
+ "libc",
+ "mimalloc",
+ "parking_lot 0.13.0",
+ "rayon",
+ "reqwest 0.13.5",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "simd-json 0.19.0",
+ "slog",
+ "slog-async",
+ "slog-scope",
+ "slog-term",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tower",
+ "tower-http 0.7.1",
+ "tower_governor",
+ "uuid",
+]
 
 [[package]]
 name = "cpufeatures"

@@ -1,5 +1,5 @@
 [package]
-name = "core-server"   
+name = "corelamo"   
 description = "Riets"
 version.workspace = true
 edition.workspace = true
