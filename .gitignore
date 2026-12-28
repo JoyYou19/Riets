@@ -1,9 +1,13 @@
 # Rust
 /target/
-/tests/.venv
 
+# Python
+/tests/.venv
+__pycache__/
+*.pyc
+
+# macOS
 .DS_Store
-**/.DS_Store
 
 # Editors
 .vscode/
@@ -11,28 +15,17 @@
 
 # Logs
 *.log
+.logs/
 
-# Environment files
+# Secrets
 .env
 .env.*
+!.env.example
+*.pem
+*.key
 
-#movies lol
-/scripts/movies/movies.json
-/scripts/movies/movie_chunks
-/scripts/fever
-/scripts/fever.zip
-/scripts/corpus.jsonl
-/scripts/eval
-/scripts/kilt_knowledgesource.json.gz.part
-/scripts/beir
-/scripts/beir_test
-/scripts
-__pycache__/
-*.pyc
-scripts/*.jsonl
-scripts/big_test.py
-scripts/upload.py
-# If all fixtures are generated and should never be committed:
+# Local scripts and datasets
+/scripts/
 
-.fastembed_cache
-.logs/
+# Model cache
+.fastembed_cache/
