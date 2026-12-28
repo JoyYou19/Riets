@@ -1,0 +1,115 @@
+import { useState } from "react";
+import { useDeleteDocuments, useRetrieveDocuments } from "../../hooks/useDocuments";
+import { parseIds} from "../../utils/json";
+import Button from "../ui/Button";
+import ConfirmDialog from "../ui/ConfirmDialog";
+import ErrorMessage from "../ui/ErrorMessage";
+import Loading from "../ui/Loading";
+import Panel from "../ui/Panel";
+import DocumentCard from "./DocumentCard";
+import type { RetrieveDocument } from "../../types/document";
+
+interface Props {
+  db: string;
+  onEdit: (doc: RetrieveDocument) => void;
+}
+
+export default function RetrievePanel({ db, onEdit }: Props) {
+  const [input, setInput] = useState("");
+  const [ids, setIds] = useState<string[]>([]); 
+  const [toDelete, setToDelete] = useState<string[] | null>(null);
+
+  const retrieve = useRetrieveDocuments(db, ids);
+  const del = useDeleteDocuments(db);
+
+  const documents = retrieve.data?.documents ?? [];
+  const foundIds = documents.map(doc=>doc.id).filter((id): id is string => id !== undefined);
+
+  return (
+    <Panel
+      title="Retrieve documents"
+      description="Look up documents by id."
+      actions={
+        foundIds.length > 1 && (
+          <Button size="sm" variant="ghost" className="text-danger-fg" onClick={() => setToDelete(foundIds)}>
+            Delete all {foundIds.length}
+          </Button>
+        )
+      }
+    >
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setIds(parseIds(input));
+        }}
+      >
+        <input
+          aria-label="Document ids"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="doc-1, doc-2"
+          className="min-w-0 flex-1 rounded-md border border-line-strong bg-surface px-3 py-1.5 font-mono text-sm outline-none focus:ring-2 focus:ring-accent"
+        />
+        <Button type="submit" variant="primary" disabled={parseIds(input).length === 0}>
+          Retrieve
+        </Button>
+      </form>
+
+      <div className="mt-4 space-y-3">
+        {ids.length === 0 ? (
+          <p className="text-sm text-muted">Enter one or more ids, separated by commas or spaces.</p>
+        ) : retrieve.isPending ? (
+          <Loading />
+        ) : retrieve.isError ? (
+          <ErrorMessage error={retrieve.error} />
+        ) : (
+          <>
+            {documents.map((doc, i) => {
+              const id =doc.id;
+              return (
+                <DocumentCard
+                  key={id ?? i}
+                  doc={doc}
+                  onEdit={() => onEdit({ id, data: doc.data })}
+                  onDelete={id ? () => setToDelete([id]) : undefined}
+                />
+              );
+            })}
+            <IdList label="Not found" ids={retrieve.data.not_found} />
+            {/* <IdList label="Skipped" ids={retrieve.data.skipped_ids} /> */}
+          </>
+        )}
+      </div>
+
+      {toDelete && (
+        <ConfirmDialog
+          title={toDelete.length === 1 ? "Delete document" : `Delete ${toDelete.length} documents`}
+          message={
+            <>
+              Delete <span className="font-mono">{toDelete.join(", ")}</span> from{" "}
+              <span className="font-mono">{db}</span>? This can't be undone.
+            </>
+          }
+          confirmLabel="Delete"
+          loading={del.isPending}
+          error={del.error}
+          onClose={() => {
+            del.reset();
+            setToDelete(null);
+          }}
+          onConfirm={() => del.mutate( toDelete, { onSuccess: () => setToDelete(null) })}
+        />
+      )}
+    </Panel>
+  );
+}
+
+function IdList({ label, ids }: { label: string; ids: string[] }) {
+  if (ids.length === 0) return null;
+  return (
+    <p className="text-sm text-muted">
+      {label}: <span className="font-mono text-fg-soft">{ids.join(", ")}</span>
+    </p>
+  );
+}
