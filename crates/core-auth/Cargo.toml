@@ -1,5 +1,7 @@
 
 [package]
+publish.workspace = true
+license.workspace = true
 name = "core-auth"
 version = "0.1.0"
 edition = "2021"

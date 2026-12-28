@@ -17,7 +17,6 @@ use uuid::Uuid;
 
 use crate::middleware::RequestContext;
 
-const DOCS_ROOT_URL: &str = "http://corelamo.com/errors/";
 const REQUEST_ID_HEADER_NAME: &str = "x-corelamo-request-id";
 
 struct SerializableData<T: serde::Serialize> {
@@ -71,27 +70,27 @@ const fn error_to_status(err: &CorelamoError) -> StatusCode {
 }
 
 pub(crate) struct HttpError {
-    pub error_type: String,
+    pub code: String,
     pub title: String,
     pub status: StatusCode,
     pub detail: String,
     pub instance: String,
     pub request_id: Uuid,
     pub format: Format,
-    pub time_taken_ms: u64,
+    pub time_taken_ms: f64,
 }
 
 impl HttpError {
     pub(crate) fn from_corelamo(err: &CorelamoError, ctx: &RequestContext) -> Self {
         Self {
-            error_type: format!("{}{}", DOCS_ROOT_URL, err.code()),
+            code: err.code().to_owned(),
             title: err.title().to_owned(),
             status: error_to_status(err),
             detail: err.message(),
             instance: ctx.instance.clone(),
             request_id: ctx.request_id,
             format: ctx.format,
-            time_taken_ms: millis(ctx.time_start.elapsed()),
+            time_taken_ms: millis_precise(ctx.time_start.elapsed()),
         }
     }
 
@@ -103,14 +102,14 @@ impl HttpError {
         time_start: Instant,
     ) -> Self {
         Self {
-            error_type: format!("{}{}", DOCS_ROOT_URL, err.code()),
+            code: err.code().to_owned(),
             title: err.title().to_owned(),
             status: error_to_status(err),
             detail: err.message(),
             instance,
             request_id,
             format,
-            time_taken_ms: millis(time_start.elapsed()),
+            time_taken_ms: millis_precise(time_start.elapsed()),
         }
     }
 }
@@ -120,35 +119,36 @@ impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let log = slog_scope::logger().new(o!("component"=>"middleware"));
         if self.status.is_server_error() {
-            //console logging
-            error!( log,
-                "request failed";
-                "status" => %self.status.as_u16(),
-                "error_type" => %self.error_type,
+            error!(log, "request failed";
+                "status" => self.status.as_u16(),
+                "code" => %self.code,
                 "detail" => %self.detail,
                 "instance" => %self.instance,
-               " request_id" => %self.request_id,
-
+                "request_id" => %self.request_id,
             );
         } else {
-            warn!(log,
-                "request rejected";
+            warn!(log, "request rejected";
                 "status" => self.status.as_u16(),
-                "error_type" => %self.error_type,
-                "detail "=> %self.detail,
+                "code" => %self.code,
+                "detail" => %self.detail,
                 "instance" => %self.instance,
                 "request_id" => %self.request_id,
-
             );
         }
+        // The full message is in the log; clients only get the request ID to quote.
+        let public_detail: &str = if self.status == StatusCode::INTERNAL_SERVER_ERROR {
+            "Internal error. See the server log for this request_id."
+        } else {
+            &self.detail
+        };
         match self.format {
             Format::JSON => {
                 let body = format!(
-                    "{{\n  \"type\": \"{}\",\n  \"title\": \"{}\",\n  \"status\": {},\n  \"detail\": \"{}\",\n  \"instance\": \"{}\",\n  \"request_id\": \"{}\",\n  \"time_taken_ms\": {}\n}}",
-                    escape_json_text(&self.error_type),
+                    "{{\n  \"type\": \"about:blank\",\n  \"title\": \"{}\",\n  \"status\": {},\n  \"code\": \"{}\",\n  \"detail\": \"{}\",\n  \"instance\": \"{}\",\n  \"request_id\": \"{}\",\n  \"time_taken_ms\": {}\n}}",
                     escape_json_text(&self.title),
                     self.status.as_u16(),
-                    escape_json_text(&self.detail),
+                    escape_json_text(&self.code),
+                    escape_json_text(public_detail),
                     escape_json_text(&self.instance),
                     self.request_id,
                     self.time_taken_ms,
@@ -174,7 +174,7 @@ fn envelope_raw(
     fragment: &[u8],
     extra: &[(String, OwnedValue)],
 ) -> Vec<u8> {
-    let time_taken = format!("{:?}", time_start.elapsed());
+    let time_taken_ms = millis_precise(time_start.elapsed());
     let mut body = Vec::with_capacity(fragment.len() + 256);
     body.extend_from_slice(b"{\"status\":");
     body.extend_from_slice(status.as_u16().to_string().as_bytes());
@@ -184,9 +184,9 @@ fn envelope_raw(
     body.extend_from_slice(escape_json_text(instance).as_bytes());
     body.extend_from_slice(b"\",\"request_id\":\"");
     body.extend_from_slice(request_id.to_string().as_bytes());
-    body.extend_from_slice(b"\",\"time_taken\":\"");
-    body.extend_from_slice(escape_json_text(&time_taken).as_bytes());
-    body.extend_from_slice(b"\",\"data\":");
+    body.extend_from_slice(b"\",\"time_taken_ms\":");
+    body.extend_from_slice(time_taken_ms.to_string().as_bytes());
+    body.extend_from_slice(b",\"data\":");
     body.extend_from_slice(fragment);
 
     for (key, value) in extra {
@@ -359,7 +359,7 @@ impl IntoResponse for HttpOk {
                     None => None,
                 };
 
-                let time_taken = format!("{:?}", self.time_start.elapsed());
+                let time_taken_ms = millis_precise(self.time_start.elapsed());
                 let mut obj = Object::new();
                 obj.insert("status".into(), OwnedValue::from(self.status.as_u16()));
                 obj.insert("title".into(), OwnedValue::String(self.title));
@@ -368,7 +368,7 @@ impl IntoResponse for HttpOk {
                     "request_id".into(),
                     OwnedValue::String(self.request_id.to_string()),
                 );
-                obj.insert("time_taken".into(), OwnedValue::String(time_taken));
+                obj.insert("time_taken_ms".into(), OwnedValue::from(time_taken_ms));
 
                 for (k, v) in extra {
                     obj.insert(k, v);
@@ -491,6 +491,8 @@ impl BatchOutcome {
         HttpOk::with_data_and_status(status, title, body, ctx)
     }
 }
-pub(crate) fn millis(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+
+/// Milliseconds with microsecond precision, for API responses.
+pub(crate) fn millis_precise(d: std::time::Duration) -> f64 {
+    (d.as_secs_f64() * 1_000_000.0).round() / 1_000.0
 }

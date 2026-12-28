@@ -16,7 +16,7 @@ use super::check_permission;
 use crate::AppState;
 use crate::database_helpers::compute_disk_usage;
 use crate::database_manager::SlotState;
-use crate::http_response::{HttpError, HttpOk, millis};
+use crate::http_response::{HttpError, HttpOk, millis_precise};
 use crate::middleware::RequestContext;
 
 pub(crate) async fn stats_handler(
@@ -57,16 +57,16 @@ pub(crate) async fn stats_handler(
             "background_compaction_enabled": statistics.background_compaction_enabled,
             "shard_count": statistics.shard_count,
             "metrics": {
-                "average_search_ms": metrics.average_search_time().map(millis),
-                "search_p50_ms": metrics.search_percentile(500).map(millis),
-                "search_p95_ms": metrics.search_percentile(950).map(millis),
-                "search_p99_ms": metrics.search_percentile(990).map(millis),
+                "average_search_ms": metrics.average_search_time().map(millis_precise),
+                "search_p50_ms": metrics.search_percentile(500).map(millis_precise),
+                "search_p95_ms": metrics.search_percentile(950).map(millis_precise),
+                "search_p99_ms": metrics.search_percentile(990).map(millis_precise),
                 "indexing_requests": metrics.indexing_requests,
                 "indexing_errors": metrics.indexing_errors,
-                "average_indexing_ms": metrics.average_indexing_time().map(millis),
-                "indexing_p50_ms": metrics.indexing_percentile(500).map(millis),
-                "indexing_p95_ms": metrics.indexing_percentile(950).map(millis),
-                "indexing_p99_ms": metrics.indexing_percentile(990).map(millis),
+                "average_indexing_ms": metrics.average_indexing_time().map(millis_precise),
+                "indexing_p50_ms": metrics.indexing_percentile(500).map(millis_precise),
+                "indexing_p95_ms": metrics.indexing_percentile(950).map(millis_precise),
+                "indexing_p99_ms": metrics.indexing_percentile(990).map(millis_precise),
                 "reindex_requests": metrics.reindex_requests,
                 "reindex_errors": metrics.reindex_errors,
             },

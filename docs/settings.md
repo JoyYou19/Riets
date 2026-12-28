@@ -13,18 +13,17 @@ With `--overwrite_config true`: **CLI flag > config file > default**, and the CL
 ## Full default example
 
 ```toml
-root-path = "/var/lib/corelamo"
+root-path = "./corelamo-data"
 name = "corelamo"
-host = "0.0.0.0"
+host = "127.0.0.1"
 port = "6006"
 format = "json"
 pretty = "true"
 auth = "true"
-max_payload_size = "1024"
+max_payload_size = "100"
 max_request_timeout = "240"
-embedding-model = ""
+embedding-model = "bge-m3"
 embedding-device = "auto"
-embedding-runtime = "bge-m3"
 embedding-instances = "1"
 embedding-batch-size = "64"
 embedding-max-tokens = "512"
@@ -35,18 +34,17 @@ embedding-max-chars = "4096"
 
 | Key | Default | Meaning |
 |---|---|---|
-| `root-path` | `/var/lib/corelamo` | Root directory for all databases and config. |
+| `root-path` | `./corelamo-data` | Root directory for all databases and config. |
 | `name` | `corelamo` | Instance name. |
-| `host` | `0.0.0.0` | Host address to bind the HTTP server to. |
+| `host` | `127.0.0.1` | Host address to bind the HTTP server to. |
 | `port` | `6006` | HTTP port. |
 | `format` | `json` | Default request/response/document format. |
 | `pretty` | `true` | Pretty-print JSON responses. |
 | `auth` | `true` | Enable/disable authentication entirely. |
-| `max_payload_size` | `1024` | Max request payload size, in **MB**. |
+| `max_payload_size` | `100` | Max request payload size, in **MB**. |
 | `max_request_timeout` | `240` | Max time before responding, in **seconds**. |
 | `embedding-model` | `bge-m3` | Embedding model for `$vector` fields, shared by all databases. |
 | `embedding-device` | `auto` | `auto`, `cpu`, `cuda`, `mps`, … |
-| `embedding-runtime` | `` | Path to the ONNX runtime library; empty = auto-install to `<root>/runtime`. |
 | `embedding-instances` | `1` | Number of model instances. |
 | `embedding-batch-size` | `64` | Documents per embedding call. |
 | `embedding-max-tokens` | `512` | Max tokens per embedded text. |
@@ -54,12 +52,11 @@ embedding-max-chars = "4096"
 
 ## CLI flags
 
-Every key (except `root-path` special-casing) is also a `--key value` flag, e.g. `--port 6007 --auth false`. Run `corelamo-runtime --help` for the full list. Flags do not change the file unless `--overwrite_config true`.
+Every key (except `root-path` special-casing) is also a `--key value` flag, e.g. `--port 6007 --auth false`. Run `corelamo --help` for the full list. Flags do not change the file unless `--overwrite_config true`.
 
 ## Related files in the data root
 
 - `CorelamoSettings.toml` — this file.
 - `CorelamoDictionary.toml` — the default synonym dictionary (see `dictionary.md`).
 - `models/` — downloaded embedding models.
-- `runtime/` — the auto-installed embedding runtime.
 - `databases/<db>/` — one directory per database (its `policy.json`, `config.toml`, `dictionary.toml`, …).

@@ -165,7 +165,6 @@ impl ShardManager {
         //populate highlights from the matched spans
         if let Some(spec) = &highlight {
             let spec = spec.clone();
-            let matched_by_doc = matched_by_doc;
             resolved = tokio::task::spawn_blocking(move || {
                 for slot in &mut resolved {
                     let Some(hit) = slot else {
