@@ -1,0 +1,70 @@
+import { Link } from "react-router";
+import { useDatabaseAction } from "../../hooks/useDatabases";
+import type { DatabaseSummary } from "../../types/database";
+import Button from "../ui/Button";
+import ErrorMessage from "../ui/ErrorMessage";
+import RunningBadge from "./RunningBadge";
+
+export default function DatabaseList({ databases }: { databases: DatabaseSummary[] }) {
+  const action = useDatabaseAction();
+  const busyName = action.isPending ? action.variables?.name : undefined;
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-line bg-surface">
+      <table className="w-full text-sm">
+        <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
+          <tr>
+            <th className="px-4 py-2 font-medium">Name</th>
+            <th className="px-4 py-2 font-medium">Status</th>
+            <th className="px-4 py-2">
+              <span className="sr-only">Actions</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line-soft">
+          {databases.map((db) => {
+            const base = `/databases/${encodeURIComponent(db.name)}`;
+            return (
+              <tr key={db.name} className="hover:bg-hover">
+                <td className="px-4 py-2.5">
+                  <Link to={base} className="font-medium text-accent-fg hover:underline">
+                    {db.name}
+                  </Link>
+                </td>
+                <td className="px-4 py-2.5">
+                  <RunningBadge running={db.running} />
+                </td>
+                <td className="px-4 py-2.5">
+                  <div className="flex items-center justify-end gap-3">
+                    <Link to={`${base}/documents`} className="text-xs text-fg-soft hover:text-fg">
+                      Documents
+                    </Link>
+                    <Link to={`${base}/search`} className="text-xs text-fg-soft hover:text-fg">
+                      Search
+                    </Link>
+                    <Button
+                      size="sm"
+                      className="w-16"
+                      loading={busyName === db.name}
+                      disabled={action.isPending}
+                      onClick={() =>
+                        action.mutate({ name: db.name, action: db.running ? "stop-database" : "start-database" })
+                      }
+                    >
+                      {db.running ? "Stop" : "Start"}
+                    </Button>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {action.isError && (
+        <div className="border-t border-line p-3">
+          <ErrorMessage error={action.error} prefix={action.variables?.name} />
+        </div>
+      )}
+    </div>
+  );
+}
