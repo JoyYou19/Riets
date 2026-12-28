@@ -1,108 +1,117 @@
 # Corelamo
 
-Corelamo is a search database written in Rust. You store JSON documents in it and search them over an HTTP API.
+Corelamo is a new-generation, document-oriented full-text database written entirely in Rust. You put JSON documents in and search them over HTTP.
 
-- Full-text search with typo tolerance, phrases, wildcards and synonyms
-- Filters, sorting and highlighting
-- Semantic (vector) search with built-in embedding models
-- Users, roles and token login, on by default
-- Full and incremental backups
-- Prometheus metrics
+Everything runs in one process: word search, vector search and the embedding models. You don't need a separate vector store or model server.
 
-> Corelamo is at an early stage (0.1). The API and file formats may still change between versions, so keep backups of your data.
+This is version 0.1. The API and the files on disk can still change between releases, so keep backups.
+
+Corelamo is made by [CloudPuter](https://cloudputer.com/) in Riga, Latvia.
 
 ## Install
 
-macOS and Linux:
+Linux and macOS:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/JoyYou19/Riets/releases/latest/download/corelamo-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/JoyYou19/Corelamo/releases/latest/download/corelamo-installer.sh | sh
 ```
 
-Windows (PowerShell):
+Windows:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/JoyYou19/Riets/releases/latest/download/corelamo-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/JoyYou19/Corelamo/releases/latest/download/corelamo-installer.ps1 | iex"
 ```
 
-You can also download an archive from the [Releases page](https://github.com/JoyYou19/Riets/releases), or build from source with a recent stable Rust:
+Docker:
 
 ```sh
-git clone https://github.com/JoyYou19/Riets.git
-cd Riets
-cargo build --release
-./target/release/corelamo
+docker run -d --name corelamo -p 127.0.0.1:6006:6006 -v corelamo-data:/data ghcr.io/joyyou19/corelamo:latest
+docker logs corelamo
 ```
 
-## Quick start
+The logs show the password for the first login. Your data is kept in the `corelamo-data` volume.
 
-**1. Start the server**
+Plain archives are on the [releases page](https://github.com/JoyYou19/Corelamo/releases). To build it yourself, clone the repo and run `cargo build --release`. The binary ends up in `target/release/corelamo`.
+
+## Getting started
+
+Start the server (skip this if you use Docker):
 
 ```sh
 corelamo
 ```
 
-It listens on `http://127.0.0.1:6006` and stores its data in `./corelamo-data`, inside the folder you start it from. Use `--root-path <path>` to choose another place.
+It listens on `127.0.0.1:6006` and keeps its data in `./corelamo-data`. The first time it starts, it creates a user called `corelamo` and prints the password. You only see it once, so write it down.
 
-On the first start it prints a password for the user `corelamo`. It is shown only once, so save it.
-
-**2. Log in** (in a second terminal)
+Log in from another terminal:
 
 ```sh
-curl -s -X POST http://127.0.0.1:6006/api/login \
+curl -X POST http://127.0.0.1:6006/api/login \
   -d '{"username": "corelamo", "password": "YOUR_PASSWORD"}'
 ```
 
-Copy the value of `data.token` from the answer. It is valid for 24 hours, or until the server restarts:
+The response has a token in `data.token`. Every other request needs it:
 
 ```sh
-TOKEN="paste-the-token-here"
+TOKEN="paste it here"
 ```
 
-**3. Create a database**
+Create a database, add two films and search for one of them:
 
 ```sh
-curl -s -X POST http://127.0.0.1:6006/api/databases/movies/create-database \
+curl -X POST http://127.0.0.1:6006/api/databases/movies/create-database \
   -H "X-Corelamo-Key: $TOKEN"
-```
 
-A new database already knows the fields `id`, `title`, `body` and `year`. To define your own, see [Document schema](docs/policy.md).
-
-**4. Add documents**
-
-```sh
-curl -s -X POST http://127.0.0.1:6006/api/databases/movies/insert \
+curl -X POST http://127.0.0.1:6006/api/databases/movies/insert \
   -H "X-Corelamo-Key: $TOKEN" \
-  -d '[{"id": "1", "title": "Dune", "year": 2021}, {"id": "2", "title": "Arrival", "year": 2016}]'
-```
+  -d '[{"id": "1", "title": "Dune", "year": 2021},
+       {"id": "2", "title": "Arrival", "year": 2016}]'
 
-**5. Search**
-
-```sh
-curl -s -X POST http://127.0.0.1:6006/api/databases/movies/search \
+curl -X POST http://127.0.0.1:6006/api/databases/movies/search \
   -H "X-Corelamo-Key: $TOKEN" \
   -d '{"query": "dune", "filters": {"year": ">=2000"}}'
 ```
 
-## Good to know
+A new database already has `id`, `title`, `body` and `year` set up. For your own fields, see [docs/policy.md](docs/policy.md).
 
-- **Network access:** by default only your own computer can connect. `--host 0.0.0.0` opens it to the network. Corelamo speaks plain HTTP, so put it behind a reverse proxy with HTTPS and keep `auth` on.
-- **Durability:** by default Corelamo does not force every write to disk, so a power failure can lose the most recent writes. Set `sync_mode = "SyncEach"` in the [database config](docs/config.md) for safer, slower writes.
-- **Semantic search:** embedding models are large and are downloaded separately from the program.
+## What it does
 
-## Documentation
+Queries can be plain words, phrases, wildcards, fuzzy matches, or any mix of these with `AND`, `OR` and `NOT`. You can filter, sort and highlight the results. Synonyms come from a built-in dictionary, and each database can add its own.
 
+If you mark a text field with `"$vector": true`, Corelamo embeds it in the background and you can search it by meaning:
+
+```json
+{"query": {"vector": "how do plants make energy"}}
+```
+
+Once the documents are embedded, ordinary text queries of three words or more use the vectors too, and the two result lists are merged.
+
+Documents can also be linked to each other, and you can follow those links or look for the shortest path between two documents. There are aggregations, full and incremental backups, users with roles, and a Prometheus endpoint at `/api/metrics`.
+
+## Before you rely on it
+
+- It speaks plain HTTP. If you open it to a network with `--host 0.0.0.0`, put a proxy with HTTPS in front of it and leave `auth` on.
+- Writes are not forced to disk by default, so a power cut can lose the latest ones. Setting `sync_mode = "SyncEach"` in the [database config](docs/config.md) fixes that, but writes get slower.
+- `total_hits` in search results is approximate.
+- Vector queries can't be sorted by a field yet.
+- The embedding model is downloaded the first time it's needed. The default, `bge-m3`, handles over 100 languages but is large.
+
+## Docs
+
+These pages describe the version in this repository, which uses JSON:
+
+- [Search queries](docs/search.md)
 - [HTTP commands](docs/commands.md)
-- [Search](docs/search.md)
-- [Document schema (policy)](docs/policy.md)
-- [Synonym dictionary](docs/dictionary.md)
-- [Server settings](docs/settings.md)
-- [Database config](docs/config.md)
+- [Fields and analyzers](docs/policy.md)
+- [Synonyms](docs/dictionary.md)
+- [Server settings](docs/settings.md) and [database config](docs/config.md)
 
-## Contributing and security
+There is more about Corelamo on the CloudPuter site, including a [product overview](https://cloudputer.com/corelamo.html) and [documentation](https://cloudputer.com/corelamo-docs.html).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
+## Contributing
+
+Bug reports and fixes are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). If you find a security problem, please don't open an issue. [SECURITY.md](SECURITY.md) explains how to report it privately.
 
 ## License
 
-Corelamo is licensed under [AGPL-3.0-only](LICENSE).
+[AGPL-3.0](LICENSE)
