@@ -12,9 +12,9 @@ use slog::{info, warn};
 //helper file to manage and easilly add corelamo settings
 
 pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
-    ("root-path", "/var/lib/corelamo"),
+    ("root-path", "./corelamo-data"),
     ("name", "corelamo"),
-    ("host", "0.0.0.0"),
+   ("host", "127.0.0.1"),
     ("port", "6006"),
     ("format", "json"),
     ("pretty", "true"),
@@ -55,7 +55,7 @@ OPTIONS:
 
     --max_payload_size <MB>      
                           Maximum payload size for a single requests  
-                          [default: 1024MB]
+                          [default: 100MB]
 
     --max_request_timeout <s>      
                           Maximum time to wait before responding back to the user 
