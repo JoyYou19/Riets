@@ -66,6 +66,6 @@ mimalloc = "0.1"
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 hyper = "1"
 libc = "0.2"
-
+rust-embed = { version = "8", features = ["mime-guess"] }
 [lints] 
 workspace = true

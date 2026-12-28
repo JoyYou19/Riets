@@ -7,7 +7,7 @@ export const useSearch = (db: string, req: SearchRequest) =>
   useQuery({
     queryKey: keys.search(db, req),
     queryFn: ({ signal }) => search(db, req, signal),
-    select: (res) => ({ hits: res.data, timeTaken: res.time_taken }),
+    select: (res) => ({ hits: res.data, timeTaken: `${res.time_taken_ms} ms` }),
     enabled: !!db && req.query !== undefined,
     placeholderData: keepPreviousData,
   });
