@@ -9,11 +9,11 @@ All routes live under `/api`. Everything except `/api/login` is a protected rout
 cargo build --release
 
 # run the binary
-target/release/core-runtime --root-path /var/lib/corelamo --host 0.0.0.0 --port 6006 --auth true
+target/release/corelamo --root-path ./corelamo-data --host 127.0.0.1 --port 6006 --auth true
 ```
 
-- Binary: `target/release/core-runtime` (debug builds: `target/debug/core-runtime`; the package is `core-runtime`).
-- Via cargo: `cargo run --release -p core-runtime -- --root-path /var/lib/corelamo --port 6006 --auth true`.
+- Binary: `target/release/corelamo` (debug builds: `target/debug/corelamo`; the package is `corelamo`).
+- Via cargo: `cargo run --release -p corelamo -- --root-path ./corelamo-data --port 6006 --auth true`.
 - Optional features: `--features timing` (per-stage timing counters, served by `POST /api/timings`), `--features cuda` (CUDA embeddings).
 - The rest of the flags and the config file are in "Server flags" below.
 
@@ -37,7 +37,7 @@ Most command endpoints wrap their result in a fixed JSON envelope; the payload i
   "title": "Login successful",
   "instance": "/api/login",
   "request_id": "9f4c2c1e-…",
-  "time_taken": "1.2ms",
+  "time_taken_ms": 1.2,
   "data": { }
 }
 ```
@@ -48,13 +48,14 @@ Errors use a separate shape:
 
 ```json
 {
-  "type": "http://corelamo.com/errors/unauthorized",
+  "type": "about:blank",
   "title": "Unauthorized",
   "status": 401,
+  "code": "unauthorized",
   "detail": "missing X-Corelamo-Key header",
   "instance": "/api/…",
   "request_id": "…",
-  "time_taken_ms": 0
+  "time_taken_ms": 0.041
 }
 ```
 
@@ -97,7 +98,7 @@ Success (HTTP 200; the token is at **`data.token`**):
   "title": "Login successful",
   "instance": "/api/login",
   "request_id": "…",
-  "time_taken": "…",
+  "time_taken_ms": 1.2,
   "data": { "token": "64 hex characters" }
 }
 ```

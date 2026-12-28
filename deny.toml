@@ -20,3 +20,10 @@ allow = [
 ]
 [licenses.private]
 ignore = true
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, replacement planned" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, replacement planned" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained, replacement planned" },
+]

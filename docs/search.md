@@ -40,7 +40,7 @@ The reply is a JSON envelope; the page of hits is `data`:
   "title": "…",
   "instance": "/api/databases/movies/search",
   "request_id": "…",
-  "time_taken": "1.7ms",
+  "time_taken_ms": 1.7,
   "data": [
     {
       "id": "doc1",

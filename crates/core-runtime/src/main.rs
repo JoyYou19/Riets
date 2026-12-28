@@ -145,7 +145,7 @@ fn print_password(password: &str) {
     reason = "interactive first-start prompt on the terminal"
 )]
 async fn announce_superuser(auth: &mut AuthService, password: &str, log: &slog::Logger) {
-    eprintln!("\n Inital start: superuser created.");
+    eprintln!("\n Initial start: superuser created.");
     print_password(password);
     warn!(log, "created the superuser with a generated password (printed on stderr)";
         "user" => SUPERUSER);
