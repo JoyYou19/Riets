@@ -4,16 +4,16 @@ use crate::numeric_column::Column;
 pub const DENSE_MINIMUM_DENOMINATOR: u64 = 2;
 //recors per sparce block.
 pub const SPARSE_BLOCK_LENGTH: usize = 256;
-const BLOCK_SIZE: usize = 256;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocValues {
     Dense {
         /// bit `slot % 64` of word `slot / 64` is set when the slot holds a value
         presence_bits: Column<u64>,
-        /// packed value per slot, 0 where absent
-        values_by_slot: Column<u64>,
         /// number of slots holding a value
         value_count: usize,
+        /// packed value per slot, 0 where absent
+        values_by_slot: Column<u64>,
     },
     Sparse {
         /// slot, value, slot, value, … sorted by slot; a slot's values in insertion order

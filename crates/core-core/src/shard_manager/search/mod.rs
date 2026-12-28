@@ -8,6 +8,7 @@ mod spelling;
 mod vector;
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ptr::drop_in_place;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -227,8 +228,11 @@ impl ShardManager {
                 Some(&dictionary),
                 command.wildcard_enabled,
             )?;
+
+
             (groups, compile_filters(&analyzers, command, &policy)?)
         };
+
 
         let sorts = resolve_sorts(command, &policy)?;
         if has_boosts && sorts.is_some() {
@@ -354,7 +358,7 @@ impl ShardManager {
                 shards: shards.into_iter().map(Arc::new).collect(),
                 plans: search.plans_full.clone(),
             });
-        }
+            }
         // only the fuzzy leaves are new: everything else is already in `shards`
         let (corpus, shards) = self
             .collect_statistics_once(
@@ -370,7 +374,7 @@ impl ShardManager {
             shards: shards.into_iter().map(Arc::new).collect(),
             plans: search.plans_full.clone(),
         })
-    }
+        }
 
     /// One round of `collect_statistics` on every shard. `previous`: the first round's shards,
     /// which a second round extends instead of preparing again.

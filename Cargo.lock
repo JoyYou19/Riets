@@ -846,7 +846,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-runtime"
+name = "core-server"
 version = "0.1.0"
 dependencies = [
  "axum",
