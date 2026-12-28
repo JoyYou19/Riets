@@ -50,13 +50,46 @@ pub(crate) use settings_handle::{
     list_models_handler, reindex_handler, reset_dictionary_handler, set_config_handler,
     set_dictionary_handler, set_policy_handler,
 };
+/// Deeper JSON than this is refused: the document code is recursive and would overflow.
+const MAX_NESTING: usize = 100;
 
+fn is_nested_too_deep(body: &str) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
+    for byte in body.bytes() {
+        if in_string {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return true;
+                }
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
 fn require_body(body: String) -> Result<String, CorelamoError> {
     let trimmed = body.trim();
     if trimmed.is_empty() || trimmed == "{}" {
         return Err(CorelamoError::InvalidData(
             "request body is empty".to_owned(),
         ));
+    }
+    if is_nested_too_deep(&body) {
+        return Err(CorelamoError::InvalidData(format!(
+            "request body is nested more than {MAX_NESTING} levels deep"
+        )));
     }
     Ok(body)
 }

@@ -13,13 +13,13 @@ Corelamo is made by [CloudPuter](https://cloudputer.com/) in Riga, Latvia.
 Linux and macOS:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/JoyYou19/Riets/releases/latest/download/corelamo-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/JoyYou19/Corelamo/releases/latest/download/corelamo-installer.sh | sh
 ```
 
 Windows:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/JoyYou19/Riets/releases/latest/download/corelamo-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/JoyYou19/Corelamo/releases/latest/download/corelamo-installer.ps1 | iex"
 ```
 
 Docker:
@@ -31,7 +31,7 @@ docker logs corelamo
 
 The logs show the password for the first login. Your data is kept in the `corelamo-data` volume.
 
-Plain archives are on the [releases page](https://github.com/JoyYou19/Riets/releases). To build it yourself, clone the repo and run `cargo build --release`. The binary ends up in `target/release/corelamo`.
+Plain archives are on the [releases page](https://github.com/JoyYou19/Corelamo/releases). To build it yourself, clone the repo and run `cargo build --release`. The binary ends up in `target/release/corelamo`.
 
 ## Getting started
 

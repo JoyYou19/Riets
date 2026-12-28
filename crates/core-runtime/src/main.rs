@@ -6,7 +6,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use core_core::shard_manager::ShardManager;
-use tower_http::{cors::CorsLayer, decompression::RequestDecompressionLayer};
+use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 
 use core_auth::{AuthService, MIN_PASSWORD_LEN, SUPERUSER, UserDatabase};
