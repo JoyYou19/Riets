@@ -46,7 +46,7 @@ mod doc_parser;
 mod handlers;
 mod http_response;
 mod middleware;
-
+mod web_ui;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -682,6 +682,7 @@ async fn run() -> io::Result<()> {
     let app = Router::new()
         .merge(public_routes)
         .merge(protected_routes)
+        .fallback(web_ui::serve)
         .layer(RequestDecompressionLayer::new())
         .layer(DefaultBodyLimit::max(
             max_payload_size.saturating_mul(1024 * 1024),

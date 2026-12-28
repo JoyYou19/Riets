@@ -55,7 +55,7 @@ The response has a token in `data.token`. Every other request needs it:
 ```sh
 TOKEN="paste it here"
 ```
-
+You can also open http://127.0.0.1:6006 in a browser and log in there.
 Create a database, add two films and search for one of them:
 
 ```sh
