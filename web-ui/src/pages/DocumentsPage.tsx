@@ -16,7 +16,15 @@ interface EditorSeed {
 
 export default function DocumentsPage() {
   const { name = "" } = useParams();
-  const [seed, setSeed] = useState<EditorSeed>({ version: 0, mode: "insert" });
+  const location = useLocation();
+  const editState = location.state as
+    | { mode: "replace"; doc: JsonObject; doc_id: string }
+    | undefined;
+  const [seed, setSeed] = useState<EditorSeed>(() =>
+    editState?.doc
+      ? { version: 1, mode: "replace", doc: editState.doc, doc_id: editState.doc_id }
+      : { version: 0, mode: "insert" },
+  );
   const editorRef = useRef<HTMLDivElement>(null);
 
   const edit = (doc: RetrieveDocument) => {
@@ -24,19 +32,8 @@ export default function DocumentsPage() {
     editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const location = useLocation();
-  const editState = location.state as
-    | { mode: "replace"; doc: JsonObject; doc_id: string }
-    | undefined;
-
   useEffect(() => {
     if (editState?.doc) {
-      setSeed((s) => ({
-        version: s.version + 1,
-        mode: "replace",
-        doc: editState.doc,
-        doc_id: editState.doc_id,
-      }));
       editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }, [editState]);

@@ -378,7 +378,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                           <option key="markdown" value="markdown">Markdown strip</option>
                           <option key="pattern" value="pattern">Pattern replace</option>
                         </select>
-                        <Button variant="secondary" className="shrink-0" disabled={selectedCharFilter[name]===undefined} onClick={() =>{ update((draft) => { selectedCharFilter[name]!==undefined && draft.analyzers[name].char_filters?.push(selectedCharFilter[name]); })}}>Add</Button>
+                        <Button variant="secondary" className="shrink-0" disabled={selectedCharFilter[name]===undefined} onClick={() =>{ update((draft) => { if(selectedCharFilter[name]!==undefined) draft.analyzers[name].char_filters?.push(selectedCharFilter[name]); })}}>Add</Button>
                       </div>
                     </label>
                     <div className="flex flex-col items-start space-y-1 px-2">
@@ -386,7 +386,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                         switch(Object.keys(filter)[0]){
                           case "html_strip":
                             return (
-                              <div className="w-full rounded-lg p-2 border-line border">
+                              <div key={i} className="w-full rounded-lg p-2 border-line border">
                                 <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   HTML strip
                                 </button>
@@ -394,7 +394,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                             )
                           case "markdown_strip":
                             return (
-                              <div className="w-full rounded-lg p-2 border-line border">
+                              <div key={i} className="w-full rounded-lg p-2 border-line border">
                                 <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   Markdown strip
                                 </button>
@@ -402,7 +402,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                             )
                           case "pattern_replace":
                             return (
-                              <div className="flex flex-col items-start gap-1 w-full rounded-lg p-2 border-line border">
+                              <div key={i} className="flex flex-col items-start gap-1 w-full rounded-lg p-2 border-line border">
                                 <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   Pattern replace
                                 </button>

@@ -22,7 +22,7 @@ export default function AppLayout() {
   return (
     <div className="flex h-screen bg-canvas text-fg">
       <aside className="flex w-60 shrink-0 flex-col border-r border-line bg-surface">
-        <div className="flex justify-between items-center px-5 py-4 text-sm font-semibold tracking-tight">Corelamo <ThemeToggle/></div>
+        <div className="flex justify-between items-center pl-5 pr-3 py-4 text-sm font-semibold tracking-tight">Corelamo <ThemeToggle/></div>
         <nav className="flex-1 space-y-1 overflow-y-auto px-3" aria-label="Main">
           <NavLink to="/databases" end className={navClass}>
             Databases

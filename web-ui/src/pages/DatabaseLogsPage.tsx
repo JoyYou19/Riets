@@ -67,7 +67,7 @@ export default function DatabaseLogsPage() {
   const toggleLevel = (level: string) =>
     setHiddenLevels((prev) => {
       const next = new Set(prev);
-      next.has(level) ? next.delete(level) : next.add(level);
+      if (next.has(level)){next.delete(level)}else{next.add(level)};
       return next;
     });
 

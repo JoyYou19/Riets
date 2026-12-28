@@ -249,8 +249,7 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
               }}
               className={`${inputClass} w-32`}
               title="prefix length"
-            >
-            </input>
+            />
             <label htmlFor={`${id}-expansions`} className="sr-only">
               Max expansions
             </label>
@@ -264,8 +263,7 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
               }}
               className={`${inputClass} w-32`}
               title="prefix length"
-            >
-            </input>
+            />
           </>
         )}
 

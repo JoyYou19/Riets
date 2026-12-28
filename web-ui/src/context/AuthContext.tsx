@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { setAuthToken, setUnauthorizedHandler } from "../api/client";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -32,17 +32,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const qc = useQueryClient();
-  const logout = () => {
+  const logout = useCallback(() => {
     localStorage.removeItem("token");
     setAuthToken(null);
     setToken(null);
     qc.clear();
-  };
+  }, [qc]);
 
   useEffect(() => {
     setUnauthorizedHandler(logout);
     return () => setUnauthorizedHandler(null);
-  }, []);
+  }, [logout]);
 
   return <AuthContext.Provider value={{ token, login, logout }}>{children}</AuthContext.Provider>;
 }

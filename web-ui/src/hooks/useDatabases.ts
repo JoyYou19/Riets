@@ -122,40 +122,63 @@ export function useRenameDatabase(){
   });
 }
 
-export const useCheckDatabase = (name: string)=>
-  useQuery({
+export const useCheckDatabase = (name: string) => {
+  const { data: databases } = useDatabaseList();
+  const database = databases?.find((db) => db.name === name);
+
+  return useQuery({
     queryKey: keys.databaseProblems(name),
     queryFn: ({ signal }) => checkDatabase(name, signal),
-    select: (res) => res.data,
-    enabled: !!name,
+    enabled: !!name && database?.running === false,
   });
+};
 
 export function useRepairDatabase(name: string){
   const qc=useQueryClient();
   return useMutation({
     mutationFn: () => repairDatabase(name),
     onSuccess: () => {
-      qc.invalidateQueries({queryKey: keys.databaseProblems(name)})
+      qc.setQueryData<ListDatabasesResponse>(keys.databaseList, (old) => {
+        if (!old) return old;
+        const databases = old.data.databases.map((db) =>
+          db.name === name ? { ...db, running: true } : db,
+        );
+        return { ...old, data: { ...old.data, databases } };
+      });
+      qc.removeQueries({ queryKey: keys.databaseProblems(name) });
+      return Promise.all([
+        qc.invalidateQueries({ queryKey: keys.databaseList }),
+        qc.invalidateQueries({ queryKey: keys.databaseStatus(name) }),
+        qc.invalidateQueries({ queryKey: keys.allFields(name) }),
+      ]);
     }
   });
 }
 
-export const useDatabaseStatus = (name: string, forcePoll?: boolean) =>
-  useQuery({
+export const useDatabaseStatus = (name: string, forcePoll?: boolean) => {
+  const { data: databases } = useDatabaseList();
+  const database = databases?.find((db) => db.name === name);
+
+  return useQuery({
     queryKey: keys.databaseStatus(name),
     queryFn: ({ signal }) => getDatabaseStatus(name, signal),
     select: (res) => res.data,
-    enabled: !!name,
+    enabled: !!name && database?.running === true,
     refetchInterval: (query) => (forcePoll || hasBackgroundWork(query.state.data) ? 500 : false),
   });
-  
-export const useAllFields = (name: string) =>
-  useQuery({
+};
+
+export const useAllFields = (name: string) => {
+  const { data: databases } = useDatabaseList();
+  const database = databases?.find((db) => db.name === name);
+
+  return useQuery({
     queryKey: keys.allFields(name),
     queryFn: ({ signal }) => getAllFields(name, signal),
     select: (res) => res.data.fields,
-    enabled: !!name,
+    enabled: !!name && database?.running === true,
   });
+};
 
 export function useAbortReindex(name: string) {
   const qc = useQueryClient();
@@ -195,8 +218,18 @@ export function useDatabaseAction() {
       if (action === "delete-database") {
         // Nothing to refetch, just forget everything cached for it.
         qc.removeQueries({ queryKey: keys.database(name) });
+      } else if (action === "stop-database") {
+        qc.removeQueries({ queryKey: keys.databaseStatus(name) });
+        qc.removeQueries({ queryKey: keys.allFields(name) });
+        return qc.invalidateQueries({ queryKey: keys.databaseProblems(name) });
+      } else if (action === "start-database" || action === "restart-database") {
+        qc.removeQueries({ queryKey: keys.databaseProblems(name) });
+        return Promise.all([
+          qc.invalidateQueries({ queryKey: keys.databaseStatus(name) }),
+          qc.invalidateQueries({ queryKey: keys.allFields(name) }),
+        ]);
       } else {
-        qc.invalidateQueries({ queryKey: keys.database(name) });
+        return qc.invalidateQueries({ queryKey: keys.database(name) });
       }
     },
   });

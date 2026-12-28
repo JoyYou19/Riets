@@ -53,6 +53,7 @@ export default function StatusOverview({ status, name }: { status: Status, name:
           etaSeconds={reindexing.eta_seconds}
         />
         <JobCard
+          db_name={name}
           title={backup.restoring ? "Restore" : "Backup"}
           status={backup.status}
           percent={Math.round(backup.progress_percent)}
@@ -60,6 +61,7 @@ export default function StatusOverview({ status, name }: { status: Status, name:
           etaSeconds={backup.eta_seconds}
         />
         <JobCard
+          db_name={name}
           title="Embedding"
           status={background.embedding.status}
           percent={Math.round(background.embedding.progress)}
@@ -140,14 +142,14 @@ function JobCard({
   detail,
   etaSeconds,
 }: {
-  db_name?:string;
+  db_name:string;
   title: string;
   status: string;
   percent: number;
   detail: string;
   etaSeconds: number|null;
 }) {
-  const abortReindex = db_name ? useAbortReindex(db_name): undefined;
+  const abortReindex = useAbortReindex(db_name);
   return (
     <div className="rounded-lg border border-line bg-surface px-4 py-3">
       <div className="flex items-center justify-between">
@@ -189,7 +191,7 @@ function statusToTone(status: string) {
     case "disabled":
       return "gray";
     case "complete":
-      return "success";
+      return "green";
     case "failing":
     case "failed":
       return "red";
