@@ -22,6 +22,7 @@ use slog::{debug, error, info, warn};
 use std::{
     fs::{File, OpenOptions, TryLockError},
     io::{self, Seek, Write},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::{self, ExitCode},
     sync::{Arc, RwLock},
@@ -444,7 +445,11 @@ async fn run() -> io::Result<()> {
     let public_routes = Router::new()
         .route("/api/login", post(handlers::login_handler))
         // anyone can reach these without an account, and a login is only a name and a password
-        .layer(DefaultBodyLimit::max(64 * 1024));
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(from_fn_with_state(
+            middleware::new_login_limiter(),
+            middleware::login_rate_limit_middleware,
+        ));
     //pec login
     //god forbid someone breaks this
     let protected_routes = Router::new()
@@ -692,7 +697,6 @@ async fn run() -> io::Result<()> {
             state.clone(),
             middleware::request_context_middleware,
         ))
-        .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 
@@ -716,11 +720,14 @@ async fn run() -> io::Result<()> {
     });
 
     let mut graceful_rx = stop_rx.clone();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            drop(graceful_rx.wait_for(|stop| *stop).await);
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        drop(graceful_rx.wait_for(|stop| *stop).await);
+    })
+    .into_future();
     tokio::pin!(server);
 
     // graceful shutdown alone waits for every open connection, so one idle keep-alive client

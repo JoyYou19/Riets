@@ -1,9 +1,14 @@
-use std::time::Instant;
+use std::{
+    net::{IpAddr, SocketAddr},
+    num::NonZeroU32,
+    sync::Arc,
+    time::Instant,
+};
 //Auth
 use crate::{AppState, http_response::HttpError};
 
 use axum::{
-    extract::{Request, State},
+    extract::{ConnectInfo,Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -14,7 +19,7 @@ use core_protocol::{
     errors::CorelamoError::{self},
     format::Format,
 };
-
+use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use slog::{error, o, warn};
 use uuid::Uuid;
 
@@ -106,7 +111,53 @@ pub(crate) async fn request_context_middleware(
 
     next.run(request).await
 }
+/// Login attempts allowed per minute from one address.
+const LOGINS_PER_MINUTE: NonZeroU32 = NonZeroU32::MIN.saturating_add(9);
 
+/// Above this many remembered addresses, the idle ones are dropped.
+const MAX_TRACKED_ADDRESSES: usize = 10_000;
+
+pub(crate) type LoginLimiter = Arc<DefaultKeyedRateLimiter<IpAddr>>;
+
+pub(crate) fn new_login_limiter() -> LoginLimiter {
+    Arc::new(RateLimiter::keyed(Quota::per_minute(LOGINS_PER_MINUTE)))
+}
+
+pub(crate) async fn login_rate_limit_middleware(
+    State(limiter): State<LoginLimiter>,
+    ConnectInfo(client): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if limiter.len() > MAX_TRACKED_ADDRESSES {
+        limiter.retain_recent();
+    }
+    let address = client.ip().to_canonical();
+    if limiter.check_key(&address).is_ok() {
+        return next.run(request).await;
+    }
+
+    let log = slog_scope::logger().new(o!("component"=> "middleware"));
+    warn!(log, "too many login attempts"; "address" => %address);
+    let Some(ctx) = request.extensions().get::<RequestContext>() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let mut response = HttpError {
+        code: "too_many_requests".to_owned(),
+        title: "Too many requests".to_owned(),
+        status: StatusCode::TOO_MANY_REQUESTS,
+        detail: "too many login attempts, try again in a minute".to_owned(),
+        instance: ctx.instance.clone(),
+        request_id: ctx.request_id,
+        format: ctx.format,
+        time_taken_ms: crate::http_response::millis_precise(ctx.time_start.elapsed()),
+    }
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    response
+}
 pub(crate) async fn auth_middleware(
     State(state): State<AppState>,
     mut request: Request,
