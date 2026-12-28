@@ -1,0 +1,11 @@
+.git
+.github
+target
+scripts
+corelamo-data
+.fastembed_cache
+docs
+*.patch
+.env*
+*.pem
+*.key
