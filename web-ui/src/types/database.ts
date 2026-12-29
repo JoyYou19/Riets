@@ -210,3 +210,31 @@ export type RepairDatabaseResponse=ApiResponse<{
     actions:string[],
     shards_rebuilding:number,
 }>;
+
+export type ShardUsage = {
+    "shard-0": string|IndexShardUsage|null;
+    total: string|null;
+} & Partial<Record<`shard-${number}`, string|IndexShardUsage|null>>;
+
+export interface IndexShardUsage{
+    index: string|null,
+    index_new: string|null,
+    index_old: string|null,
+    total: string|null
+}
+
+export type DiskUsageResponse= ApiResponse<{
+    database:string|null,
+    config:{
+        config_toml: string|null,
+        policy_json: string|null,
+        xpath_registry_json: string|null,
+        all_fields_json: string|null,
+        total: string|null
+    },
+    baskups: string|null,
+    documents: ShardUsage,
+    wal: ShardUsage,
+    logs: ShardUsage,
+    index: ShardUsage,
+}>;

@@ -1,5 +1,5 @@
 //todo did-you-mean
-import type { ApiResponse } from "./api"
+import type { ApiResponse, DefaultResponse } from "./api"
 
 export interface Results{
     index: number,
@@ -60,3 +60,48 @@ export type UpsertResponse=ApiResponse<{
     failed?:number,
     results?:Results[]
 }>;
+
+export interface InfoWordsRequest{
+    words:string[]
+}
+
+export interface WordInfo{
+    word: string,
+    occurrences: number,
+    documents: number,
+}
+
+export type InfoWordsResponse=ApiResponse<{
+    words: WordInfo[]
+}>;
+
+export interface AnalyzeRequest{
+    options:{
+        full:boolean
+    },
+   docs: Record<string, unknown>[] 
+}
+
+export interface Token{
+    end: number,
+    position: number,
+    position_length: number,
+    start:number,
+    text: string
+}
+
+export interface TextAnalysis{
+    filtered:string,
+    tokens: Token[],
+    value: string
+}
+
+export interface ExactAnalysis{
+    marker?:string,
+    tokens: Token[],
+    value: string
+}
+
+export interface AnalyzeResponse extends DefaultResponse{
+    data:Record<string, TextAnalysis|TextAnalysis[]|ExactAnalysis|ExactAnalysis[]|unknown>[]
+}
