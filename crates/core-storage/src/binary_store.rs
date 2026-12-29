@@ -328,6 +328,23 @@ impl BinaryDocumentStore {
             File::open(path)?.sync_all()?;
             segment_ids.push(0);
         }
+        // a crash while the newest file was being created: its header is written before any document,
+        // so a file this short never held one
+        if let Some(&newest) = segment_ids.last() {
+            let segment_path = path.join(Self::segment_filename(newest));
+            if metadata(&segment_path)?.len() < MAGIC.len() as u64 {
+                let (synced_segment, synced_length) = read_synced_end(path)?;
+                if synced_segment > newest || (synced_segment == newest && synced_length > 0) {
+                    return Err(with_path(
+                        &damaged("segment is shorter than when it was synced"),
+                        &segment_path,
+                    ));
+                }
+                let mut file = File::create(&segment_path)?;
+                file.write_all(MAGIC)?;
+                file.sync_all()?;
+            }
+        }
         Ok(segment_ids)
     }
 
@@ -523,6 +540,14 @@ impl BinaryDocumentStore {
         &mut self,
         completed: CompletedSegmentCompaction,
     ) -> io::Result<bool> {
+        if !self.path.with_extension(MAPS_EXTENTION).exists() {
+            self.sync()?;
+            save_maps(
+                &self.path,
+                &self.locations,
+                self.highest_id.load(Ordering::Relaxed),
+            )?;
+        }
         let final_path = self
             .path
             .join(Self::segment_filename(completed.new_segment_id));
@@ -554,6 +579,7 @@ impl BinaryDocumentStore {
                 return Err(with_path(&err, &old_path));
             }
         }
+        File::open(&self.path)?.sync_all()?;
         Ok(installed > 0)
     }
 
@@ -716,7 +742,7 @@ impl BinaryDocumentStore {
     fn load_from_maps(&self) -> io::Result<bool> {
         let saved = match read_maps(&self.path) {
             Ok(Some(saved)) => saved,
-            Ok(None) => return Ok(false),
+            Ok(None) => return self.scan_instead("the maps file is missing"),
             Err(e) => return self.scan_instead(&e.to_string()),
         };
         let ids = Self::list_segment_ids(&self.path)?;

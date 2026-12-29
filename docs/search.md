@@ -390,6 +390,7 @@ You don't list fields; the system highlights **every searched text field that ma
 2. If both `"*"` and `"$auto"` are present, `"$auto"` wins for the unlisted fields.
 3. Explicit fields are never duplicated by `"*"`/`"$auto"`.
 
+**CLI flag > config file > default.** A flag applies only to that run. With `--overwrite_config true` it is also saved to the file.
 ## Output shape
 
 Highlights are returned as a **per-field object** (not a flat array):

@@ -347,19 +347,26 @@ impl SearchNumeric for IndexSnapshot {
         k: usize,
         descending: bool,
     ) -> Vec<(DocId, NumericValue)> {
-        let mut doc_ids: Vec<DocId> = self
-            .mem
-            .numeric_top(xpath, k, descending)
-            .into_iter()
-            .map(|(doc_id, _)| doc_id)
-            .collect();
-        for segment in self.segments.iter() {
-            doc_ids.extend(
-                segment
-                    .numeric_top(xpath, k, descending)
+        // deleted documents take places too: ask for more until enough live ones are found
+        let live_top = |part: &dyn SearchReader| -> Vec<DocId> {
+            let mut wanted = k;
+            loop {
+                let found = part.numeric_top(xpath, wanted, descending);
+                let was_last = found.len() < wanted;
+                let live: Vec<DocId> = found
                     .into_iter()
-                    .map(|(doc_id, _)| doc_id),
-            );
+                    .map(|(doc_id, _)| doc_id)
+                    .filter(|doc_id| !self.deleted.contains(*doc_id))
+                    .collect();
+                if was_last || live.len() >= k {
+                    return live;
+                }
+                wanted = wanted.saturating_mul(2);
+            }
+        };
+        let mut doc_ids: Vec<DocId> = live_top(&*self.mem);
+        for segment in self.segments.iter() {
+            doc_ids.extend(live_top(&**segment));
         }
         doc_ids.sort_unstable();
         doc_ids.dedup();

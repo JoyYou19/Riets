@@ -372,14 +372,26 @@ impl EmbeddingJob {
             let mut doc_ids = Vec::with_capacity(batch.len());
             let mut texts = Vec::with_capacity(batch.len());
             for &doc_id in batch {
-                match self.load_text(doc_id, &task.field.path)? {
-                    Some(text) => {
+                match self.load_text(doc_id, &task.field.path) {
+                    Ok(Some(text)) => {
                         doc_ids.push(doc_id);
                         texts.push(text);
                     }
-                    None => {
+                    Ok(None) => {
                         self.skipped.insert(doc_id);
                     }
+                    // only this document is damaged: the others can still be embedded
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                        ) =>
+                    {
+                        warn!(self.log, "document cannot be read; not embedded until restart";
+                            "doc_id" => doc_id, "error" => %error);
+                        self.skipped.insert(doc_id);
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             if texts.is_empty() {

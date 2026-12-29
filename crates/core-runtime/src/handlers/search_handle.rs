@@ -48,10 +48,14 @@ pub(crate) async fn search_handler(
         .into_response();
     }
 
-    let body = match require_body(body) {
-        Ok(b) => b,
-        Err(e) => {
-            return HttpError::from_corelamo(&e, &ctx).into_response();
+    let body = if body.trim() == "{}" {
+        body
+    } else {
+        match require_body(body) {
+            Ok(b) => b,
+            Err(e) => {
+                return HttpError::from_corelamo(&e, &ctx).into_response();
+            }
         }
     };
 

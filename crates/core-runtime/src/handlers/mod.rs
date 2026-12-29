@@ -47,8 +47,8 @@ pub(crate) use monitoring_handle::{
 pub(crate) use search_handle::{did_you_mean_handler, info_words_handler, search_handler};
 pub(crate) use settings_handle::{
     abort_reindex_handler, get_config_handler, get_dictionary_handler, get_policy_handler,
-    list_models_handler, reindex_handler, reset_dictionary_handler, set_config_handler,
-    set_dictionary_handler, set_policy_handler,
+    get_server_settings_handler, list_models_handler, reindex_handler, reset_dictionary_handler,
+    set_config_handler, set_dictionary_handler, set_policy_handler, set_server_settings_handler,
 };
 /// Deeper JSON than this is refused: the document code is recursive and would overflow.
 const MAX_NESTING: usize = 100;

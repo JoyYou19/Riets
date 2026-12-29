@@ -28,7 +28,7 @@ use core_storage::binary_store::{CompletedSegmentCompaction, ExternalId, Segment
 use core_storage::document_projections::{id_path_to_strip, project_document};
 use core_storage::document_store::StoredDocument;
 use core_timing::timed;
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use indexmap::IndexMap;
 use tokio::sync::oneshot;
 
@@ -36,7 +36,7 @@ use crate::DatabaseOptions;
 use crate::metrics::DbStats;
 use crate::reindex::CompletedShardReindex;
 use crate::shard_db::ShardDb;
-use crate::shard_manager_helpers::SortField;
+use crate::shard_manager_helpers::{SortField, best_by_sort, order_strict};
 use crate::shared_state::SharedShardState;
 
 use core_index::document::IndexPolicy;
@@ -545,7 +545,165 @@ impl ShardHandle {
         }
         Ok(merge_hits(lists, k))
     }
+    /// Every document of this shard a strict sort has to consider. `any_word`: one of the words is
+    /// enough, instead of all of them.
+    #[timed(search)]
+    pub fn strict_matches(
+        &self,
+        prepared: &PreparedShardSearch,
+        query_groups: &[QueryGroup],
+        match_mode: MatchMode,
+        any_word: bool,
+    ) -> RoaringTreemap {
+        let snapshot = &*prepared.snapshot;
+        // `prepare_search` prepared only the groups that kept a query, in order
+        let searched: Vec<(QueryExecutor<'_, IndexSnapshot>, &QueryGroup, &Query)> = query_groups
+            .iter()
+            .filter_map(|group| group.query.as_ref().map(|query| (group, query)))
+            .zip(&prepared.prepared)
+            .map(|((group, query), prepared_group)| {
+                let executor =
+                    QueryExecutor::new(snapshot, &group.analyzer).with_prepared(prepared_group);
+                (executor, group, query)
+            })
+            .collect();
 
+        let words_of_groups: Vec<&[Query]> = searched
+            .iter()
+            .map(|(_, _, query)| match query {
+                Query::And(parts) => parts.as_slice(),
+                single => std::slice::from_ref(*single),
+            })
+            .collect();
+        let word_count = words_of_groups.first().map_or(0, |words| words.len());
+        let same_word_count = words_of_groups
+            .iter()
+            .all(|words| words.len() == word_count);
+
+        let mut matches = RoaringTreemap::new();
+        if matches!(match_mode, MatchMode::CrossFields) && same_word_count {
+            // word by word, so the words may be in fields with different analyzers
+            for word_index in 0..word_count {
+                let mut with_word = RoaringTreemap::new();
+                for ((executor, group, _), words) in searched.iter().zip(&words_of_groups) {
+                    if let Some(word) = words.get(word_index) {
+                        with_word |= executor.matched_documents(word, &group.ctxs, match_mode);
+                    }
+                }
+                if any_word || word_index == 0 {
+                    matches |= with_word;
+                } else {
+                    matches &= with_word;
+                }
+            }
+        } else {
+            for ((executor, group, query), words) in searched.iter().zip(&words_of_groups) {
+                if any_word {
+                    for word in *words {
+                        matches |= executor.matched_documents(word, &group.ctxs, match_mode);
+                    }
+                } else {
+                    matches |= executor.matched_documents(query, &group.ctxs, match_mode);
+                }
+            }
+        }
+
+        if let Some(filter) = prepared.filter.as_deref() {
+            matches &= filter;
+        }
+        matches
+    }
+    /// The first `keep` of `matches` in strict sort order. Relevance is read only for these
+    /// documents, to order the ones with equal values.
+    #[timed(search)]
+    pub fn rank_strict(
+        &self,
+        prepared: &PreparedShardSearch,
+        corpus: &CorpusStats,
+        query_groups: &[QueryGroup],
+        plans: &[RankPlan],
+        sort_fields: &[SortField],
+        matches: &RoaringTreemap,
+        keep: usize,
+        match_mode: MatchMode,
+        sort_only: bool,
+    ) -> ShardRankedResult {
+        let snapshot = &*prepared.snapshot;
+        let total = usize::try_from(matches.len()).unwrap_or(usize::MAX);
+        let result = |items| ShardRankedResult {
+            total,
+            exact: true,
+            items,
+            bounds: Vec::new(),
+        };
+
+        // no query, no filter, one number: read the top straight from the sorted column
+        if sort_only
+            && prepared.filter.is_none()
+            && let [field] = sort_fields
+            && !field.is_bool
+        {
+            let descending = matches!(field.order, SortOrderRequest::Desc);
+            let top = snapshot.numeric_top(field.xpath, keep, descending);
+            // fewer than asked: documents without a value have to fill the rest
+            if top.len() == keep {
+                return result(
+                    top.into_iter()
+                        .map(|(document, value)| {
+                            let hit = SearchHit {
+                                doc_id: document,
+                                ..SearchHit::default()
+                            };
+                            (hit, vec![Some(value)])
+                        })
+                        .collect(),
+                );
+            }
+        }
+
+        let mut items = best_by_sort(snapshot, matches, sort_fields, keep);
+        if !sort_only {
+            let last_values = items
+                .get(keep.saturating_sub(1))
+                .or_else(|| items.last())
+                .map(|(_, values)| values.clone())
+                .unwrap_or_default();
+            let mut tied_with_last = RoaringTreemap::new();
+            let mut before_last = RoaringTreemap::new();
+            for (hit, values) in &items {
+                if *values == last_values {
+                    tied_with_last.insert(hit.doc_id);
+                } else {
+                    before_last.insert(hit.doc_id);
+                }
+            }
+
+            let mut ranked: HashMap<DocId, SearchHit> = HashMap::new();
+            for documents in [&before_last, &tied_with_last] {
+                let (_, _, hits) = self.rank_candidates(
+                    snapshot,
+                    &prepared.prepared,
+                    corpus,
+                    query_groups,
+                    plans,
+                    Some(documents),
+                    keep,
+                    match_mode,
+                );
+                ranked.extend(hits.into_iter().map(|hit| (hit.doc_id, hit)));
+            }
+            for (hit, _) in &mut items {
+                match ranked.remove(&hit.doc_id) {
+                    Some(ranked_hit) => *hit = ranked_hit,
+                    // not among the most relevant: last within its tie
+                    None => hit.tier = u8::MAX,
+                }
+            }
+            order_strict(&mut items, sort_fields);
+        }
+        items.truncate(keep);
+        result(items)
+    }
     #[timed(search)]
     pub fn rank_sorted(
         &self,
@@ -914,9 +1072,20 @@ impl ShardHandle {
         &self,
         make: impl FnOnce(oneshot::Sender<T>) -> ShardCmd,
     ) -> Result<T, CorelamoError> {
-        let (rtx, rrx) = oneshot::channel();
-        self.tx.send(make(rtx)).map_err(|_send| self.dead())?;
-        rrx.await.map_err(|_send| self.dead())
+        let (reply_sender, reply_receiver) = oneshot::channel();
+        let mut command = make(reply_sender);
+        // a blocking send would hold a server thread while the queue is full
+        loop {
+            match self.tx.try_send(command) {
+                Ok(()) => break,
+                Err(TrySendError::Full(returned)) => {
+                    command = returned;
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(TrySendError::Disconnected(_)) => return Err(self.dead()),
+            }
+        }
+        reply_receiver.await.map_err(|_closed| self.dead())
     }
 
     #[timed(inserting)]
@@ -1101,10 +1270,10 @@ impl ShardHandle {
     }
 }
 
-struct AliveGuard(Arc<AtomicBool>);
+struct AliveGuard(Arc<SharedShardState>);
 impl Drop for AliveGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.is_running.store(false, Ordering::Release);
     }
 }
 type Response = Result<
@@ -1131,7 +1300,7 @@ pub fn spawn(mut shard: ShardDb, queue_depth: usize, bootable: bool) -> Response
     let join = thread::Builder::new()
         .name(format!("shard-{id}"))
         .spawn(move || {
-            let _guard = AliveGuard(alive_worker);
+            let _guard = AliveGuard(Arc::clone(&shared_worker));
 
             let started = if bootable { shard.start() } else { Ok(()) };
 

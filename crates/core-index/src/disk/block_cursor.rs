@@ -90,6 +90,7 @@ pub struct BlockCursor<'a> {
     loaded: bool,
     slot: usize,
     exhausted: bool,
+    damage: Option<io::Error>,
     /// Decoded positions for the current `slot`, lazily filled.
     position_cache: Vec<u32>,
     /// Read head inside `position_cache`.
@@ -116,6 +117,7 @@ impl<'a> BlockCursor<'a> {
             slot: 0,
             position_cache: Vec::new(),
             position_index: 0,
+            damage: None,
         })
     }
 
@@ -134,11 +136,21 @@ impl<'a> BlockCursor<'a> {
     /// Decodes block `index` and puts the cursor on its first document. Exhausts the cursor when
     /// there is no such block or it fails to decode.
     fn load_block(&mut self, index: usize) -> bool {
-        if index >= self.region.block_count || self.try_load_block(index).is_err() {
+        if index >= self.region.block_count {
+            self.exhausted = true;
+            return false;
+        }
+        if let Err(error) = self.try_load_block(index) {
+            self.damage = Some(error);
             self.exhausted = true;
             return false;
         }
         true
+    }
+
+    /// The error that ended this cursor early, if there was one.
+    pub(crate) const fn take_damage(&mut self) -> Option<io::Error> {
+        self.damage.take()
     }
 
     fn try_load_block(&mut self, index: usize) -> io::Result<()> {

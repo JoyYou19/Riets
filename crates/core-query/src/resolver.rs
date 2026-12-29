@@ -113,6 +113,11 @@ pub fn compile_query(
     reject_filter_only_operators(raw)?;
 
     let raw_query = parse_json_query(raw, Query::And, wildcards_enabled)?;
+    if has_not_inside_or(&raw_query, false) {
+        return Err(CorelamoError::InvalidData(
+            "NOT can't be one of the choices in OR; put it in an AND around the OR".to_owned(),
+        ));
+    }
     let needs_exact = tree_has_exact(&raw_query);
 
     let fields: Vec<&FieldPolicy> = match search_fields {
@@ -145,6 +150,8 @@ pub fn compile_query(
                     let (positive, negatives) = split_not(q);
                     (Some(positive), negatives)
                 }
+                // only a NOT, and it has no words left: nothing is excluded
+                None if is_only_exclusions(&raw_query) => (Some(Query::MatchAll), Vec::new()),
                 None => (None, Vec::new()),
             };
             (analyzer, query, negatives, Vec::new())
@@ -239,7 +246,28 @@ fn reject_filter_only_operators(v: &OwnedValue) -> Result<(), CorelamoError> {
     }
     Ok(())
 }
+/// True for a NOT that is one of several OR choices, at any depth. Each NOT applies to the whole
+/// result, so it would also remove documents another choice matches.
+fn has_not_inside_or(query: &Query, inside_or: bool) -> bool {
+    match query {
+        Query::Not(_) => inside_or,
+        Query::Or(parts) | Query::Wand(parts) => {
+            let inside_or = inside_or || parts.len() > 1;
+            parts.iter().any(|part| has_not_inside_or(part, inside_or))
+        }
+        Query::And(parts) => parts.iter().any(|part| has_not_inside_or(part, inside_or)),
+        _ => false,
+    }
+}
 
+/// True when the query only excludes documents and asks for nothing itself.
+fn is_only_exclusions(query: &Query) -> bool {
+    match query {
+        Query::Not(_) => true,
+        Query::And(parts) => !parts.is_empty() && parts.iter().all(is_only_exclusions),
+        _ => false,
+    }
+}
 //ok so NOTs are un-rankable shits so we split the whole query into the query + all the NOT: {....}
 //so that we can consider them as pure filters
 fn split_not(query: Query) -> (Query, Vec<Query>) {

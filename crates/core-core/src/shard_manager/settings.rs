@@ -25,7 +25,9 @@ impl ShardManager {
         user: String,
     ) -> Result<Option<String>, CorelamoError> {
         let previous = self.policy.read().clone();
-        policy.validate()?;
+        policy
+            .validate()
+            .map_err(|error| CorelamoError::InvalidData(error.to_string()))?;
         if self.db_stats.reindex_running() {
             return Err(CorelamoError::Busy(
                 "a reindex is running; change the policy when it has finished".into(),

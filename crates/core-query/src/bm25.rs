@@ -11,8 +11,8 @@ use core_timing::timed;
 use crate::ScoredPosting;
 
 /*
-* Turns postings into scored postings based on whatever criteria
-*/
+ * Turns postings into scored postings based on whatever criteria
+ */
 
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;

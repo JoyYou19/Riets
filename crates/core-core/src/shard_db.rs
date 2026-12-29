@@ -13,7 +13,6 @@ use core_index::{
     },
     search::SearchIndex,
     types::{ARRAY_ROW_FLAG, DocId, ShardId},
-
 };
 use core_protocol::{
     command_response_definitions::{LookupCommand, LookupResponse},
@@ -48,9 +47,14 @@ use core_storage::{
     binary_store::{
         BinaryDocumentStore, CompletedSegmentCompaction, DEFAULT_SEGMENT_SIZE,
         SegmentCompactionJob, StoreSnapshot, save_maps,
-    }, document_store::{DocumentStore, StoredDocument}, json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node}, search_database::{
-        CHECKPOINT_SOURCE_BYTES, DeleteReport, DocumentInput, FlushTicket, IndexMode, InsertReport, ReplaceReport, SearchDatabase,
-    }, wal::{MAX_ENTRY_SIZE, SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
+    },
+    document_store::{DocumentStore, StoredDocument},
+    json_parse::{collect_raw_field_paths, parse_into_node, parse_source_into_node},
+    search_database::{
+        CHECKPOINT_SOURCE_BYTES, DeleteReport, DocumentInput, FlushTicket, IndexMode, InsertReport,
+        ReplaceReport, SearchDatabase,
+    },
+    wal::{MAX_ENTRY_SIZE, SyncMode, Wal, WalDocument, WalDocumentRef, WalRecord, WalRecordRef},
 };
 
 use crate::embed::EmbeddingJob;
@@ -284,7 +288,9 @@ impl ShardDb {
         // `position` counts every record in WAL order; pass 2 walks the same order.
         let mut last_clear: Option<usize> = None;
         let mut to_replay = 0usize;
-
+        let mut replayed_documents = 0usize;
+        let mut replayed_bytes = 0u64;
+        let mut replay_flushes: VecDeque<FlushTicket> = VecDeque::new();
         for (mut position, item) in self.wal.records().map_err(replay_err)?.enumerate() {
             let (segment, n, payload) = item.map_err(replay_err)?;
             match bincode::decode_from_slice::<WalRecord, _>(&payload, bincode::config::standard())
@@ -384,6 +390,14 @@ impl ShardDb {
             else {
                 continue; // quarantined in pass 1
             };
+            replayed_bytes += payload.len() as u64;
+            replayed_documents += match &record {
+                WalRecord::Create(documents)
+                | WalRecord::Upsert(documents)
+                | WalRecord::Replace(documents) => documents.len(),
+                WalRecord::Delete(ids) => ids.len(),
+                WalRecord::Clear => 0,
+            };
             // kept only to quarantine this record if applying it fails
             let payload = skip_bad.then_some(payload);
             let kind = match &record {
@@ -452,13 +466,9 @@ impl ShardDb {
                     WalRecord::Delete(ids) => {
                         info!(self.log, "WAL replay: Delete"; "shard_id" => self.shard_id, "documents" => ids.len());
 
-                        if let Err(e) = db.delete_documents(&ids) {
-                            warn!(self.log, "WAL replay: delete failed";
-                                "shard_id" => self.shard_id,
-                                "documents" => %ids.len(),
-                                "error" => %e,
-                            );
-                        }
+                        db.delete_documents(&ids).map_err(|e| {
+                            CorelamoError::Internal(format!("recovery delete failed: {e}"))
+                        })?;
                     }
                     WalRecord::Clear => {}
                 }
@@ -487,6 +497,20 @@ impl ShardDb {
                     "path" => %path.display(),
                 );
             }
+            if replayed_documents >= batch_size || replayed_bytes >= CHECKPOINT_SOURCE_BYTES {
+                replayed_documents = 0;
+                replayed_bytes = 0;
+                // at most two saves at once, so memory stays limited
+                while replay_flushes.len() > 1 {
+                    if let Some(oldest) = replay_flushes.pop_front() {
+                        oldest.wait().map_err(replay_err)?;
+                    }
+                }
+                replay_flushes.push_back(db.start_flush().map_err(replay_err)?);
+            }
+        }
+        for flush in replay_flushes {
+            flush.wait().map_err(replay_err)?;
         }
         let live: HashSet<DocId> = self
             .shared
@@ -576,8 +600,13 @@ impl ShardDb {
         }
 
         if let Some(worker) = self.background_worker.take() {
-            worker.stop()?;
-            info!(self.log, "background worker stopped"; "shard_id" => self.shard_id);
+            match worker.stop() {
+                Ok(()) => info!(self.log, "background worker stopped"; "shard_id" => self.shard_id),
+                Err(e) => {
+                    warn!(self.log, "background worker had crashed; stopping the shard anyway";
+                    "shard_id" => self.shard_id, "error" => %e);
+                }
+            }
         }
         self.stats.set_activity(BackgroundActivity::Idle);
         self.wal_reindex = None;
@@ -1778,6 +1807,7 @@ impl ShardDb {
         }
     }
     fn start_background(&mut self) {
+        self.wal_reindex = None;
         if let Some(worker) = self.background_worker.take() {
             self.stop_background_worker(worker);
         }

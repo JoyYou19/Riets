@@ -42,6 +42,8 @@ pub fn default_policy() -> PolicyStore {
             Permission::GetConfig,
             Permission::SetConfig,
             Permission::Reindex,
+            Permission::GetServerSettings,
+            Permission::SetServerSettings,
             //users
             Permission::CreateUser,
             Permission::DeleteUser,
@@ -86,7 +88,12 @@ pub fn default_policy() -> PolicyStore {
     // read-only
     policy.grant_many(
         "viewer",
-        [Permission::Search, Permission::Retrieve, Permission::Lookup],
+        [
+            Permission::Search,
+            Permission::Retrieve,
+            Permission::Lookup,
+            Permission::ListDatabases,
+        ],
     );
 
     // read/write on data only
@@ -102,6 +109,7 @@ pub fn default_policy() -> PolicyStore {
             Permission::Replace,
             Permission::Status,
             Permission::AllFields,
+            Permission::ListDatabases,
         ],
     );
 

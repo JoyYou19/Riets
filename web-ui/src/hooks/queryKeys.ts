@@ -5,7 +5,8 @@ import type { DidYouMeanRequest, SearchRequest } from "../types/search";
 // so invalidating keys.database(db) refreshes its status, fields, documents and searches at once.
 export const keys = {
   users: ["users"] as const,
-
+  serverSettings: ["server-settings"] as const,
+  models: ["models"] as const,
   // Separate root from ["databases", db] so refreshing the list doesn't refetch
   // every database's status/search too (and a database named "list" can't collide).
   databaseList: ["database-list"] as const,

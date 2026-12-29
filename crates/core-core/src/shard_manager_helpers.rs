@@ -1,7 +1,9 @@
 use core_index::analyzer::text_analyzer::AnalyzerSet;
 use core_index::document::IndexPolicy;
+use core_index::lsm::IndexSnapshot;
 use core_index::numeric_values::NumericValue;
-use core_index::types::XPathId;
+use core_index::search::{SearchIndex, SearchNumeric};
+use core_index::types::{DocId, XPathId};
 use core_protocol::command_response_definitions::{
     SearchCommand, SortMode, SortModifier, SortOrderRequest,
 };
@@ -9,6 +11,7 @@ use core_protocol::errors::{CorelamoError, DocFailure, FailReason};
 use core_query::SearchHit;
 use core_query::resolver::{FieldQuery, resolve_filters};
 use core_storage::search_database::{DeleteReport, InsertReport, ReplaceReport};
+use roaring::RoaringTreemap;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -264,45 +267,6 @@ pub fn order_blended(
         .collect();
 
     let mut scored: Vec<_> = blends.into_iter().zip(items.drain(..)).collect();
-    // let mut scored :Vec<_> =items
-    // .iter()
-    // .map(|(hit,keys)|){
-    //     let key =(hit.tier, hit.level);
-    //     let position = ranks.binary_search(&key).unwrap_or(0) as f32;
-    //     let rank_norm = 1.0 - position / last_rank; // 1.0 best tier, 0.0 worst
-    //          let best = best_in_rank.get(&key).copied().unwrap_or(0.0);
-    //         let score_norm = if best > 0.0 {
-    //              (hit.score / best).clamp(0.0, 1.0)
-    //         } else {
-    //             0.0
-    //         };
-    //     let relevance = f32::midpoint(rank_norm, score_norm) * relevance_weight;
-    //     let mut field = 0.0f32;
-    //     for (index, spec) in specs.iter().enumerate() {
-    //              let component = match keys.get(index).copied().flatten() {
-    //                  None => 0.0,
-    //                  Some(v) => match bounds.get(index).copied() {
-    //                     Some((Some(min), Some(max))) => {
-    //                          let min = apply_modifier(min.as_f64(), spec.modifier);
-    //                          let max = apply_modifier(max.as_f64(), spec.modifier);
-    //                         let v = apply_modifier(v.as_f64(), spec.modifier);
-    //                         if max > min {
-    //                             let norm = narrow((v - min) / (max - min));
-    //                              match spec.order {
-    //                                  SortOrderRequest::Asc => 1.0 - norm,
-    //                                 SortOrderRequest::Desc => norm,
-    //                              }
-    //                         } else {
-    //                             1.0
-    //                          }
-    //                      }
-    //                      _ => 1.0,
-    //                  },
-    //              };
-    //              field = f32::mul_add(f32::from(spec.ratio), component, field);
-    //          }
-    //         relevance + field
-    //     }).zip(items.drain(..)).collect();
 
     scored.sort_unstable_by(|(a_blend, (a, _)), (b_blend, (b, _))| {
         b_blend
@@ -401,24 +365,109 @@ pub fn resolve_sorts(
 
 //strict: apply fields in declaration order, relevance is the final tiebreak.
 pub fn order_strict(items: &mut [(SearchHit, Vec<Option<NumericValue>>)], specs: &[SortField]) {
-    items.sort_unstable_by(|(a, a_keys), (b, b_keys)| {
-        if a.tier != b.tier {
-            return a.tier.cmp(&b.tier);
-        }
-        for (i, spec) in specs.iter().enumerate() {
-            let av = a_keys.get(i).copied().flatten();
-            let bv = b_keys.get(i).copied().flatten();
-            let cmp = match spec.order {
-                SortOrderRequest::Desc => cmp_desc(av, bv),
-                SortOrderRequest::Asc => cmp_asc(av, bv),
-            };
-            if cmp != Ordering::Equal {
-                return cmp;
+    items.sort_unstable_by(|(left, left_values), (right, right_values)| {
+        for (index, spec) in specs.iter().enumerate() {
+            let comparison = compare_sort_values(
+                left_values.get(index).copied().flatten(),
+                right_values.get(index).copied().flatten(),
+                spec.order,
+            );
+            if comparison != Ordering::Equal {
+                return comparison;
             }
         }
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| a.doc_id.cmp(&b.doc_id))
+        (left.tier, left.level)
+            .cmp(&(right.tier, right.level))
+            .then_with(|| right.score.total_cmp(&left.score))
+            .then_with(|| left.doc_id.cmp(&right.doc_id))
     });
+}
+fn compare_sort_values(
+    left: Option<NumericValue>,
+    right: Option<NumericValue>,
+    order: SortOrderRequest,
+) -> Ordering {
+    match order {
+        SortOrderRequest::Desc => cmp_desc(left, right),
+        SortOrderRequest::Asc => cmp_asc(left, right),
+    }
+}
+
+/// The first `keep` of `matches` in strict sort order, chosen from all of them.
+pub fn best_by_sort(
+    snapshot: &IndexSnapshot,
+    matches: &RoaringTreemap,
+    sort_fields: &[SortField],
+    keep: usize,
+) -> Vec<(SearchHit, Vec<Option<NumericValue>>)> {
+    let Some(first_field) = sort_fields.first() else {
+        return Vec::new();
+    };
+    if keep == 0 {
+        return Vec::new();
+    }
+
+    // 1. the first field's value for every match
+    let mut first_values: Vec<(Option<NumericValue>, DocId)> = Vec::new();
+    let mut without_value = matches.clone();
+    if first_field.is_bool {
+        for bool_value in [false, true] {
+            let mut documents = RoaringTreemap::new();
+            snapshot.union_bool_ids(first_field.xpath, bool_value, &mut documents);
+            documents &= matches;
+            without_value -= &documents;
+            let sort_value = Some(NumericValue::Int(i64::from(bool_value)));
+            first_values.extend(documents.iter().map(|document| (sort_value, document)));
+        }
+    } else {
+        snapshot.for_each_doc_value(first_field.xpath, &mut |document, value| {
+            if without_value.remove(document) {
+                first_values.push((Some(value), document));
+            }
+        });
+    }
+    first_values.extend(without_value.iter().map(|document| (None, document)));
+
+    // 2. keep the best, and everything tied with the last of them: the next field decides ties
+    if first_values.len() > keep {
+        let (_, last_kept, _) = first_values.select_nth_unstable_by(keep - 1, |left, right| {
+            compare_sort_values(left.0, right.0, first_field.order)
+        });
+        let last_value = last_kept.0;
+        first_values.retain(|(value, _)| {
+            compare_sort_values(*value, last_value, first_field.order) != Ordering::Greater
+        });
+    }
+
+    // 3. read the other fields only for those that are left
+    let mut items: Vec<(SearchHit, Vec<Option<NumericValue>>)> = first_values
+        .into_iter()
+        .map(|(first_value, document)| {
+            let mut sort_values = vec![first_value];
+            sort_values.extend(sort_fields.iter().skip(1).map(|field| {
+                if field.is_bool {
+                    snapshot
+                        .bool_value(field.xpath, document)
+                        .map(|value| NumericValue::Int(i64::from(value)))
+                } else {
+                    snapshot.numeric_value(field.xpath, document)
+                }
+            }));
+            let hit = SearchHit {
+                doc_id: document,
+                ..SearchHit::default()
+            };
+            (hit, sort_values)
+        })
+        .collect();
+    order_strict(&mut items, sort_fields);
+    if let Some(last_values) = items.get(keep - 1).map(|(_, values)| values.clone()) {
+        let tied_after = items
+            .iter()
+            .skip(keep)
+            .take_while(|(_, values)| *values == last_values)
+            .count();
+        items.truncate(keep + tied_after);
+    }
+    items
 }
