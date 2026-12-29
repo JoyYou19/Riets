@@ -1,18 +1,21 @@
 use core_embed::{ModelConfig, ModelRegistry};
+use core_protocol::errors::CorelamoError;
 use core_query::dictionary::SynonymRegistry;
+use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
-    path::PathBuf,
+    net::{IpAddr, TcpListener},
+    path::{Path, PathBuf},
     process,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
-use slog::{info, warn};
+use slog::info;
 //helper file to manage and easilly add corelamo settings
-
+const SETTINGS_FILE_NAME: &str = "CorelamoSettings.toml";
 pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
-    ("root-path", "./corelamo-data"),
+    ("root-path", ""),
     ("name", "corelamo"),
     ("host", "127.0.0.1"),
     ("port", "6006"),
@@ -28,15 +31,19 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("embedding-max-tokens", "512"),
     ("embedding-max-chars", "4096"),
     ("trusted-proxies", ""),
+    ("web-interface", "true"),
 ];
 
 pub(crate) const HELP: &str = "\
 corelamo
 USAGE:
     corelamo [OPTIONS]
+    corelamo setup        Choose the main settings and download the embedding model
 OPTIONS:
     --root-path <path>    Root directory for all databases and config
-                          [default: ./corelamo-data]
+                          [default: macOS ~/Library/Application Support/corelamo,
+                          Linux ~/.local/share/corelamo,
+                          Windows %LOCALAPPDATA%\\corelamo]
 
     --name <name>         Name of this corelamo instance
                           [default: corelamo]
@@ -62,11 +69,10 @@ OPTIONS:
                           Maximum time to wait before responding back to the user 
                           [default: 240s]
 
-    --overwrite_config <true|false>
-                          If true, CLI args override config file values.
-                          If false, config file values override CLI args.
+     --overwrite_config <true|false>
+                          If true, the options given here are also saved to the
+                          settings file.
                           [default: false]
-                          [CLI only - not persisted to config file]
     --embedding-model <id>
                           (bge-m3, mxbai-embed-large-v1, multilingual-e5-large)
                           [default: bge-m3]
@@ -76,7 +82,11 @@ OPTIONS:
     --trusted-proxies <ip,ip>
                           Proxies whose X-Forwarded-For header is trusted for the
                           login limit [default: none]
-    NOTE: config file takes priority over CLI args if it exists (unless --overwrite_config true)
+    --web-interface <true|false>
+                          Serve the web interface on the same port as the API
+                          [default: true]
+    NOTE: options given here win over the settings file, but only for this run
+          (unless --overwrite_config true)
 
     -h, --h, -help, --help            Print this help message and exit
 
@@ -109,6 +119,10 @@ pub(crate) fn parse_args() -> Result<HashMap<String, String>, String> {
         if arg == "-h" || arg == "--help" || arg == "--h" || arg == "-help" {
             println!("{HELP}");
             process::exit(0);
+        }
+        if arg == "setup" {
+            overrides.insert(arg, "true".to_owned());
+            continue;
         }
 
         let key = arg
@@ -154,87 +168,98 @@ pub(crate) fn parse_args() -> Result<HashMap<String, String>, String> {
     Ok(overrides)
 }
 
-//config wins over cli, cli wins over hardcoded defaults
-//unless overwrite_config is true, then cli wins over config AND gets written to file
+/// The saved settings, or `None` when this data folder has none yet.
+pub(crate) fn read_settings(root_path: &Path) -> io::Result<Option<HashMap<String, String>>> {
+    match std::fs::read_to_string(root_path.join(SETTINGS_FILE_NAME)) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn save_settings(
+    root_path: &Path,
+    settings: &HashMap<String, String>,
+) -> io::Result<()> {
+    std::fs::create_dir_all(root_path)?;
+    let text = toml::to_string_pretty(settings).map_err(io::Error::other)?;
+    core_index::write_atomically(&root_path.join(SETTINGS_FILE_NAME), text.as_bytes())
+}
+/// The data folder: from `--root-path`, or the default one.
+pub(crate) fn root_path_from(cli_overrides: &HashMap<String, String>) -> PathBuf {
+    cli_overrides
+        .get("root-path")
+        .map_or_else(default_root_path, |root_path| {
+            resolve_root(PathBuf::from(root_path))
+        })
+}
+
+/// Fixed, so it doesn't matter where Corelamo is started, and out of the way, so nobody
+/// deletes it by accident.
+fn default_root_path() -> PathBuf {
+    let home = std::env::home_dir();
+    let app_data = if cfg!(target_os = "macos") {
+        home.map(|home| home.join("Library/Application Support"))
+    } else if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| home.map(|home| home.join(".local/share")))
+    };
+    // a service without a home folder: use the folder it was started in
+    app_data
+        .unwrap_or_else(|| PathBuf::from("corelamo-data"))
+        .join("corelamo")
+}
+
+/// The settings file wins over the command line, which wins over the defaults.
+/// With `--overwrite_config true` the command line wins, and is saved to the file.
 pub(crate) fn load_or_init_settings(
     cli_overrides: &HashMap<String, String>,
 ) -> io::Result<HashMap<String, String>> {
-    //root path is either default or specified cause we dont know where it is lmao
-    let root_path_str = cli_overrides
-        .get("root-path")
-        .cloned()
-        .unwrap_or_else(|| default_value("root-path").to_owned());
-    let root_path = resolve_root(PathBuf::from(root_path_str));
-
-    let settings_path = root_path.join("CorelamoSettings.toml");
     let log = slog_scope::logger();
-    let mut settings: HashMap<String, String> = if settings_path.exists() {
-        let raw = std::fs::read_to_string(&settings_path)?;
-        info!(log,"config loaded";"settings_path"=>%settings_path.display());
-        toml::from_str(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
-    } else {
-        warn!(log, "No config found,writing defaults..");
-        std::fs::create_dir_all(&root_path)?;
-        HashMap::new()
-    };
-
-    let config_existed = settings_path.exists();
-
-    // Check if user wants to overwrite config with CLI args
+    let root_path = root_path_from(cli_overrides);
     let overwrite_config = cli_overrides
         .get("overwrite_config")
-        .is_some_and(|s| s == "true");
+        .is_some_and(|value| value == "true");
 
-    if overwrite_config {
-        info!(
-            log,
-            "overwrite_config enabled: CLI args will override config file and be persisted"
-        );
-    }
+    let saved_settings = read_settings(&root_path)?;
+    let must_save = saved_settings.is_none() || overwrite_config;
+    let mut settings = saved_settings.unwrap_or_default();
 
-    // fill in any missing keys:
-    // - if overwrite_config=true: cli > config > defaults (and persist CLI changes)
-    // - if overwrite_config=false (default): config > cli > defaults
     for (key, default) in DEFAULT_SETTINGS {
-        if overwrite_config {
-            // CLI wins over config, and gets persisted
-            if let Some(cli_value) = cli_overrides.get(*key) {
-                settings.insert(key.to_string(), cli_value.clone());
-            } else {
-                // No CLI override, keep config or use default
-                settings
-                    .entry(key.to_string())
-                    .or_insert_with(|| default.to_string());
-            }
-        } else {
-            // Config wins over CLI (current behavior)
-            settings.entry(key.to_string()).or_insert_with(|| {
-                cli_overrides
-                    .get(*key)
-                    .cloned()
-                    .unwrap_or_else(|| default.to_string())
-            });
-        }
+        settings
+            .entry((*key).to_owned())
+            .or_insert_with(|| (*default).to_owned());
     }
-
     settings.insert(
         "root-path".to_owned(),
-        root_path.to_string_lossy().to_string(),
+        root_path.to_string_lossy().into_owned(),
     );
-
     settings.remove("overwrite_config");
 
-    if !config_existed || overwrite_config {
-        let raw = toml::to_string_pretty(&settings).map_err(io::Error::other)?;
-        std::fs::write(&settings_path, raw)?;
-        if overwrite_config {
-            info!(log, "config updated with CLI overrides";"settings_path"=>%settings_path.display());
-        } else {
-            info!(log, "config written to";"settings_path"=>%settings_path.display());
+    let mut settings_for_this_run = settings.clone();
+    for (key, _) in DEFAULT_SETTINGS {
+        if *key == "root-path" {
+            continue; // already resolved above
+        }
+        if let Some(cli_value) = cli_overrides.get(*key) {
+            settings_for_this_run.insert((*key).to_owned(), cli_value.clone());
         }
     }
 
-    Ok(settings)
+    if must_save {
+        // the first start and `--overwrite_config true` also save the command line
+        save_settings(&root_path, &settings_for_this_run)?;
+        info!(log, "settings saved"; "root_path" => %root_path.display());
+    } else {
+        info!(log, "settings loaded"; "root_path" => %root_path.display());
+    }
+    Ok(settings_for_this_run)
 }
 
 pub(crate) fn get_bool(settings: &HashMap<String, String>, key: &str) -> bool {
@@ -259,38 +284,68 @@ pub(crate) fn get_usize(settings: &HashMap<String, String>, key: &str) -> usize 
 }
 
 pub(crate) fn validate_settings(settings: &HashMap<String, String>) -> Result<(), String> {
-    let max_payload_size: usize = get(settings, "max_payload_size")
-        .parse()
-        .map_err(|_error| {
-            format!(
-                "invalid max_payload_size '{}': must be a valid integer",
-                get(settings, "max_payload_size")
-            )
-        })?;
-
-    if max_payload_size < 1 {
-        return Err(format!(
-            "invalid max_payload_size {max_payload_size}: must be at least 1 MB"
-        ));
+    for key in ["auth", "pretty", "web-interface"] {
+        let value = get(settings, key);
+        if value != "true" && value != "false" {
+            return Err(format!("invalid {key} '{value}': must be true or false"));
+        }
     }
-
-    let max_request_timeout: usize =
-        get(settings, "max_request_timeout")
-            .parse()
-            .map_err(|_error| {
-                format!(
-                    "invalid max_request_timeout '{}': must be a valid integer",
-                    get(settings, "max_request_timeout")
-                )
-            })?;
-
-    if max_request_timeout < 1 {
-        return Err(format!(
-            "invalid max_request_timeout {max_request_timeout}: must be at least 1s"
-        ));
+    let number_ranges = [
+        ("port", 1, 65_535),
+        ("max_payload_size", 1, 100_000),
+        ("max_request_timeout", 1, 86_400),
+        ("embedding-instances", 1, 64),
+        ("embedding-batch-size", 1, 4096),
+        ("embedding-max-tokens", 16, 4096),
+        ("embedding-max-chars", 64, 1_000_000),
+    ];
+    for (key, smallest, largest) in number_ranges {
+        let value = get(settings, key);
+        if !value
+            .parse::<usize>()
+            .is_ok_and(|number| (smallest..=largest).contains(&number))
+        {
+            return Err(format!(
+                "invalid {key} '{value}': must be a number from {smallest} to {largest}"
+            ));
+        }
     }
-
+    if get(settings, "host").trim().is_empty() {
+        return Err("invalid host: it must not be empty".to_owned());
+    }
+    trusted_proxies(settings)?;
+    model_config(settings)?;
     Ok(())
+}
+
+pub(crate) fn trusted_proxies(settings: &HashMap<String, String>) -> Result<Vec<IpAddr>, String> {
+    get(settings, "trusted-proxies")
+        .split(',')
+        .map(str::trim)
+        .filter(|address| !address.is_empty())
+        .map(|address| {
+            address
+                .parse::<IpAddr>()
+                .map_err(|error| format!("invalid trusted-proxies address '{address}': {error}"))
+        })
+        .collect()
+}
+
+fn model_config(settings: &HashMap<String, String>) -> Result<ModelConfig, String> {
+    let device = core_embed::DevicePreference::parse(&get(settings, "embedding-device"))
+        .map_err(|error| format!("invalid embedding settings: {error}"))?;
+    let config = ModelConfig {
+        model_id: get(settings, "embedding-model"),
+        instances: get_usize(settings, "embedding-instances"),
+        batch_size: get_usize(settings, "embedding-batch-size"),
+        max_tokens: get_usize(settings, "embedding-max-tokens"),
+        max_chars: get_usize(settings, "embedding-max-chars"),
+        device,
+    };
+    config
+        .validate()
+        .map_err(|error| format!("invalid embedding settings: {error}"))?;
+    Ok(config)
 }
 
 static SYNONYM_REGISTRY: OnceLock<SynonymRegistry> = OnceLock::new();
@@ -321,16 +376,7 @@ static MODEL_REGISTRY: OnceLock<Arc<ModelRegistry>> = OnceLock::new();
 pub(crate) fn init_models(settings: &HashMap<String, String>) -> Result<(), String> {
     let root_path = PathBuf::from(get(settings, "root-path"));
 
-    let device = core_embed::DevicePreference::parse(&get(settings, "embedding-device"))
-        .map_err(|e| format!("invalid embedding settings: {e}"))?;
-    let config = ModelConfig {
-        model_id: get(settings, "embedding-model"),
-        instances: get_usize(settings, "embedding-instances"),
-        batch_size: get_usize(settings, "embedding-batch-size"),
-        max_tokens: get_usize(settings, "embedding-max-tokens"),
-        max_chars: get_usize(settings, "embedding-max-chars"),
-        device,
-    };
+    let config = model_config(settings)?;
     let registry = ModelRegistry::new(root_path.join("models"), config.clone())
         .map_err(|e| format!("invalid embedding settings: {e}"))?;
     let log = slog_scope::logger();
@@ -348,4 +394,158 @@ pub(crate) fn model_registry() -> Arc<ModelRegistry> {
             .get()
             .expect("model registry used before corelamo_settings::init_models in main"),
     )
+}
+struct RunningSettings {
+    values: HashMap<String, String>,
+    from_command_line: HashSet<String>,
+}
+
+static RUNNING_SETTINGS: OnceLock<RunningSettings> = OnceLock::new();
+/// One change at a time: each one reads the file, changes it and writes it back.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Keeps what this run uses, to compare it with the settings file later.
+pub(crate) fn remember_running_settings(
+    settings: &HashMap<String, String>,
+    cli_overrides: &HashMap<String, String>,
+) -> Result<(), String> {
+    RUNNING_SETTINGS
+        .set(RunningSettings {
+            values: settings.clone(),
+            from_command_line: cli_overrides.keys().cloned().collect(),
+        })
+        .map_err(|_twice| "running settings initialised twice".to_owned())
+}
+
+fn running_settings() -> &'static RunningSettings {
+    RUNNING_SETTINGS
+        .get()
+        .expect("running settings used before remember_running_settings in main")
+}
+
+impl RunningSettings {
+    fn root_path(&self) -> PathBuf {
+        PathBuf::from(get(&self.values, "root-path"))
+    }
+
+    /// Why this setting can't be changed through the API.
+    fn locked_reason(&self, key: &str) -> Option<&'static str> {
+        match key {
+            "root-path" => Some("chosen with --root-path when the server starts"),
+            "format" => Some("only JSON is supported"),
+            "auth" => Some("change it with `corelamo setup` on the server"),
+            _ if self.from_command_line.contains(key) => {
+                Some("given on the command line, which wins over the settings file")
+            }
+            _ => None,
+        }
+    }
+
+    /// The settings file, with defaults for anything it doesn't have.
+    fn saved(&self) -> io::Result<HashMap<String, String>> {
+        let mut saved = read_settings(&self.root_path())?.unwrap_or_default();
+        for (key, default) in DEFAULT_SETTINGS {
+            saved
+                .entry((*key).to_owned())
+                .or_insert_with(|| (*default).to_owned());
+        }
+        Ok(saved)
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct ServerSetting {
+    key: &'static str,
+    /// In the settings file: used after the next start.
+    saved: String,
+    /// Used right now.
+    running: String,
+    default: &'static str,
+    /// Why it can't be changed here; `None` when it can.
+    locked: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ServerSettings {
+    settings: Vec<ServerSetting>,
+    restart_needed: bool,
+}
+
+pub(crate) fn server_settings() -> io::Result<ServerSettings> {
+    let running = running_settings();
+    let saved = running.saved()?;
+    let settings: Vec<ServerSetting> = DEFAULT_SETTINGS
+        .iter()
+        .map(|(key, default)| ServerSetting {
+            key: *key,
+            saved: get(&saved, key),
+            running: get(&running.values, key),
+            default: *default,
+            locked: running.locked_reason(key),
+        })
+        .collect();
+    let restart_needed = settings
+        .iter()
+        .any(|setting| setting.locked.is_none() && setting.saved != setting.running);
+    Ok(ServerSettings {
+        settings,
+        restart_needed,
+    })
+}
+
+/// Checks the changes together with all other settings, then saves them for the next start.
+pub(crate) fn change_server_settings(
+    changes: HashMap<String, String>,
+) -> Result<(), CorelamoError> {
+    let internal = |error: io::Error| CorelamoError::Internal(error.to_string());
+    let running = running_settings();
+    let _one_at_a_time = SAVE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut saved = running.saved().map_err(internal)?;
+    let old_address = (get(&saved, "host"), get(&saved, "port"));
+    for (key, value) in changes {
+        if !valid_keys().contains(&key.as_str()) {
+            return Err(CorelamoError::InvalidData(format!(
+                "unknown setting '{key}'"
+            )));
+        }
+        let value = value.trim().to_owned();
+        if get(&saved, &key) == value {
+            continue;
+        }
+        if let Some(reason) = running.locked_reason(&key) {
+            return Err(CorelamoError::InvalidData(format!(
+                "'{key}' can't be changed here: {reason}"
+            )));
+        }
+        saved.insert(key, value);
+    }
+
+    validate_settings(&saved).map_err(CorelamoError::InvalidData)?;
+    let new_address = (get(&saved, "host"), get(&saved, "port"));
+    if new_address != old_address {
+        check_address(
+            &new_address.0,
+            &new_address.1,
+            &get(&running.values, "port"),
+        )
+        .map_err(CorelamoError::InvalidData)?;
+    }
+    save_settings(&running.root_path(), &saved).map_err(internal)
+}
+
+/// Finds a wrong address or a used port now, instead of when the server starts again.
+fn check_address(host: &str, port: &str, running_port: &str) -> Result<(), String> {
+    // this server uses its own port, so then only the host can be tested (0: any free port)
+    let port_to_test: u16 = if port == running_port {
+        0
+    } else {
+        port.parse()
+            .map_err(|error| format!("invalid port '{port}': {error}"))?
+    };
+    TcpListener::bind((host, port_to_test))
+        .map(drop)
+        .map_err(|error| format!("this computer can't listen on {host}:{port}: {error}"))
 }

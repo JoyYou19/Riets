@@ -35,9 +35,9 @@ pub struct DatabaseOptions {
     #[serde(default)]
     pub skip_unreplayable_wal_records: bool,
     //how many mb of docs do wee keep in the cache
-    #[serde(default="default_doc_cache_mb")]
+    #[serde(default = "default_doc_cache_mb")]
     pub doc_cache_mb: u64,
-    #[serde(default="default_max_relationships_per_document")]
+    #[serde(default = "default_max_relationships_per_document")]
     pub max_relationships_per_document: usize,
 }
 impl DatabaseOptions {

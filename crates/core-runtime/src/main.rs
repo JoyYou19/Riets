@@ -47,6 +47,7 @@ mod doc_parser;
 mod handlers;
 mod http_response;
 mod middleware;
+mod setup;
 mod web_ui;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -155,12 +156,12 @@ async fn announce_superuser(auth: &mut AuthService, password: &str, log: &slog::
     match tokio::task::spawn_blocking(ask_to_set_password).await {
         Ok(Ok(Some(own))) => match auth.set_initial_password(&own) {
             Ok(()) => {
-                eprintln!("Password for '{SUPERUSER}' updated.");
+                eprintln!("Your password for '{SUPERUSER}' has been set.");
                 info!(log, "superuser password set at first start"; "user" => SUPERUSER);
             }
             Err(e) => eprintln!("error: {e}; the printed password stays valid"),
         },
-        Ok(Ok(None)) => {}
+        Ok(Ok(None)) => eprintln!("Keeping the generated password shown above."),
         Ok(Err(e)) => eprintln!("error: {e}; the printed password stays valid"),
         Err(e) => eprintln!("error: password prompt failed: {e}; the printed password stays valid"),
     }
@@ -358,10 +359,15 @@ async fn run() -> io::Result<()> {
     //logging izmantojot slog lib
     let cli_overrides = corelamo_settings::parse_args()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let after_setup = setup::run_if_needed(&cli_overrides)?;
+    if matches!(after_setup, setup::AfterSetup::Exit) {
+        return Ok(());
+    }
     let settings = corelamo_settings::load_or_init_settings(&cli_overrides)?;
     corelamo_settings::validate_settings(&settings)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-
+    corelamo_settings::remember_running_settings(&settings, &cli_overrides)
+        .map_err(io::Error::other)?;
     let root_path = PathBuf::from(corelamo_settings::get(&settings, "root-path"));
     let (log, _guard) = logger::program_logger(&root_path);
     let _slog_guard = slog_scope::set_global_logger(log.clone());
@@ -474,19 +480,8 @@ async fn run() -> io::Result<()> {
 
     //this clone is ok since it just += 1 for Arc
     let state_for_shutdown = state.clone();
-    let trusted_proxies = corelamo_settings::get(&settings, "trusted-proxies")
-        .split(',')
-        .map(str::trim)
-        .filter(|address| !address.is_empty())
-        .map(|address| {
-            address.parse::<std::net::IpAddr>().map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("invalid trusted-proxies address '{address}': {error}"),
-                )
-            })
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let trusted_proxies = corelamo_settings::trusted_proxies(&settings)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     //login
     let public_routes = Router::new()
         .route("/api/login", post(handlers::login_handler))
@@ -633,6 +628,10 @@ async fn run() -> io::Result<()> {
         .route("/api/list-databases", get(handlers::list_databases_handler))
         .route("/api/list-models", get(handlers::list_models_handler))
         .route(
+            "/api/settings",
+            get(handlers::get_server_settings_handler).post(handlers::set_server_settings_handler),
+        )
+        .route(
             "/api/databases/{db_name}/status",
             get(handlers::stats_handler),
         )
@@ -723,19 +722,13 @@ async fn run() -> io::Result<()> {
             middleware::disabled_auth_middleware,
         ))
     };
-
-    // let governor_conf = Arc::new(
-    //     GovernorConfigBuilder::default()
-    //         .per_second(10) // refill rate
-    //         .burst_size(100) // max burst
-    //         .finish()
-    //         .unwrap(),
-    // );
-
     //TODO: HTTTPS + tas CorsLayer vajag uztaisit more secure jo Allow-Origin: * is a big no-no
-    let app = Router::new()
-        .merge(public_routes)
-        .merge(protected_routes)
+    let mut routes = Router::new().merge(public_routes).merge(protected_routes);
+    if corelamo_settings::get_bool(&settings, "web-interface") {
+        routes = routes.fallback(web_ui::serve);
+    }
+    let app = routes
+        .layer(RequestDecompressionLayer::new())
         .fallback(web_ui::serve)
         .layer(RequestDecompressionLayer::new())
         .layer(DefaultBodyLimit::max(
@@ -756,10 +749,21 @@ async fn run() -> io::Result<()> {
         .with_state(state);
 
     let addr = format!("{host}:{port}");
+    let port_number: u16 = port.parse().map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid port '{port}': {error}"),
+        )
+    })?;
     debug!(log,"starting http server on";"address"=>%addr);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    debug!(log,"listening on";"address"=>%addr);
-
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port_number))
+        .await
+        .map_err(|error| {
+            io::Error::new(error.kind(), format!("cannot listen on {addr}: {error}"))
+        })?;
+    if matches!(after_setup, setup::AfterSetup::StartServerAndOpenInterface) {
+        setup::open_interface(&host, &port);
+    }
     // first signal: graceful shutdown; a second signal: exit at once
     let (stop_tx, stop_rx) = watch::channel(false);
     tokio::spawn(async move {

@@ -1,5 +1,7 @@
 //! Policy, config, dictionary, reindexing and embedding models.
 
+use std::collections::HashMap;
+
 use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -347,4 +349,64 @@ pub(crate) async fn list_models_handler(
         &ctx,
     )
     .into_response()
+}
+pub(crate) async fn get_server_settings_handler(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, &Permission::GetServerSettings) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    match crate::corelamo_settings::server_settings() {
+        Ok(settings) => HttpOk::with_data("Server settings", settings, &ctx).into_response(),
+        Err(e) => {
+            HttpError::from_corelamo(&CorelamoError::Internal(e.to_string()), &ctx).into_response()
+        }
+    }
+}
+
+pub(crate) async fn set_server_settings_handler(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> Response {
+    if let Err(e) = check_permission(&state, &principal, &Permission::SetServerSettings) {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
+    let body = match require_body(body) {
+        Ok(b) => b,
+        Err(e) => return HttpError::from_corelamo(&e, &ctx).into_response(),
+    };
+    let changes: HashMap<String, String> = match serde_json::from_str(&body) {
+        Ok(changes) => changes,
+        Err(e) => {
+            return HttpError::from_corelamo(
+                &CorelamoError::InvalidData(format!("invalid settings: {e}")),
+                &ctx,
+            )
+            .into_response();
+        }
+    };
+
+    let changed_keys = changes.keys().cloned().collect::<Vec<_>>().join(", ");
+    let result = tokio::task::spawn_blocking(move || {
+        crate::corelamo_settings::change_server_settings(changes)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(CorelamoError::Internal(format!(
+            "saving the settings failed: {e}"
+        )))
+    });
+    match result {
+        Ok(()) => {
+            let log = slog_scope::logger();
+            info!(log, "server settings saved";
+                "keys" => %changed_keys, "user" => %principal.id.0);
+            HttpOk::new("settings saved, restart Corelamo to use them", &ctx).into_response()
+        }
+        Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
+    }
 }

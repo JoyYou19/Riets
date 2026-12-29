@@ -24,7 +24,7 @@ use std::sync::Arc;
 fn len_u32(list: &PostingList) -> u32 {
     u32::try_from(list.len()).unwrap_or(u32::MAX)
 }
-type FieldTerms= AHashMap<String, PostingList>;
+type FieldTerms = AHashMap<String, PostingList>;
 // Memory inverted index, the core of the index
 #[derive(Debug, Clone)]
 pub struct MemIndex {
@@ -62,7 +62,6 @@ impl MemIndex {
         Self::default()
     }
 
-
     #[must_use]
     pub fn with_capacity(expected_documents: usize) -> Self {
         Self {
@@ -77,10 +76,12 @@ impl MemIndex {
         let terms: BTreeMap<TermKey, PostingList> = self
             .field_terms
             .into_iter()
-            .flat_map(|(xpath,field_terms)| {
-                field_terms.into_iter()
-                    .map(move|(term, postings)|  (TermKey::new(term,xpath),postings))
-            }).collect();
+            .flat_map(|(xpath, field_terms)| {
+                field_terms
+                    .into_iter()
+                    .map(move |(term, postings)| (TermKey::new(term, xpath), postings))
+            })
+            .collect();
         let doc_lengths: BTreeMap<_, _> = self.doc_lengths.into_iter().collect();
         let field_stats = self.field_stats;
         let bool_fields: BTreeMap<_, _> = self.bool_fields.into_iter().collect();
@@ -153,15 +154,15 @@ impl MemIndex {
             .iter()
             .map(|generation| generation.term_count())
             .sum();
-        let mut entries: Vec<(XPathId,&str, usize, &PostingList)> = Vec::with_capacity(term_count);
+        let mut entries: Vec<(XPathId, &str, usize, &PostingList)> = Vec::with_capacity(term_count);
         for (generation_number, generation) in generations.iter().enumerate() {
             for (&xpath, field_terms) in &generation.field_terms {
-                    entries.extend(
-                        field_terms
-                            .iter()
-                            .map(|(term, postings)| (xpath, term.as_str(), generation_number, postings)),
-                    );
-                }
+                entries.extend(
+                    field_terms.iter().map(|(term, postings)| {
+                        (xpath, term.as_str(), generation_number, postings)
+                    }),
+                );
+            }
         }
         // same term: oldest generation first, so document ids ascend
         entries.sort_unstable_by(|left, right| {
@@ -241,7 +242,7 @@ impl MemIndex {
             + size_of::<(DocId, u32)>()
             + size_of_val(positions)
             + size_of_val(offsets);
-        let field =self.field_terms.entry(xpath).or_default();
+        let field = self.field_terms.entry(xpath).or_default();
         match field.entry(term.into()) {
             Entry::Occupied(mut slot) => {
                 slot.get_mut()
@@ -425,7 +426,6 @@ impl MemIndex {
 
         Ok(())
     }
-
 }
 impl SearchIndex for MemIndex {
     fn lookup(&self, term: &str, xpath: XPathId) -> PostingList {
@@ -476,7 +476,7 @@ impl SearchIndex for MemIndex {
 
     fn terms(&self, xpath: XPathId) -> Vec<String> {
         self.terms_of_field(xpath)
-            .map(|(term,_)| term.clone())
+            .map(|(term, _)| term.clone())
             .collect()
     }
 
@@ -490,12 +490,12 @@ impl SearchIndex for MemIndex {
         let mut candidates: Vec<(String, u8, u32)> = Vec::new();
         for (candidate, list) in self.terms_of_field(xpath) {
             if list.is_empty() {
-                    continue;
-                }
-                let Some(edits) = aut.distance_to(candidate) else {
-                    continue;
-                };
-                candidates.push((candidate.clone(), edits, len_u32(list)));
+                continue;
+            }
+            let Some(edits) = aut.distance_to(candidate) else {
+                continue;
+            };
+            candidates.push((candidate.clone(), edits, len_u32(list)));
         }
         rank_candidates(candidates)
     }

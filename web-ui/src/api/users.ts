@@ -19,7 +19,7 @@ export const deleteUser = (username: string) =>
   apiFetch<DefaultResponse>(userPath(username), { method: "DELETE" });
 
 export const updatePassword = (username: string, req: UpdatePasswordRequest) =>
-  apiFetch<DefaultResponse>(`${userPath(username)}/password`, { method: "PUT", body: req });
+  apiFetch<DefaultResponse>(`${userPath(username)}/password`, { method: "POST", body: req });
 
 export const updateRoles = (username: string, req: UpdateRoleRequest) =>
-  apiFetch<DefaultResponse>(`${userPath(username)}/roles`, { method: "PUT", body: req });
+  apiFetch<DefaultResponse>(`${userPath(username)}/roles`, { method: "POST", body: req });

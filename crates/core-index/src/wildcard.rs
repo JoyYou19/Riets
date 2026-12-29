@@ -14,7 +14,7 @@ pub enum WildcardToken {
     One,
     OneOf(Vec<char>),
 }
-impl WildcardToken{
+impl WildcardToken {
     fn matched_length(&self, rest: &[char]) -> Option<usize> {
         match self {
             Self::Any => None, // handled in `matches`
@@ -142,8 +142,6 @@ impl WildcardPattern {
             character_index = star_end + 1;
         }
     }
-
-    
 }
 /// The postings of the `MAX_PATTERN_TERMS` terms in the most documents, as one list.
 /// Ties are broken by term so the result doesn't depend on map order.

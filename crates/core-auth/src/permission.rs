@@ -32,6 +32,8 @@ pub enum Permission {
     GetConfig,
     SetConfig,
     Reindex,
+    GetServerSettings,
+    SetServerSettings,
     //users
     CreateUser,
     DeleteUser,

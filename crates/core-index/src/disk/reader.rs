@@ -238,7 +238,6 @@ fn read_posting_list_into(bytes: &[u8], meta: TermMeta, out: &mut Vec<Posting>) 
 
     out.reserve((meta.doc_freq as usize).min(offsets.len()));
 
-
     for index in 0..block_count {
         let entry = SkipEntry::read_at(skip_table, index)?;
         let start = entry.block_start_offset as usize;

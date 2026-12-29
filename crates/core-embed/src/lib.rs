@@ -9,9 +9,9 @@ pub mod model;
 pub mod registry;
 
 pub use config::ModelConfig;
-pub use device::{Device, DevicePreference};
+pub use device::{Device, DevicePreference, detect_device};
 pub use embedder::{EmbedLease, Embedder};
-pub use model::{MODELS, ModelSpec, find_model};
+pub use model::{MODELS, ModelSpec, download_model, find_model, is_downloaded};
 pub use registry::ModelRegistry;
 
 /// int8 value = round(component * `QUANT_SCALE`). Components are within [-1, 1] after normalizing.
