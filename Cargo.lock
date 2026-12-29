@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "core-auth"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "core-index",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "core-backup"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "core-logs",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "core-core"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "ahash",
  "bincode",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "core-embed"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -754,7 +754,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "core-graph"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "ahash",
  "crc32fast",
@@ -764,7 +764,7 @@ dependencies = [
 
 [[package]]
 name = "core-index"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "ahash",
  "arc-swap",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "core-logs"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "slog",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "core-protocol"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "bincode",
  "core-index",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "core-query"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "ahash",
  "bytecount",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "core-storage"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "ahash",
  "bincode",
@@ -851,14 +851,14 @@ dependencies = [
 
 [[package]]
 name = "core-timing"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "core-timing-macros",
 ]
 
 [[package]]
 name = "core-timing-macros"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -873,7 +873,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "corelamo"
-version = "0.1.3"
+version = "0.1.2"
 dependencies = [
  "axum",
  "core-auth",
