@@ -1,8 +1,8 @@
 /*
-* For many queries we will want to support
-* things like architect* to also return architecture and architects instead of just the plain
-* architect, so we create wildcard tokens to support those features
-*/
+ * For many queries we will want to support
+ * things like architect* to also return architecture and architects instead of just the plain
+ * architect, so we create wildcard tokens to support those features
+ */
 use core_timing::timed;
 
 use crate::posting::PostingList;
