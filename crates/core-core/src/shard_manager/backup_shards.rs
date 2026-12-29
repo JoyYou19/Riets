@@ -13,6 +13,7 @@ use core_index::document::all_fields::AllFields;
 use core_protocol::errors::CorelamoError;
 use core_query::dictionary::DATABASE_FILE_NAME;
 use core_timing::timed;
+use slog::{error, info};
 
 use crate::DatabaseOptions;
 use crate::graph_journal::GraphJournal;
@@ -400,18 +401,34 @@ impl ShardManager {
                 if this.try_start_backup().is_err() {
                     continue;
                 }
-                let ok = if is_full {
-                    this.backup_full("System".to_owned()).await.is_ok()
+                let backup_result = if is_full {
+                    this.backup_full("System".to_owned()).await.map(drop)
                 } else {
                     match this.backup_incremental("System".to_owned()).await {
-                        Ok(_) => true,
+                        Ok(_) => Ok(()),
                         // no base backup, or store compaction ran since: take a full one instead
-                        Err(_) => this.backup_full("System".to_owned()).await.is_ok(),
+                        Err(incremental_error) => {
+                            info!(slog_scope::logger(), "incremental backup not possible, taking a full one";
+                                "database" => %this.root.display(), "reason" => %incremental_error);
+                            this.backup_full("System".to_owned()).await.map(drop)
+                        }
                     }
                 };
-                this.finish_backup(ok);
-                let lifetime = this.options.read().backup_lifetime;
-                drop(this.delete_backups_old(lifetime).await);
+
+                match &backup_result {
+                    Ok(()) => {
+                        let lifetime = this.options.read().backup_lifetime;
+                        if let Err(cleanup_error) = this.delete_backups_old(lifetime).await {
+                                    error!(slog_scope::logger(), "deleting old backups failed";
+                                    "database" => %this.root.display(), "error" => %cleanup_error);
+                        }
+                    }
+                    Err(backup_error) => {
+                                error!(slog_scope::logger(), "scheduled backup failed, old backups are kept";
+                                "database" => %this.root.display(), "error" => %backup_error);
+                    }
+                }
+                this.finish_backup(backup_result.is_ok());
             }
         });
     }
@@ -442,10 +459,45 @@ fn expired_chains(backups: &[BackupManifest], cutoff_ms: u64) -> Vec<String> {
             .or_insert(0);
         *newest = (*newest).max(backup.created_at);
     }
+    let newest_chain_start = newest_in_chain
+        .iter()
+        .max_by_key(|&(_, &newest)| newest)
+        .map(|(&chain_start, _)| chain_start);
 
     newest_in_chain
         .into_iter()
-        .filter(|&(_, newest)| newest < cutoff_ms)
+        .filter(|&(chain_start, newest)| {
+            newest < cutoff_ms && Some(chain_start) != newest_chain_start
+        })
         .map(|(chain_start, _)| chain_start.to_owned())
         .collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full_backup(backup_id: &str, created_at: u64) -> BackupManifest {
+        BackupManifest {
+            backup_id: backup_id.to_owned(),
+            created_at,
+            backup_type: BackupType::Full,
+            start_offset: 0,
+            document_count: 0,
+            record_count: 0,
+            parent_backup_id: None,
+            last_backup_segment: 0,
+            last_backup_offset: 0,
+        }
+    }
+
+    #[test]
+    fn the_newest_chain_is_kept_when_all_are_expired() {
+        let backups = [full_backup("older", 100), full_backup("newer", 200)];
+        assert_eq!(expired_chains(&backups, 1_000), vec!["older".to_owned()]);
+    }
+
+    #[test]
+    fn a_single_expired_backup_is_kept() {
+        assert!(expired_chains(&[full_backup("only", 100)], 1_000).is_empty());
+    }
 }

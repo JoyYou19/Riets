@@ -14,7 +14,23 @@ pub enum WildcardToken {
     One,
     OneOf(Vec<char>),
 }
-
+impl WildcardToken{
+    fn matched_length(&self, rest: &[char]) -> Option<usize> {
+        match self {
+            Self::Any => None, // handled in `matches`
+            Self::Literal(literal) => {
+                let length = literal.chars().count();
+                let window = rest.get(..length)?;
+                window.iter().copied().eq(literal.chars()).then_some(length)
+            }
+            Self::One => rest.first().map(|_| 1),
+            Self::OneOf(allowed) => rest
+                .first()
+                .filter(|character| allowed.contains(character))
+                .map(|_| 1),
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WildcardPattern {
     tokens: Vec<WildcardToken>,
@@ -89,37 +105,45 @@ impl WildcardPattern {
     #[timed(search)]
     #[must_use]
     pub fn matches(&self, word: &str) -> bool {
-        let chars: Vec<char> = word.chars().collect();
-        self.matches_from(0, 0, &chars)
-    }
+        let characters: Vec<char> = word.chars().collect();
+        let mut token_index = 0;
+        let mut character_index = 0;
+        // the token after the last `*`, and where that `*` currently ends
+        let mut last_star: Option<(usize, usize)> = None;
 
-    fn matches_from(&self, token_i: usize, char_i: usize, chars: &[char]) -> bool {
-        let Some(token) = self.tokens.get(token_i) else {
-            return char_i == chars.len();
-        };
-        let rest = chars.get(char_i..).unwrap_or_default();
+        loop {
+            match self.tokens.get(token_index) {
+                Some(WildcardToken::Any) => {
+                    token_index += 1;
+                    last_star = Some((token_index, character_index));
+                    continue;
+                }
+                Some(token) => {
+                    let rest = characters.get(character_index..).unwrap_or_default();
+                    if let Some(length) = token.matched_length(rest) {
+                        token_index += 1;
+                        character_index += length;
+                        continue;
+                    }
+                }
+                None if character_index == characters.len() => return true,
+                None => {}
+            }
 
-        match token {
-            WildcardToken::Literal(lit) => {
-                let len = lit.chars().count();
-                let Some(window) = rest.get(..len) else {
-                    return false;
-                };
-                window.iter().copied().eq(lit.chars())
-                    && self.matches_from(token_i + 1, char_i + len, chars)
+            // mismatch: the last `*` takes one more character, then try again
+            let Some((token_after_star, star_end)) = last_star else {
+                return false;
+            };
+            if star_end >= characters.len() {
+                return false;
             }
-            WildcardToken::Any => {
-                (char_i..=chars.len()).any(|next_i| self.matches_from(token_i + 1, next_i, chars))
-            }
-            WildcardToken::One => {
-                !rest.is_empty() && self.matches_from(token_i + 1, char_i + 1, chars)
-            }
-            WildcardToken::OneOf(set) => {
-                rest.first().is_some_and(|ch| set.contains(ch))
-                    && self.matches_from(token_i + 1, char_i + 1, chars)
-            }
+            last_star = Some((token_after_star, star_end + 1));
+            token_index = token_after_star;
+            character_index = star_end + 1;
         }
     }
+
+    
 }
 /// The postings of the `MAX_PATTERN_TERMS` terms in the most documents, as one list.
 /// Ties are broken by term so the result doesn't depend on map order.
