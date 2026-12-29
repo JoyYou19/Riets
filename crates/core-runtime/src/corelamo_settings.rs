@@ -27,6 +27,7 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("embedding-batch-size", "64"),
     ("embedding-max-tokens", "512"),
     ("embedding-max-chars", "4096"),
+    ("trusted-proxies", ""),
 ];
 
 pub(crate) const HELP: &str = "\
@@ -69,7 +70,12 @@ OPTIONS:
     --embedding-model <id>
                           (bge-m3, mxbai-embed-large-v1, multilingual-e5-large)
                           [default: bge-m3]
-
+    --reset-password <random|interactive>
+                          Set a new password for the superuser, give it back the
+                          admin role, and exit. Stop the server first.
+    --trusted-proxies <ip,ip>
+                          Proxies whose X-Forwarded-For header is trusted for the
+                          login limit [default: none]
     NOTE: config file takes priority over CLI args if it exists (unless --overwrite_config true)
 
     -h, --h, -help, --help            Print this help message and exit
@@ -122,7 +128,18 @@ pub(crate) fn parse_args() -> Result<HashMap<String, String>, String> {
             overrides.insert(key.to_owned(), val);
             continue;
         }
-
+        if key == "reset-password" {
+            let mode = args.next().ok_or_else(|| {
+                "--reset-password requires a value (random/interactive)".to_owned()
+            })?;
+            if mode != "random" && mode != "interactive" {
+                return Err(format!(
+                    "--reset-password must be 'random' or 'interactive', got '{mode}'"
+                ));
+            }
+            overrides.insert(key.to_owned(), mode);
+            continue;
+        }
         if !keys.contains(&key) {
             return Err(format!("unknown argument: --{key}"));
         }

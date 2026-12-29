@@ -142,17 +142,17 @@ impl GraphJournal {
     /// Removes every explicit edge for good. Call it while holding the graph's write lock,
     /// then replace the graph with an empty one.
     ///
-    /// `Clear` is written first, so a crash halfway still starts with an empty graph: the
-    /// snapshot may survive the crash, but the `Clear` after it in the WAL empties it again.
+    /// An empty snapshot replaces the old one in a single durable step, so a crash leaves either
+    /// the old graph or an empty one.
     pub fn clear(&self) -> io::Result<()> {
         let _snapshot_guard = self.snapshot_lock.lock();
         self.wal.append(&GraphRecord::Clear.encode())?;
-        match fs::remove_file(self.snapshot_path()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        self.wal.reset()?;
+        let closed_segment = self.wal.rotate()?;
+        write_snapshot_file(
+            &self.snapshot_path(),
+            &encode_snapshot(&GraphStore::new(), closed_segment),
+        )?;
+        self.wal.remove_through(closed_segment)?;
         self.records_since_snapshot.store(0, Ordering::Relaxed);
         Ok(())
     }

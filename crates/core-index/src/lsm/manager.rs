@@ -374,6 +374,9 @@ impl LsmIndex {
         std::fs::create_dir_all(&root)?;
 
         let segment_paths = manifest::read_manifest(&root)?;
+        if !manifest::manifest_path(&root).exists() {
+            manifest::compact_manifest(&root, &[])?;
+        }
         let removed_leftovers = manifest::remove_leftovers(&root, &segment_paths)?;
         let mut next_doc_id = 0;
         let mut segment_handles = Vec::new();
@@ -668,8 +671,8 @@ impl LsmIndex {
         };
         let outcome = written.and_then(|disk| self.install_flushed(&pending, disk));
         if let Err(e) = &outcome {
-            self.keep_in_memory(&pending)?;
             self.flush_queue.fail(e);
+            self.keep_in_memory(&pending)?;
         }
         drop_flushed_generations(pending.generations);
         outcome

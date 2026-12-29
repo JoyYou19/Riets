@@ -9,7 +9,7 @@ use core_core::shard_manager::ShardManager;
 use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::{timeout::TimeoutLayer, trace::TraceLayer};
 
-use core_auth::{AuthService, MIN_PASSWORD_LEN, SUPERUSER, UserDatabase};
+use core_auth::{AuthService, MIN_PASSWORD_LEN, SUPERUSER, UserDatabase, generate_password};
 use core_index::{
     analyzer::text_analyzer::Analyzer,
     lsm::{LsmIndex, config::IndexRuntimeConfig},
@@ -37,6 +37,7 @@ use tokio::{
 use crate::{
     database_helpers::{normalize_db_name, sweep_trash},
     database_manager::{Databases, DbSlot, SlotState},
+    middleware::run_to_completion,
 };
 
 mod corelamo_settings;
@@ -164,6 +165,39 @@ async fn announce_superuser(auth: &mut AuthService, password: &str, log: &slog::
         Err(e) => eprintln!("error: password prompt failed: {e}; the printed password stays valid"),
     }
 }
+fn open_users(root_path: &Path) -> io::Result<UserDatabase<BinaryDocumentStore>> {
+    let users_directory = root_path.join("users");
+    std::fs::create_dir_all(&users_directory)?;
+    // 10 MB cache for users
+    let store = BinaryDocumentStore::open(&users_directory.join("documents"), 10)?;
+    let index = LsmIndex::new(IndexRuntimeConfig::default().flush_threshold);
+    UserDatabase::new(store, index, Analyzer::default())
+}
+
+/// `--reset-password`: the way back in when nobody can log in as an admin.
+#[allow(
+    clippy::print_stderr,
+    reason = "the operator reads the result on the terminal"
+)]
+fn reset_superuser_password(root_path: &Path, mode: &str, log: &slog::Logger) -> io::Result<()> {
+    let password = if mode == "interactive" {
+        prompt_new_password()?
+    } else {
+        generate_password().map_err(|error| io::Error::other(error.to_string()))?
+    };
+    let (mut auth, _) = AuthService::bootstrap(open_users(root_path)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    auth.set_initial_password(&password)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+
+    if mode == "interactive" {
+        eprintln!("Password for '{SUPERUSER}' updated.");
+    } else {
+        print_password(&password);
+    }
+    warn!(log, "superuser password reset from the command line"; "user" => SUPERUSER);
+    Ok(())
+}
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) databases: Arc<Databases>,
@@ -189,6 +223,12 @@ impl AppState {
         db_name: &str,
     ) -> Result<(Arc<ShardManager>, OwnedRwLockWriteGuard<()>), CorelamoError> {
         let slot = self.databases.get(db_name)?;
+        // waiting for the lock would also hold up every new search until the backup ends
+        if slot.manager()?.backup_running() {
+            return Err(CorelamoError::Busy(format!(
+                "a backup of '{db_name}' is running; try again when it has finished"
+            )));
+        }
         let gate = slot.write().await;
         Ok((slot.manager()?, gate))
     }
@@ -335,6 +375,9 @@ async fn run() -> io::Result<()> {
     let _root_lock = lock_root(&root_path).inspect_err(|e| {
         error!(log, "cannot start: data directory is in use"; "error" => %e);
     })?;
+    if let Some(mode) = cli_overrides.get("reset-password") {
+        return reset_superuser_password(&root_path, mode, &log);
+    }
 
     let name = corelamo_settings::get(&settings, "name");
     let host = corelamo_settings::get(&settings, "host");
@@ -408,16 +451,7 @@ async fn run() -> io::Result<()> {
     for (folder, reason) in &loaded_databases.not_loaded {
         error!(log, "database folder not loaded"; "folder" => %folder.display(), "reason" => %reason);
     }
-    let users_dir = root_path.join("users");
-    std::fs::create_dir_all(&users_dir)?;
-    let store_root = users_dir.join("documents");
-    //INFO:                                      10MB cache for users
-    let store = BinaryDocumentStore::open(&store_root, 10)?;
-    let index_cfg = IndexRuntimeConfig::default();
-    let index = LsmIndex::new(index_cfg.flush_threshold); // match the movies construction exactly
-    let analyzer = Analyzer::default(); // or however movies builds it
-
-    let user_db = UserDatabase::new(store, index, analyzer)?;
+    let user_db = open_users(&root_path)?;
     let auth = match AuthService::bootstrap(user_db) {
         Ok((mut auth, created)) => {
             if let Some(password) = created {
@@ -440,34 +474,36 @@ async fn run() -> io::Result<()> {
 
     //this clone is ok since it just += 1 for Arc
     let state_for_shutdown = state.clone();
-
+    let trusted_proxies = corelamo_settings::get(&settings, "trusted-proxies")
+        .split(',')
+        .map(str::trim)
+        .filter(|address| !address.is_empty())
+        .map(|address| {
+            address.parse::<std::net::IpAddr>().map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("invalid trusted-proxies address '{address}': {error}"),
+                )
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
     //login
     let public_routes = Router::new()
         .route("/api/login", post(handlers::login_handler))
         // anyone can reach these without an account, and a login is only a name and a password
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(from_fn_with_state(
-            middleware::new_login_limiter(),
+            middleware::LoginLimits {
+                limiter: middleware::new_login_limiter(),
+                trusted_proxies: Arc::new(trusted_proxies),
+            },
             middleware::login_rate_limit_middleware,
         ));
     //pec login
-    //god forbid someone breaks this
-    let protected_routes = Router::new()
-        .route(
-            "/api/databases/{db_name}/search",
-            post(handlers::search_handler),
-        )
+    let write_routes = Router::new()
         .route(
             "/api/databases/{db_name}/insert",
             post(handlers::insert_handler),
-        )
-        .route(
-            "/api/databases/{db_name}/lookup",
-            post(handlers::lookup_handler),
-        )
-        .route(
-            "/api/databases/{db_name}/retrieve",
-            post(handlers::retrieve_handler),
         )
         .route(
             "/api/databases/{db_name}/replace",
@@ -486,16 +522,16 @@ async fn run() -> io::Result<()> {
             delete(handlers::delete_document_handler),
         )
         .route(
-            "/api/databases/{db_name}/analyze",
-            post(handlers::analyze_handler),
+            "/api/databases/{db_name}/set-dictionary",
+            post(handlers::set_dictionary_handler),
         )
         .route(
-            "/api/databases/{db_name}/did-you-mean",
-            post(handlers::did_you_mean_handler),
+            "/api/databases/{db_name}/reload-dictionary",
+            post(handlers::reset_dictionary_handler),
         )
         .route(
-            "/api/databases/{db_name}/get-logs",
-            get(handlers::get_logs_handler),
+            "/api/databases/{db_name}/set-config",
+            post(handlers::set_config_handler),
         )
         .route(
             "/api/databases/{db_name}/clear-logs",
@@ -526,12 +562,6 @@ async fn run() -> io::Result<()> {
             "/api/databases/{db_name}/stop-database",
             post(handlers::stop_database_handler),
         )
-        .route("/api/list-databases", get(handlers::list_databases_handler))
-        .route("/api/list-models", get(handlers::list_models_handler))
-        .route(
-            "/api/databases/{db_name}/status",
-            get(handlers::stats_handler),
-        )
         .route(
             "/api/databases/{db_name}/reindex",
             post(handlers::reindex_handler),
@@ -541,12 +571,74 @@ async fn run() -> io::Result<()> {
             post(handlers::abort_reindex_handler),
         )
         .route(
-            "/api/databases/{db_name}/get-policy",
-            get(handlers::get_policy_handler),
+            "/api/databases/{db_name}/repair-database",
+            post(handlers::repair_database_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/link",
+            post(handlers::link_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/unlink",
+            post(handlers::unlink_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/restart-database",
+            post(handlers::restart_database_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/restore-backup/{backup_id}",
+            post(handlers::backup_restore_handler),
         )
         .route(
             "/api/databases/{db_name}/set-policy",
             post(handlers::set_policy_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/graph/verify",
+            post(handlers::graph_verify_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/delete-backup/{backup_id}",
+            delete(handlers::backup_delete_handler),
+        )
+        .layer(axum::middleware::from_fn(run_to_completion));
+    //god forbid someone breaks this
+
+    let protected_routes = Router::new()
+        .route(
+            "/api/databases/{db_name}/search",
+            post(handlers::search_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/lookup",
+            post(handlers::lookup_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/retrieve",
+            post(handlers::retrieve_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/analyze",
+            post(handlers::analyze_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/did-you-mean",
+            post(handlers::did_you_mean_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/get-logs",
+            get(handlers::get_logs_handler),
+        )
+        .route("/api/list-databases", get(handlers::list_databases_handler))
+        .route("/api/list-models", get(handlers::list_models_handler))
+        .route(
+            "/api/databases/{db_name}/status",
+            get(handlers::stats_handler),
+        )
+        .route(
+            "/api/databases/{db_name}/get-policy",
+            get(handlers::get_policy_handler),
         )
         .route(
             "/api/databases/{db_name}/info-words",
@@ -576,32 +668,12 @@ async fn run() -> io::Result<()> {
             get(handlers::get_dictionary_handler),
         )
         .route(
-            "/api/databases/{db_name}/set-dictionary",
-            post(handlers::set_dictionary_handler),
-        )
-        .route(
-            "/api/databases/{db_name}/reload-dictionary",
-            post(handlers::reset_dictionary_handler),
-        )
-        .route(
-            "/api/databases/{db_name}/set-config",
-            post(handlers::set_config_handler),
-        )
-        .route(
             "/api/databases/{db_name}/all-fields",
             get(handlers::get_all_fields_handler),
         )
         .route(
-            "/api/databases/{db_name}/restart-database",
-            post(handlers::restart_database_handler),
-        )
-        .route(
             "/api/databases/{db_name}/backup",
             post(handlers::backup_handler),
-        )
-        .route(
-            "/api/databases/{db_name}/delete-backup/{backup_id}",
-            delete(handlers::backup_delete_handler),
         )
         .route(
             "/api/databases/{db_name}/backup/incremental",
@@ -610,10 +682,6 @@ async fn run() -> io::Result<()> {
         .route(
             "/api/databases/{db_name}/list-backups",
             get(handlers::list_backups_handler),
-        )
-        .route(
-            "/api/databases/{db_name}/restore-backup/{backup_id}",
-            post(handlers::backup_restore_handler),
         )
         .route("/api/timings", post(handlers::timings_handler))
         .route("/api/metrics", get(handlers::prometheus_metrics_handler))
@@ -624,14 +692,6 @@ async fn run() -> io::Result<()> {
         .route(
             "/api/databases/{db_name}/aggregate",
             post(handlers::aggregate_handler),
-        )
-        .route(
-            "/api/databases/{db_name}/graph/link",
-            post(handlers::link_handler),
-        )
-        .route(
-            "/api/databases/{db_name}/graph/unlink",
-            post(handlers::unlink_handler),
         )
         .route(
             "/api/databases/{db_name}/graph/edges",
@@ -646,17 +706,11 @@ async fn run() -> io::Result<()> {
             post(handlers::graph_shortest_path_handler),
         )
         .route(
-            "/api/databases/{db_name}/graph/verify",
-            post(handlers::graph_verify_handler),
-        )
-        .route(
             "/api/databases/{db_name}/check-database",
             get(handlers::check_database_handler),
         )
-        .route(
-            "/api/databases/{db_name}/repair-database",
-            post(handlers::repair_database_handler),
-        );
+        .merge(write_routes);
+
     let protected_routes = if enable_auth {
         protected_routes.layer(from_fn_with_state(
             state.clone(),

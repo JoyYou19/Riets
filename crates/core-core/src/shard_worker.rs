@@ -28,7 +28,7 @@ use core_storage::binary_store::{CompletedSegmentCompaction, ExternalId, Segment
 use core_storage::document_projections::{id_path_to_strip, project_document};
 use core_storage::document_store::StoredDocument;
 use core_timing::timed;
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use indexmap::IndexMap;
 use tokio::sync::oneshot;
 
@@ -1072,9 +1072,20 @@ impl ShardHandle {
         &self,
         make: impl FnOnce(oneshot::Sender<T>) -> ShardCmd,
     ) -> Result<T, CorelamoError> {
-        let (rtx, rrx) = oneshot::channel();
-        self.tx.send(make(rtx)).map_err(|_send| self.dead())?;
-        rrx.await.map_err(|_send| self.dead())
+        let (reply_sender, reply_receiver) = oneshot::channel();
+        let mut command = make(reply_sender);
+        // a blocking send would hold a server thread while the queue is full
+        loop {
+            match self.tx.try_send(command) {
+                Ok(()) => break,
+                Err(TrySendError::Full(returned)) => {
+                    command = returned;
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(TrySendError::Disconnected(_)) => return Err(self.dead()),
+            }
+        }
+        reply_receiver.await.map_err(|_closed| self.dead())
     }
 
     #[timed(inserting)]
@@ -1259,10 +1270,10 @@ impl ShardHandle {
     }
 }
 
-struct AliveGuard(Arc<AtomicBool>);
+struct AliveGuard(Arc<SharedShardState>);
 impl Drop for AliveGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.is_running.store(false, Ordering::Release);
     }
 }
 type Response = Result<
@@ -1289,7 +1300,7 @@ pub fn spawn(mut shard: ShardDb, queue_depth: usize, bootable: bool) -> Response
     let join = thread::Builder::new()
         .name(format!("shard-{id}"))
         .spawn(move || {
-            let _guard = AliveGuard(alive_worker);
+            let _guard = AliveGuard(Arc::clone(&shared_worker));
 
             let started = if bootable { shard.start() } else { Ok(()) };
 

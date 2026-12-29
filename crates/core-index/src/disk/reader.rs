@@ -183,7 +183,7 @@ impl DiskSegment {
         let this = self;
         self.dictionary.fields().flat_map(move |(xpath, dict)| {
             dict.entries().into_iter().filter_map(move |(term, meta)| {
-                let bytes = this.term_bytes(meta)?;
+                let bytes = this.term_bytes(meta).unwrap_or_default();
                 Some((TermKey::new(term, xpath), MergeSource::Disk { bytes, meta }))
             })
         })
@@ -236,7 +236,8 @@ fn read_posting_list_into(bytes: &[u8], meta: TermMeta, out: &mut Vec<Posting>) 
     let mut position_at = 0usize;
     let mut offset_at = 0usize;
 
-    out.reserve(meta.doc_freq as usize);
+    out.reserve((meta.doc_freq as usize).min(offsets.len()));
+
 
     for index in 0..block_count {
         let entry = SkipEntry::read_at(skip_table, index)?;
@@ -255,7 +256,7 @@ fn read_posting_list_into(bytes: &[u8], meta: TermMeta, out: &mut Vec<Posting>) 
         {
             let tf = term_freq as usize;
 
-            let mut doc_positions = Positions::with_capacity(tf);
+            let mut doc_positions = Positions::with_capacity(tf.min(positions.len()));
             let mut last_position = 0u32;
             for _ in 0..tf {
                 last_position += read_var_u32(positions, &mut position_at)?;
@@ -269,7 +270,7 @@ fn read_posting_list_into(bytes: &[u8], meta: TermMeta, out: &mut Vec<Posting>) 
 
             let mut doc_offsets = Offsets::new();
             if present {
-                doc_offsets.reserve(tf);
+                doc_offsets.reserve(tf.min(offsets.len()));
                 for _ in 0..tf {
                     let start_at = read_var_u32(offsets, &mut offset_at)?;
                     let len = read_var_u32(offsets, &mut offset_at)?;

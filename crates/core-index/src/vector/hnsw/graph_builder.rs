@@ -356,9 +356,16 @@ impl GraphUnderConstruction {
                 candidates.retain(|candidate| candidate.node != node);
 
                 select_diverse_neighbours(vectors, &candidates, self.max_links_upper, &mut chosen);
-                // Nobody links to `node` on this level yet, so its list cannot have changed.
-                if let Some(list) = self.list(node, level) {
-                    lock(list).clone_from(&chosen);
+                // another thread may already have linked to `node` here: keep those links
+                if let Some(slot) = self.list(node, level) {
+                    let mut list = lock(slot);
+                    let earlier_links = std::mem::take(&mut *list);
+                    list.clone_from(&chosen);
+                    for linked in earlier_links {
+                        if list.len() < self.max_links_at(level) && !list.contains(&linked) {
+                            list.push(linked);
+                        }
+                    }
                 }
                 for &neighbour in &chosen {
                     self.link_back(vectors, neighbour, node, level);

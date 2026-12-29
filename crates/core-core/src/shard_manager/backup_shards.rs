@@ -49,6 +49,10 @@ impl ShardManager {
     pub fn finish_backup(&self, ok: bool) {
         self.db_stats.finish_backup(ok);
     }
+    #[must_use]
+    pub fn backup_running(&self) -> bool {
+        self.db_stats.backup_progress().is_running()
+    }
 
     #[timed(backup)]
     pub async fn backup_full(&self, user: String) -> Result<Vec<BackupManifest>, CorelamoError> {
@@ -419,12 +423,12 @@ impl ShardManager {
                     Ok(()) => {
                         let lifetime = this.options.read().backup_lifetime;
                         if let Err(cleanup_error) = this.delete_backups_old(lifetime).await {
-                                    error!(slog_scope::logger(), "deleting old backups failed";
+                            error!(slog_scope::logger(), "deleting old backups failed";
                                     "database" => %this.root.display(), "error" => %cleanup_error);
                         }
                     }
                     Err(backup_error) => {
-                                error!(slog_scope::logger(), "scheduled backup failed, old backups are kept";
+                        error!(slog_scope::logger(), "scheduled backup failed, old backups are kept";
                                 "database" => %this.root.display(), "error" => %backup_error);
                     }
                 }

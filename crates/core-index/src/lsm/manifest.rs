@@ -59,7 +59,18 @@ pub(super) fn remove_leftovers(root: &Path, live: &[PathBuf]) -> io::Result<Vec<
 pub(super) fn read_manifest(root: &Path) -> io::Result<Vec<PathBuf>> {
     let path = manifest_path(root);
     if !path.exists() {
-        return Ok(Vec::new());
+        let segment_files = segment_files_in(root);
+        if segment_files.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is missing but {} segment files exist; repair the database",
+                path.display(),
+                segment_files.len()
+            ),
+        ));
     }
 
     let text = fs::read_to_string(&path)?;
@@ -125,4 +136,22 @@ pub(super) fn append_segment(root: &Path, segment: &Path) -> io::Result<()> {
     file.sync_data()?;
     // Persists both the new segment's and (first time) the manifest's directory entry.
     File::open(root)?.sync_all()
+}
+pub(super) fn segment_files_in(index_root: &Path) -> Vec<PathBuf> {
+    fs::read_dir(index_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("segment-")
+                        && Path::new(name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("idx"))
+                })
+        })
+        .collect()
 }

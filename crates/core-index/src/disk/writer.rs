@@ -270,6 +270,14 @@ impl BlockWriter {
                     }
                 }
             }
+            // a damaged block looks like the end of the list: writing on would lose the rest of it
+            for cursor in &mut cursors {
+                if let TermCursor::Block(block_cursor) = cursor
+                    && let Some(error) = block_cursor.take_damage()
+                {
+                    return Err(error);
+                }
+            }
         }
 
         self.flush_block()?;
