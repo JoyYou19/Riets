@@ -376,7 +376,14 @@ export default function DBPolicy({ db_policy, db }: Props) {
                           <option key="markdown" value="markdown">Markdown strip</option>
                           <option key="pattern" value="pattern">Pattern replace</option>
                         </select>
-                        <Button variant="secondary" className="shrink-0" disabled={selectedCharFilter[name]===undefined} onClick={() =>{ update((draft) => { if(selectedCharFilter[name]!==undefined) draft.analyzers[name].char_filters?.push(selectedCharFilter[name]); })}}>Add</Button>
+                        <Button variant="secondary" className="shrink-0" disabled={selectedCharFilter[name]===undefined} onClick={() => {
+                          const selected = selectedCharFilter[name];
+                          if (selected === undefined) return;
+                          update((draft) => {
+                            // a new analyzer has no char_filters yet; the clone keeps two added filters independent
+                            (draft.analyzers[name].char_filters ??= []).push(structuredClone(selected));
+                          });
+                        }}>Add</Button>
                       </div>
                     </label>
                     <div className="flex flex-col items-start gap-1">
@@ -385,7 +392,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                           case "html_strip":
                             return (
                               <div key={i} className="panel w-full p-2">
-                                <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
+                                <button type="button" className="hover:line-through" onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   HTML strip
                                 </button>
                               </div>
@@ -393,7 +400,7 @@ export default function DBPolicy({ db_policy, db }: Props) {
                           case "markdown_strip":
                             return (
                               <div key={i} className="panel w-full p-2">
-                                <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
+                                <button type="button" className="hover:line-through" onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   Markdown strip
                                 </button>
                               </div>
@@ -401,35 +408,38 @@ export default function DBPolicy({ db_policy, db }: Props) {
                           case "pattern_replace":
                             return (
                               <div key={i} className="panel flex w-full flex-col items-start gap-1 p-2">
-                                <button className="hover:line-through" key={i} onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
+                                <button type="button" className="hover:line-through" onClick={()=>{update((draft) => { draft.analyzers[name].char_filters?.splice(i, 1); })}}>
                                   Pattern replace
                                 </button>
                                 <div className="w-full space-y-2 pl-2">
-                                    <label className="field-row">
-                                      <span>Pattern</span>
-                                      <input className="control w-36"
-                                      onChange={(e)=>{
-                                        const value= e.currentTarget.value;
-                                        if (!("pattern_replace" in filter)) return null;
-                                        const pattern_replace:CharFilter={ pattern_replace: {
-                                                pattern:value,
-                                                replacement:filter.pattern_replace.replacement
-                                              }
-                                            };
+                                  <label className="field-row">
+                                    <span>Pattern</span>
+                                    <input
+                                      className="control w-36"
+                                      value={"pattern_replace" in filter ? filter.pattern_replace.pattern : ""}
+                                      onChange={(e) => {
+                                        const value = e.currentTarget.value;
                                         update((draft) => {
-                                          const filters = draft.analyzers[name].char_filters;
-                                          if (!filters) return;
-
-                                          filters[i] = pattern_replace;
+                                          const target = draft.analyzers[name].char_filters?.[i];
+                                          if (target && "pattern_replace" in target) target.pattern_replace.pattern = value;
                                         });
                                       }}
                                     />
-                                    </label>
-                                  
-                                    <label className="field-row">
-                                      <span>Replacement</span>
-                                      <input className="control w-36"/>
-                                    </label>
+                                  </label>
+                                  <label className="field-row">
+                                    <span>Replacement</span>
+                                    <input
+                                      className="control w-36"
+                                      value={"pattern_replace" in filter ? filter.pattern_replace.replacement : ""}
+                                      onChange={(e) => {
+                                        const value = e.currentTarget.value;
+                                        update((draft) => {
+                                          const target = draft.analyzers[name].char_filters?.[i];
+                                          if (target && "pattern_replace" in target) target.pattern_replace.replacement = value;
+                                        });
+                                      }}
+                                    />
+                                  </label>
                                 </div>
                               </div>
                             )

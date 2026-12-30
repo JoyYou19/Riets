@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  analyze,
   deleteDocuments,
+  infoWords,
   insertDocument,
   lookupDocuments,
   partialReplace,
@@ -8,7 +10,7 @@ import {
   retrieveDocuments,
   upsertDocument,
 } from "../api/documents";
-import type { LookupRequest } from "../types/document";
+import type { AnalyzeRequest, InfoWordsRequest, LookupRequest } from "../types/document";
 import { keys } from "./queryKeys";
 
 function useDocumentMutation<TReq, TRes>(
@@ -45,3 +47,19 @@ export const useLookupDocuments = (db: string, req: LookupRequest) =>
     select: (res) => res.data,
     enabled: !!db && req.ids.length > 0,
   });
+
+export function useInfoWords(db:string, req:InfoWordsRequest){
+  useQuery({
+    queryKey: keys.infoWords(db, req),
+    queryFn: ({ signal }) => infoWords(db, req, signal),
+    select: (res) => res.data,
+  });
+}
+
+export function useAnalyze(db:string, req:AnalyzeRequest){
+  useQuery({
+    queryKey: keys.analyze(db, req),
+    queryFn: ({ signal }) => analyze(db, req, signal),
+    select: (res) => res.data,
+  });
+}

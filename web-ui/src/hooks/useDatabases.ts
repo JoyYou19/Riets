@@ -16,7 +16,8 @@ import {
   setDatabaseDict,
   reloadDatabaseDict,
   checkDatabase,
-  repairDatabase
+  repairDatabase,
+  DatabaseDiskUsage
 } from "../api/databases";
 import type { DatabaseDictionary, DatabaseConfig, DatabaseStatusResponse, ListDatabasesResponse, Policy } from "../types/database";
 import { keys } from "./queryKeys";
@@ -165,6 +166,14 @@ export const useDatabaseStatus = (name: string, forcePoll?: boolean) => {
     select: (res) => res.data,
     enabled: !!name && database?.running === true,
     refetchInterval: (query) => (forcePoll || hasBackgroundWork(query.state.data) ? 500 : false),
+  });
+};
+
+export const useDiskUsage = (name: string ) => {
+  return useQuery({
+    queryKey: keys.databaseDiskUsage(name),
+    queryFn: ({ signal }) => DatabaseDiskUsage(name, signal),
+    select: (res) => res.data,
   });
 };
 
