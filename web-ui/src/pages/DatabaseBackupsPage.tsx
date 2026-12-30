@@ -124,35 +124,35 @@ export default function DatabaseBackupsPage() {
       ) : backups.length === 0 ? (
         <EmptyState title="No backups yet">Make a full backup to be able to restore this database later.</EmptyState>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-          <table className="w-full text-sm">
-            <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
+        <div className="table-box">
+          <table className="data-table">
+            <thead>
               <tr>
-                <th className="px-4 py-2 font-medium">Type</th>
-                <th className="px-4 py-2 font-medium">Created</th>
-                <th className="px-4 py-2 font-medium">Backup</th>
-                <th className="px-4 py-2 text-right font-medium">Documents</th>
-                <th className="px-4 py-2 text-right font-medium">Records</th>
-                <th className="px-4 py-2">
+                <th>Type</th>
+                <th>Created</th>
+                <th>Backup</th>
+                <th className="text-right">Documents</th>
+                <th className="text-right">Records</th>
+                <th>
                   <span className="sr-only">Actions</span>
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-line-soft">
+            <tbody>
               {backups.map((b) => {
                 const created = toDate(b.created_at);
                 return (
                   <tr key={b.backup_id} className="hover:bg-hover">
-                    <td className="px-4 py-2.5">
+                    <td>
                       <Badge tone={b.backup_type === "Full" ? "blue" : "gray"}>{b.backup_type}</Badge>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5">
+                    <td className="whitespace-nowrap">
                       <span title={created.toLocaleString()}>
                         {created.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
                         <span className="ml-2 text-xs text-faint">{formatAgo(created)}</span>
                       </span>
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td>
                       <div className="whitespace-nowrap font-mono text-xs text-fg-soft">{b.backup_id}</div>
                       {b.parent_backup_id && (
                         <div className="whitespace-nowrap font-mono text-[11px] text-faint" title="This backup only stores changes since:">
@@ -160,9 +160,9 @@ export default function DatabaseBackupsPage() {
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-fg-soft">{formatNumber(b.document_count)}</td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-muted">{formatNumber(b.record_count)}</td>
-                    <td className="px-4 py-2.5">
+                    <td className="text-right tabular-nums text-fg-soft">{formatNumber(b.document_count)}</td>
+                    <td className="text-right tabular-nums text-muted">{formatNumber(b.record_count)}</td>
+                    <td>
                       <div className="flex justify-end gap-1">
                         <Button
                           size="sm"

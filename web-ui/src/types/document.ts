@@ -1,5 +1,5 @@
 //todo did-you-mean
-import type { ApiResponse, DefaultResponse } from "./api"
+import type { ApiResponse } from "./api"
 
 export interface Results{
     index: number,
@@ -76,10 +76,10 @@ export type InfoWordsResponse=ApiResponse<{
 }>;
 
 export interface AnalyzeRequest{
-    options:{
-        full:boolean
+    options?:{
+        full?:boolean
     },
-   docs: Record<string, unknown>[] 
+   docs: Record<string, unknown> | Record<string, unknown>[] 
 }
 
 export interface Token{
@@ -98,10 +98,24 @@ export interface TextAnalysis{
 
 export interface ExactAnalysis{
     marker?:string,
-    tokens: Token[],
+    tokens: string[],
     value: string
 }
 
-export interface AnalyzeResponse extends DefaultResponse{
-    data:Record<string, TextAnalysis|TextAnalysis[]|ExactAnalysis|ExactAnalysis[]|unknown>[]
+export type AnalyzeValue =
+    | string
+    | number
+    | boolean
+    | null
+    | TextAnalysis
+    | ExactAnalysis
+    | AnalyzeValue[]
+    | AnalyzeDocument;
+
+export interface AnalyzeDocument {
+    [field: string]: AnalyzeValue;
 }
+
+export type AnalyzeResponse = ApiResponse<
+    AnalyzeDocument | AnalyzeDocument[]
+>;

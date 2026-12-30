@@ -91,7 +91,7 @@ export default function CorelamoConfigPage() {
   const settings = useServerSettings();
 
   return (
-    <div className="px-4 py-6 sm:px-8">
+    <div className="page">
       <PageHeader title="Configuration" description="Settings of this server. Changes apply after a restart." />
       {settings.isPending ? (
         <Loading />
@@ -172,7 +172,7 @@ function SettingsForm({ current }: { current: ServerSettings }) {
         <ErrorMessage error={changeSettings.error} prefix="Couldn't save" />
         {changeSettings.isSuccess && <SuccessMessage>Settings saved.</SuccessMessage>}
 
-        <div className="flex justify-end gap-2">
+        <div className="form-actions">
           <Button disabled={!hasChanges} onClick={() => setEdited({})}>
             Undo changes
           </Button>
@@ -243,7 +243,7 @@ function SettingField({ field, setting, editedValue, onChange }: SettingFieldPro
 
   return (
     <div className="space-y-1">
-      <label htmlFor={id} className="block text-sm font-medium text-fg-soft">
+      <label htmlFor={id} className="field-label">
         {field.label}
       </label>
       <select
@@ -251,7 +251,7 @@ function SettingField({ field, setting, editedValue, onChange }: SettingFieldPro
         value={value}
         disabled={isLocked}
         onChange={(event) => onChange(event.target.value)}
-        className="w-full rounded-md border border-line-strong bg-surface px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent"
+        className="control control-lg w-full"
       >
         {allChoices.map((choice) => (
           <option key={choice} value={choice}>
@@ -259,7 +259,7 @@ function SettingField({ field, setting, editedValue, onChange }: SettingFieldPro
           </option>
         ))}
       </select>
-      {hint && <p className="text-xs text-muted">{hint}</p>}
+      {hint && <p className="hint">{hint}</p>}
     </div>
   );
 }

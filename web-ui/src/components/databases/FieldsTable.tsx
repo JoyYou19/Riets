@@ -25,19 +25,19 @@ export default function FieldsTable({ fields }: { fields: Record<string, FieldTy
           onChange={(e) => setFilter(e.target.value)}
         />
       </div>
-      <div className="overflow-hidden rounded-lg border border-line bg-surface">
-        <table className="w-full text-sm">
-          <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
+      <div className="table-box">
+        <table className="data-table">
+          <thead>
             <tr>
-              <th className="px-4 py-2 font-medium">Field</th>
-              <th className="px-4 py-2 font-medium">Index policy</th>
+              <th>Field</th>
+              <th>Index policy</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-line-soft">
+          <tbody>
             {rows.map(([field, policy]) => (
               <tr key={field}>
-                <td className="px-4 py-2 font-mono text-xs text-fg">{field}</td>
-                <td className="px-4 py-2 font-mono text-xs text-fg-soft">{formatPolicy(policy)}</td>
+                <td className="py-2 font-mono text-xs text-fg">{field}</td>
+                <td className="py-2 font-mono text-xs text-fg-soft">{formatPolicy(policy)}</td>
               </tr>
             ))}
           </tbody>

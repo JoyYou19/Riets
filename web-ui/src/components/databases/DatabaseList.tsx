@@ -10,31 +10,31 @@ export default function DatabaseList({ databases }: { databases: DatabaseSummary
   const busyName = action.isPending ? action.variables?.name : undefined;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-surface">
-      <table className="w-full text-sm">
-        <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
+    <div className="table-box">
+      <table className="data-table">
+        <thead>
           <tr>
-            <th className="px-4 py-2 font-medium">Name</th>
-            <th className="px-4 py-2 font-medium">Status</th>
-            <th className="px-4 py-2">
+            <th>Name</th>
+            <th>Status</th>
+            <th>
               <span className="sr-only">Actions</span>
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-line-soft">
+        <tbody>
           {databases.map((db) => {
             const base = `/databases/${encodeURIComponent(db.name)}`;
             return (
               <tr key={db.name} className="hover:bg-hover">
-                <td className="px-4 py-2.5">
+                <td>
                   <Link to={base} className="font-medium text-accent-fg hover:underline">
                     {db.name}
                   </Link>
                 </td>
-                <td className="px-4 py-2.5">
+                <td>
                   <RunningBadge running={db.running} />
                 </td>
-                <td className="px-4 py-2.5">
+                <td>
                   <div className="flex items-center justify-end gap-3">
                     <Link to={`${base}/documents`} className="text-xs text-fg-soft hover:text-fg">
                       Documents

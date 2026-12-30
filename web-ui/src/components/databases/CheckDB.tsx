@@ -9,12 +9,12 @@ export default function CheckDB({check, onRepair, db_name}:{check:CheckDatabaseR
     return (
         <div className="flex flex-col gap-2">
             <label className="flex items-center justify-between">
-                <span className=" text-xs font-semibold uppercase tracking-wide text-muted">Problems</span>
+                <span className="section-label">Problems</span>
                 <Button disabled={problems.length==0} onClick={onRepair}>Repair</Button>
             </label>
             {
                 problems.length>0 ? (
-                <div className="rounded-lg border border-line bg-surface py-1">
+                <div className="panel py-1">
                         {problems.map((p, i)=>(
                             <div key={i} className={`flex justify-between items-center px-4 py-3 ${i!=0 ? "border-t border-line" : ""}`}>
                                 <span className="text-fg-soft font-mono text-xs">{p.problem}</span>

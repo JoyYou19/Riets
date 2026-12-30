@@ -9,7 +9,8 @@ import type {
   renameDatabaseRequest,
   DatabaseDictionary,
   RepairDatabaseResponse,
-  CheckDatabaseResponse
+  CheckDatabaseResponse,
+  DiskUsageResponse
 } from "../types/database";
 import type { DefaultResponse } from "../types/api";
 const dbPath = (name: string) => `/api/databases/${seg(name)}`;
@@ -87,3 +88,7 @@ export const repairDatabase = (name: string, signal?: AbortSignal) =>
 
 export const checkDatabase = (name: string, signal?: AbortSignal) =>
   apiFetch<CheckDatabaseResponse>(`${dbPath(name)}/check-database`, { signal });
+
+export const DatabaseDiskUsage = (name: string, signal?: AbortSignal) =>
+  apiFetch<DiskUsageResponse>(`${dbPath(name)}/disk-usage`, { signal });
+

@@ -51,7 +51,7 @@ export default function CreateUserDialog({ onClose }: { onClose: () => void }) {
         />
         <RolePicker value={roles} onChange={setRoles} />
         <ErrorMessage error={create.error} />
-        <div className="flex justify-end gap-2">
+        <div className="form-actions">
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" disabled={!canSubmit} loading={create.isPending}>
             Create user

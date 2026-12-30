@@ -113,21 +113,21 @@ function DictionaryEditor({ db, dictionary }: { db: string; dictionary: Database
         <div className="space-y-1">
           <ErrorMessage error={reloadError} prefix="Saved, but couldn't reload" />
           {needsReload && (
-            <p className="text-xs text-warning-fg">
+            <p className="warning-text">
               The new dictionary is saved but not in use yet. Press Reload to try again.
             </p>
           )}
         </div>
       )}
       {phase === "applied" && !dirty && <SuccessMessage>Dictionary saved and applied.</SuccessMessage>}
-      {dirty && <p className="text-xs text-warning-fg">Unsaved changes.</p>}
+      {dirty && <p className="warning-text">Unsaved changes.</p>}
 
       {/* default */}
-      <section className="rounded-lg border border-line bg-surface p-4">
+      <section className="panel p-4">
         <label className="flex items-start gap-3">
           <input
             type="checkbox"
-            className="mt-0.5 size-4 accent-accent"
+            className="checkbox mt-0.5"
             checked={draft.default}
             onChange={(e) => update((d) => void (d.default = e.target.checked))}
           />
@@ -158,7 +158,7 @@ function DictionaryEditor({ db, dictionary }: { db: string; dictionary: Database
         onChange={(groups) => update((d) => void (d.one_way.groups = groups))}
       />
 
-      <p className="text-xs text-muted">
+      <p className="hint">
         A word with a capital letter only matches when typed exactly like that. Put <code>~</code> in front (
         <code>~NASA</code>) to match any case.
       </p>
@@ -182,11 +182,11 @@ function GroupSection({
   onChange: (g: string[][]) => void;
 }) {
   return (
-    <section className="rounded-lg border border-line bg-surface p-4">
-      <h3 className="text-sm font-semibold text-fg">
+    <section className="panel p-4">
+      <h3 className="panel-title">
         {title} <span className="font-normal text-faint">({groups.length})</span>
       </h3>
-      <p className="mb-3 text-xs text-muted">{hint}</p>
+      <p className="hint mb-3">{hint}</p>
       <div className="space-y-2">
         {groups.map((group, i) => (
           <div key={i} className="flex items-start gap-2">
@@ -207,7 +207,7 @@ function GroupSection({
             </Button>
           </div>
         ))}
-        {groups.length === 0 && <p className="text-xs text-muted">No groups yet.</p>}
+        {groups.length === 0 && <p className="hint">No groups yet.</p>}
         <Button size="sm" variant="ghost" className="text-accent-fg" onClick={() => onChange([...groups, []])}>
           + Add group
         </Button>

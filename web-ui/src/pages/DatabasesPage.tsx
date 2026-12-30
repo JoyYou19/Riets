@@ -19,7 +19,7 @@ export default function DatabasesPage() {
   );
 
   return (
-    <div className="px-4 py-6 sm:px-8">
+    <div className="page">
       <PageHeader title="Databases" description="Create, start and stop databases." actions={newButton} />
 
       {databases.isPending ? (

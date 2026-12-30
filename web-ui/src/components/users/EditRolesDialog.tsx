@@ -23,7 +23,7 @@ export default function EditRolesDialog({ user, onClose }: { user: User; onClose
       >
         <RolePicker value={roles} onChange={setRoles} />
         <ErrorMessage error={update.error} />
-        <div className="flex justify-end gap-2">
+        <div className="form-actions">
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" disabled={unchanged} loading={update.isPending}>
             Save roles

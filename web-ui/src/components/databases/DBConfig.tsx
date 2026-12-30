@@ -111,16 +111,16 @@ export default function DBConfig({ configuration, db }: Props) {
 
   return (
     <form
-      className="rounded-lg border border-line bg-surface"
+      className="panel"
       onSubmit={(e) => {
         e.preventDefault();
         save(config, { onSuccess: () => setJustSaved(true) });
       }}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+      <header className="panel-header">
         <div>
-          <h2 className="text-sm font-semibold text-fg">Database configuration</h2>
-          {dirty && <p className="text-xs text-warning-fg">Unsaved changes</p>}
+          <h2 className="panel-title">Database configuration</h2>
+          {dirty && <p className="warning-text">Unsaved changes</p>}
         </div>
         <div className="flex gap-2">
           {!same(config, defaultConfig)&& !same(defaultConfig, configuration) && (
@@ -296,14 +296,11 @@ export default function DBConfig({ configuration, db }: Props) {
 }
 
 
-const inputClass =
-  "rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent invalid:border-danger-line";
-
 function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <fieldset>
-      <legend className="text-xs font-semibold uppercase tracking-wide text-muted">{title}</legend>
-      {description && <p className="mt-1 text-xs text-muted">{description}</p>}
+      <legend className="section-label">{title}</legend>
+      {description && <p className="hint mt-1">{description}</p>}
       <div className="mt-2 grid gap-x-10 gap-y-1 sm:grid-cols-2">{children}</div>
     </fieldset>
   );
@@ -313,7 +310,7 @@ function Row({ id, label, hint, children }: { id: string; label: string; hint?: 
   return (
     <div className="flex items-center justify-between gap-4 border-b border-line-soft py-1.5">
       <div className="min-w-0">
-        <label htmlFor={id} className="block text-sm text-fg-soft">
+        <label htmlFor={id} className="row-label">
           {label}
         </label>
         {hint && <p className="text-xs text-faint">{hint}</p>}
@@ -332,7 +329,7 @@ function CheckboxField({ label, checked, onChange }: { label: string; checked: b
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 cursor-pointer accent-accent"
+        className="checkbox cursor-pointer"
       />
     </Row>
   );
@@ -359,7 +356,7 @@ function SelectField<T extends string>({
           const picked = options.find((o) => o === e.target.value);
           if (picked) onChange(picked);
         }}
-        className={`${inputClass} w-40`}
+        className="control w-40"
       >
         {options.map((o) => (
           <option key={o} value={o}>
@@ -408,7 +405,7 @@ function NumberField({ label, value, onChange, hint, suffix, min = 0, max, step 
             const n = e.target.valueAsNumber;
             if (!Number.isNaN(n)) onChange(n);
           }}
-          className={`${inputClass} w-32 text-right tabular-nums`}
+          className="control control-validated w-32 text-right tabular-nums"
         />
         <span className="w-8 text-xs text-faint">{suffix}</span>
       </div>

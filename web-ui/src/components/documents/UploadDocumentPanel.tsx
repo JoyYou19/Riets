@@ -163,14 +163,14 @@ export default function UploadDocumentPanel({ db, initialMode = "insert" }: Prop
                 </div>
               ))}
         </label>
-        <p className="text-xs text-muted">
+        <p className="hint">
           Select one or more JSON files to upload. Each file should contain a valid JSON object or an array of objects,
           where each object is a document that contains the id field specified in the database policy, unless AutoID is
           set.
         </p>
         {result && <SuccessMessage>{result}</SuccessMessage>}
         <ErrorMessage error={error} />
-        <div className="flex justify-end gap-2">
+        <div className="form-actions">
           {files.length > 0 && !busy && <Button onClick={clearFiles}>Clear</Button>}
           <Button type="submit" variant="primary" disabled={files.length === 0} loading={busy}>
             {MODES.find((m) => m.value === mode)?.label}

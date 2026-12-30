@@ -21,7 +21,7 @@ export default function DatabaseOverviewPage() {
   return (
     <div className="space-y-8">
       <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Status</h2>
+        <h2 className="section-label mb-3">Status</h2>
         {database?.running === false ? (
           <p className="text-sm text-fg-soft">To see status, start the database.</p>
         ) : statusQuery.isPending ? (
@@ -35,17 +35,17 @@ export default function DatabaseOverviewPage() {
       <section>
         {database?.running === true ? (
           <>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Problems</h2>
+          <h2 className="section-label mb-3">Problems</h2>
           <p className="text-sm text-fg-soft">To check database for problems, stop the database.</p>
           </>
         ) : checkQuery.isPending ? (
           <>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Problems</h2>
+          <h2 className="section-label mb-3">Problems</h2>
           <Loading />
           </>
         ) : checkQuery.isError ? (
           <>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Problems</h2>
+          <h2 className="section-label mb-3">Problems</h2>
           <ErrorMessage error={checkQuery.error} prefix="Couldn't load problems" />
           </>
         ) : (
@@ -55,21 +55,21 @@ export default function DatabaseOverviewPage() {
       <section>
         {repairQuery.isPending ? (
           <>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Repairs</h2>
+          <h2 className="section-label mb-3">Repairs</h2>
           <Loading/>
           </>
         ) : repairQuery.isError ?(
           <>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Repairs</h2>
+          <h2 className="section-label mb-3">Repairs</h2>
           <ErrorMessage error={repairQuery.error} prefix="Couldn't load repairs" />
           </>
         ) : repairQuery.data ?(
           <>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Repairs</h2>
+          <h2 className="section-label mb-3">Repairs</h2>
           {
           // fakeActions.length>0 ?
           repairQuery.data.data.actions.length>0 ?
-            (<div className="rounded-lg border border-line bg-surface gap-2 py-1">
+            (<div className="panel py-1">
               {
               // fakeActions.map((a,i)=>(
               repairQuery.data.data.actions.map((a, i)=>(
@@ -90,7 +90,7 @@ export default function DatabaseOverviewPage() {
         )}
      </section>
       <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Fields</h2>
+        <h2 className="section-label mb-3">Fields</h2>
         {database?.running === false ? (
           <p className="text-sm text-fg-soft">Fields are available when the database is running.</p>
         ) : fieldsQuery.isPending ? (

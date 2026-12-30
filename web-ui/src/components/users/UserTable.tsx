@@ -12,22 +12,22 @@ interface Props {
 /** Presentational: shows users and reports clicks upward. The page decides what each click opens. */
 export default function UserTable({ users, onEditRoles, onChangePassword, onDelete }: Props) {
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-surface">
-      <table className="w-full text-sm">
-        <thead className="bg-subtle text-left text-xs uppercase tracking-wide text-muted">
+    <div className="table-box">
+      <table className="data-table">
+        <thead>
           <tr>
-            <th className="px-4 py-2 font-medium">Username</th>
-            <th className="px-4 py-2 font-medium">Roles</th>
-            <th className="px-4 py-2">
+            <th>Username</th>
+            <th>Roles</th>
+            <th>
               <span className="sr-only">Actions</span>
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-line-soft">
+        <tbody>
           {users.map((user) => (
             <tr key={user.username} className="hover:bg-hover">
-              <td className="px-4 py-2.5 font-medium text-fg">{user.username}</td>
-              <td className="px-4 py-2.5">
+              <td className="font-medium text-fg">{user.username}</td>
+              <td>
                 <div className="flex flex-wrap gap-1">
                   {user.roles.length === 0 ? (
                     <span className="text-xs text-faint">no roles</span>
@@ -40,7 +40,7 @@ export default function UserTable({ users, onEditRoles, onChangePassword, onDele
                   )}
                 </div>
               </td>
-              <td className="px-4 py-2.5">
+              <td>
                 <div className="flex justify-end gap-1">
                   <Button size="sm" variant="ghost" onClick={() => onEditRoles(user)}>
                     Roles

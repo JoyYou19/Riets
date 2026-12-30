@@ -16,7 +16,7 @@ export default function RolePicker({ value, onChange }: Props) {
 
   return (
     <fieldset>
-      <legend className="mb-1 block text-sm font-medium text-fg-soft">Roles</legend>
+      <legend className="field-label mb-1">Roles</legend>
       <div className="flex flex-wrap gap-2">
         {ROLES.map((role) => {
           const on = value.includes(role);
