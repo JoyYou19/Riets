@@ -45,7 +45,15 @@ pub fn check_index(index_root: &Path) -> Vec<IndexProblem> {
         problems.push(IndexProblem::IndexIsNotADirectory);
         return problems;
     }
-
+    if !manifest::manifest_path(index_root).exists() {
+        let segment_files_on_disk = manifest::segment_files_in(index_root);
+        if !segment_files_on_disk.is_empty() {
+            problems.push(IndexProblem::ManifestMissingButSegmentsExist(
+                segment_files_on_disk,
+            ));
+            return problems;
+        }
+    }
     let listed_segments = match manifest::read_manifest(index_root) {
         Ok(listed) => listed,
         Err(e) => {
@@ -53,15 +61,6 @@ pub fn check_index(index_root: &Path) -> Vec<IndexProblem> {
             return problems;
         }
     };
-
-    if listed_segments.is_empty() {
-        let segment_files_on_disk = segment_files_in(index_root);
-        if !segment_files_on_disk.is_empty() {
-            problems.push(IndexProblem::ManifestMissingButSegmentsExist(
-                segment_files_on_disk,
-            ));
-        }
-    }
 
     for segment in listed_segments {
         if let Err(error) = DiskSegment::open(&segment) {
@@ -73,23 +72,4 @@ pub fn check_index(index_root: &Path) -> Vec<IndexProblem> {
         problems.push(IndexProblem::DeletesUnreadable(e));
     }
     problems
-}
-
-fn segment_files_in(index_root: &Path) -> Vec<PathBuf> {
-    fs::read_dir(index_root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.starts_with("segment-")
-                        && Path::new(name)
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("idx"))
-                })
-        })
-        .collect()
 }

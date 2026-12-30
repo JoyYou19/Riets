@@ -163,7 +163,9 @@ impl MeasureTotals {
                 continue;
             }
             self.document_counts[position] += 1;
-            if let Some(document_distinct_values) = distinct_values.get(position) {
+            if let Some(document_distinct_values) = distinct_values.get(position)
+                && self.distinct_values[position].len() <= super::MAX_DISTINCT_VALUES
+            {
                 self.distinct_values[position].extend(document_distinct_values.iter().copied());
             }
             keep_earliest(&mut self.earliest[position], values.ordered);
@@ -191,11 +193,13 @@ impl MeasureTotals {
             let own_set = &mut self.distinct_values[position];
             keep_earliest(&mut self.earliest[position], other.earliest[position]);
             keep_latest(&mut self.latest[position], other.latest[position]);
-            if other_set.len() > own_set.len() {
-                let smaller = std::mem::replace(own_set, other_set);
-                own_set.extend(smaller);
+            let smaller = if other_set.len() > own_set.len() {
+                std::mem::replace(own_set, other_set)
             } else {
-                own_set.extend(other_set);
+                other_set
+            };
+            if own_set.len() <= super::MAX_DISTINCT_VALUES {
+                own_set.extend(smaller);
             }
         }
         if self.kept_values.len() < other.kept_values.len() {

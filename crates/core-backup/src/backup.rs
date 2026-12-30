@@ -535,8 +535,7 @@ impl BackupManager {
                 continue;
             };
             if child.last_backup_segment < parent.last_backup_segment
-                || (child.last_backup_segment == parent.last_backup_segment
-                    && child.start_offset < parent.start_offset)
+                || child.start_offset != parent.last_backup_offset
             {
                 return Err(BackupError::ChainGap {
                     parent_id: parent.backup_id.clone(),

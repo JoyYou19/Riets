@@ -8,7 +8,7 @@ mod spelling;
 mod vector;
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::ptr::drop_in_place;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,7 +147,18 @@ impl ShardManager {
         let vector_task = search.semantic.clone().map(|(text, xpaths)| {
             self.spawn_vector_search(text, xpaths, FUSION_DEPTH, stats.shards.clone())
         });
-        let shard_hits = match self.rank_on_shards(&search, &stats).await {
+        let strict_hits = match search.sorts.as_ref() {
+            Some(sorts) if matches!(sorts.mode, SortMode::Strict) => {
+                self.rank_strict(&search, &stats, sorts, &command.query)
+                    .await?
+            }
+            _ => None,
+        };
+        let ranked_hits = match strict_hits {
+            Some(strict_hits) => Ok(strict_hits),
+            None => self.rank_on_shards(&search, &stats).await,
+        };
+        let shard_hits = match ranked_hits {
             Ok(shard_hits) => shard_hits,
             Err(e) => {
                 if let Some(task) = vector_task {
@@ -229,10 +240,8 @@ impl ShardManager {
                 command.wildcard_enabled,
             )?;
 
-
             (groups, compile_filters(&analyzers, command, &policy)?)
         };
-
 
         let sorts = resolve_sorts(command, &policy)?;
         if has_boosts && sorts.is_some() {
@@ -358,7 +367,7 @@ impl ShardManager {
                 shards: shards.into_iter().map(Arc::new).collect(),
                 plans: search.plans_full.clone(),
             });
-            }
+        }
         // only the fuzzy leaves are new: everything else is already in `shards`
         let (corpus, shards) = self
             .collect_statistics_once(
@@ -374,7 +383,7 @@ impl ShardManager {
             shards: shards.into_iter().map(Arc::new).collect(),
             plans: search.plans_full.clone(),
         })
-        }
+    }
 
     /// One round of `collect_statistics` on every shard. `previous`: the first round's shards,
     /// which a second round extends instead of preparing again.
@@ -429,6 +438,99 @@ impl ShardManager {
         Ok((corpus, shards))
     }
 
+    async fn strict_matches_on_shards(
+        &self,
+        search: &CompiledSearch,
+        stats: &ShardStatistics,
+        any_word: bool,
+    ) -> Result<Vec<RoaringTreemap>, CorelamoError> {
+        let match_mode = search.match_mode;
+        let tasks: Vec<_> = self
+            .shards
+            .iter()
+            .zip(&stats.shards)
+            .map(|(handle, prepared)| {
+                let handle = handle.clone();
+                let prepared = Arc::clone(prepared);
+                let groups = Arc::clone(&search.groups);
+                tokio::task::spawn_blocking(move || {
+                    handle.strict_matches(&prepared, &groups, match_mode, any_word)
+                })
+            })
+            .collect();
+
+        let mut matches = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            matches.push(task.await.map_err(|error| {
+                CorelamoError::Internal(format!("shard match panicked: {error}"))
+            })?);
+        }
+        Ok(matches)
+    }
+
+    /// Strict sort over every match. `None`: no document has all the words and one of them is
+    /// probably misspelled, so the caller sorts the most relevant hits instead.
+    async fn rank_strict(
+        &self,
+        search: &CompiledSearch,
+        stats: &ShardStatistics,
+        sorts: &ResolvedSort,
+        typed: &OwnedValue,
+    ) -> Result<Option<ShardHits>, CorelamoError> {
+        let mut matches = self.strict_matches_on_shards(search, stats, false).await?;
+        let is_text = matches!(typed, OwnedValue::String(_)) && !search.sort_only;
+        if is_text && matches.iter().all(RoaringTreemap::is_empty) {
+            if typed_words(typed, &search.groups, &stats.corpus).unknown {
+                return Ok(None);
+            }
+            matches = self.strict_matches_on_shards(search, stats, true).await?;
+        }
+
+        let (keep, match_mode, sort_only) =
+            (search.word_fetch, search.match_mode, search.sort_only);
+        let tasks: Vec<_> = self
+            .shards
+            .iter()
+            .zip(&stats.shards)
+            .zip(matches)
+            .map(|((handle, prepared), shard_matches)| {
+                let handle = handle.clone();
+                let prepared = Arc::clone(prepared);
+                let corpus = Arc::clone(&stats.corpus);
+                let groups = Arc::clone(&search.groups);
+                let plans = Arc::clone(&stats.plans);
+                let sort_fields = Arc::clone(&sorts.fields);
+                tokio::task::spawn_blocking(move || {
+                    handle.rank_strict(
+                        &prepared,
+                        &corpus,
+                        &groups,
+                        &plans,
+                        &sort_fields,
+                        &shard_matches,
+                        keep,
+                        match_mode,
+                        sort_only,
+                    )
+                })
+            })
+            .collect();
+
+        let mut shard_hits = ShardHits {
+            items: Vec::new(),
+            bounds: Vec::new(),
+            total: 0,
+            more: false,
+        };
+        for task in tasks {
+            let ranked = task.await.map_err(|error| {
+                CorelamoError::Internal(format!("shard search panicked: {error}"))
+            })?;
+            shard_hits.total += ranked.total;
+            shard_hits.items.extend(ranked.items);
+        }
+        Ok(Some(shard_hits))
+    }
     /// Every shard ranks its documents with the merged statistics and the plans it was
     /// prepared with.
     async fn rank_on_shards(

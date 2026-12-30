@@ -8,7 +8,7 @@ use std::{
 use crate::{AppState, http_response::HttpError};
 
 use axum::{
-    extract::{ConnectInfo,Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -22,7 +22,34 @@ use core_protocol::{
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use slog::{error, o, warn};
 use uuid::Uuid;
+/// Login attempts allowed per minute from one address.
+const LOGINS_PER_MINUTE: NonZeroU32 = NonZeroU32::MIN.saturating_add(9);
 
+/// Above this many remembered addresses, the idle ones are dropped.
+const MAX_TRACKED_ADDRESSES: usize = 10_000;
+
+#[derive(Clone)]
+pub(crate) struct LoginLimits {
+    pub(crate) limiter: LoginLimiter,
+    pub(crate) trusted_proxies: Arc<Vec<IpAddr>>,
+}
+
+/// The address a login is counted for. The last `X-Forwarded-For` entry is the one our own
+/// proxy added; earlier ones come from the client and can be faked.
+fn login_address(connected: IpAddr, request: &Request, trusted_proxies: &[IpAddr]) -> IpAddr {
+    if !trusted_proxies.contains(&connected) {
+        return connected;
+    }
+    request
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|address| address.trim().parse::<IpAddr>().ok())
+        .map_or(connected, |address| address.to_canonical())
+}
 //INFO: everything later will need these two to return
 #[derive(Debug, Clone)]
 pub(crate) struct RequestContext {
@@ -111,11 +138,6 @@ pub(crate) async fn request_context_middleware(
 
     next.run(request).await
 }
-/// Login attempts allowed per minute from one address.
-const LOGINS_PER_MINUTE: NonZeroU32 = NonZeroU32::MIN.saturating_add(9);
-
-/// Above this many remembered addresses, the idle ones are dropped.
-const MAX_TRACKED_ADDRESSES: usize = 10_000;
 
 pub(crate) type LoginLimiter = Arc<DefaultKeyedRateLimiter<IpAddr>>;
 
@@ -124,7 +146,10 @@ pub(crate) fn new_login_limiter() -> LoginLimiter {
 }
 
 pub(crate) async fn login_rate_limit_middleware(
-    State(limiter): State<LoginLimiter>,
+    State(LoginLimits {
+        limiter,
+        trusted_proxies,
+    }): State<LoginLimits>,
     ConnectInfo(client): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
@@ -132,7 +157,7 @@ pub(crate) async fn login_rate_limit_middleware(
     if limiter.len() > MAX_TRACKED_ADDRESSES {
         limiter.retain_recent();
     }
-    let address = client.ip().to_canonical();
+    let address = login_address(client.ip().to_canonical(), &request, &trusted_proxies);
     if limiter.check_key(&address).is_ok() {
         return next.run(request).await;
     }
@@ -229,4 +254,23 @@ pub(crate) async fn disabled_auth_middleware(mut request: Request, next: Next) -
     request.extensions_mut().insert(principal);
 
     next.run(request).await
+}
+/// Runs the request in its own task, so it finishes even if the client disconnects or the
+/// request times out. For requests that change something and must not stop halfway.
+pub(crate) async fn run_to_completion(request: Request, next: Next) -> Response {
+    let context = request.extensions().get::<RequestContext>().cloned();
+    match tokio::spawn(next.run(request)).await {
+        Ok(response) => response,
+        Err(join_error) => {
+            error!(slog_scope::logger(), "request task panicked"; "error" => %join_error);
+            let Some(context) = context else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            HttpError::from_corelamo(
+                &CorelamoError::Internal(format!("request task panicked: {join_error}")),
+                &context,
+            )
+            .into_response()
+        }
+    }
 }

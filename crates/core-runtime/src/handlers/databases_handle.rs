@@ -570,7 +570,7 @@ pub(crate) async fn restart_database_handler(
 
     match handle.restart().await {
         Ok(()) => {
-            HttpOk::new(format!("database '{db_name}' succesfuly restarted"), &ctx).into_response()
+            HttpOk::new(format!("database '{db_name}' succesfully restarted"), &ctx).into_response()
         }
         Err(e) => HttpError::from_corelamo(&e, &ctx).into_response(),
     }

@@ -204,4 +204,3 @@ fn edge_identity(record: &GraphRecord) -> Option<EdgeIdentity> {
         GraphRecord::Clear | GraphRecord::Batch(_) => None,
     }
 }
-

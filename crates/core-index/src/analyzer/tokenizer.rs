@@ -1,8 +1,8 @@
 use crate::analyzer::token::RawToken;
 
 /*
-* Splits a simple text into raw normalized tokens
-*/
+ * Splits a simple text into raw normalized tokens
+ */
 #[derive(Debug, Clone, Default)]
 pub struct SimpleTokenizer;
 

@@ -167,11 +167,7 @@ pub(crate) async fn upsert_document_handler(
     let report = match manager.upsert(outcome.docs, principal.id.0.clone()).await {
         Ok(r) => r,
         Err(e) => {
-            return HttpError::from_corelamo(
-                &CorelamoError::Internal(format!("upsert task panicked: {e}")),
-                &ctx,
-            )
-            .into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -258,11 +254,7 @@ pub(crate) async fn replace_document_handler(
     {
         Ok(r) => r,
         Err(e) => {
-            return HttpError::from_corelamo(
-                &CorelamoError::Internal(format!("replace task panicked: {e}")),
-                &ctx,
-            )
-            .into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 
@@ -407,11 +399,7 @@ pub(crate) async fn delete_document_handler(
     let report = match manager.delete(ids, principal.id.0.clone()).await {
         Ok(r) => r,
         Err(e) => {
-            return HttpError::from_corelamo(
-                &CorelamoError::Internal(format!("delete task panicked: {e}")),
-                &ctx,
-            )
-            .into_response();
+            return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
 

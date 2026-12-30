@@ -8,7 +8,8 @@ use ahash::HashSet;
 use core_index::posting::cursor::TermCursor;
 use core_index::posting::{Posting, PostingList};
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
-use core_index::types::{ArrayRowId, DocId, XPathId};
+use core_index::types::{ARRAY_ROW_FLAG, ArrayRowId, DocId, XPathId};
+use core_protocol::command_response_definitions::MatchMode;
 use core_timing::timed;
 use roaring::RoaringTreemap;
 
@@ -156,7 +157,74 @@ where
         }
         rows
     }
+    /// Every live document `query` matches. An array row counts as its document, so one word may
+    /// be in an array and another in a plain field.
+    #[timed(search)]
+    #[must_use]
+    pub fn matched_documents(
+        &self,
+        query: &Query,
+        ctxs: &[FieldCtx],
+        match_mode: MatchMode,
+    ) -> RoaringTreemap {
+        let matches = match match_mode {
+            MatchMode::CrossFields => self.documents_matching(query, ctxs),
+            // every word has to be in the same field
+            MatchMode::BestFields => {
+                let mut documents = RoaringTreemap::new();
+                for ctx in ctxs {
+                    documents |= self.documents_matching(query, std::slice::from_ref(ctx));
+                }
+                documents
+            }
+        };
+        matches & self.live_docs()
+    }
 
+    fn documents_matching(&self, query: &Query, ctxs: &[FieldCtx]) -> RoaringTreemap {
+        match query {
+            Query::And(parts) => {
+                let mut remaining_parts = parts.iter();
+                let Some(first_part) = remaining_parts.next() else {
+                    return RoaringTreemap::new();
+                };
+                let mut documents = self.documents_matching(first_part, ctxs);
+                for part in remaining_parts {
+                    if documents.is_empty() {
+                        break;
+                    }
+                    documents &= self.documents_matching(part, ctxs);
+                }
+                documents
+            }
+            Query::Or(parts) | Query::Wand(parts) => {
+                let mut documents = RoaringTreemap::new();
+                for part in parts {
+                    documents |= self.documents_matching(part, ctxs);
+                }
+                documents
+            }
+            leaf => {
+                let mut documents = match self.evaluate(leaf, ctxs, EvalMode::Filter) {
+                    EvalOutcome::Docs(documents) => documents,
+                    EvalOutcome::Scored(hits) => hits.into_iter().map(|hit| hit.doc_id).collect(),
+                };
+                // array fields give row ids: replace them with their documents
+                if documents
+                    .max()
+                    .is_some_and(|highest| highest >= ARRAY_ROW_FLAG)
+                {
+                    let rows: RoaringTreemap = documents
+                        .iter()
+                        .filter(|id| id & ARRAY_ROW_FLAG != 0)
+                        .collect();
+                    documents.remove_range(ARRAY_ROW_FLAG..);
+                    documents |= self.index.resolve_array_rows(&rows);
+                }
+                documents
+            }
+        }
+    }
     #[timed(search)]
     #[must_use]
     pub fn evaluate(&self, query: &Query, ctxs: &[FieldCtx], mode: EvalMode) -> EvalOutcome {

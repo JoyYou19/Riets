@@ -211,7 +211,7 @@ impl AggregatePlan {
             if let Some(planned) = relations.get_mut(position) {
                 if planned.target_filters.is_some() {
                     return Err(bad(format!(
-                        "edge_fitlers: '{filtered_path}' is filtered twice; put both conditons in one 'wherer' "
+                        "edge_filters: '{filtered_path}' is filtered twice; put both conditions in one 'where' "
                     )));
                 }
                 planned.target_filters = Some(target_filters);

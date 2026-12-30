@@ -41,7 +41,9 @@ Start the server (skip this if you use Docker):
 corelamo
 ```
 
-It listens on `127.0.0.1:6006` and keeps its data in `./corelamo-data`. The first time it starts, it creates a user called `corelamo` and prints the password. You only see it once, so write it down.
+The first time you start it in a terminal, it asks a few questions, such as the port and the embedding model. Then it creates a user called `corelamo` and prints the password. You only see it once, so write it down.
+
+By default it listens on `127.0.0.1:6006`. Your data is kept in `~/Library/Application Support/corelamo` on macOS, `~/.local/share/corelamo` on Linux and `%LOCALAPPDATA%\corelamo` on Windows. Use `--root-path` for another folder, and run `corelamo setup` to change the settings later.
 
 Log in from another terminal:
 
@@ -55,7 +57,7 @@ The response has a token in `data.token`. Every other request needs it:
 ```sh
 TOKEN="paste it here"
 ```
-
+You can also open http://127.0.0.1:6006 in a browser and log in there.
 Create a database, add two films and search for one of them:
 
 ```sh

@@ -21,7 +21,13 @@ pub enum DevicePreference {
     /// Metal or a load error.
     Metal,
 }
-
+/// The device `auto` picks on this computer, and why a supported GPU could not start.
+pub fn detect_device() -> (Device, Option<String>) {
+    match open_device(DevicePreference::Auto) {
+        Ok((_, device, problem)) => (device, problem),
+        Err(error) => (Device::Cpu, Some(error.to_string())),
+    }
+}
 impl DevicePreference {
     /// Parses `auto`, `cpu`, `metal`, `cuda` or `cuda:N`; an empty value means `auto`.
     pub fn parse(value: &str) -> io::Result<Self> {

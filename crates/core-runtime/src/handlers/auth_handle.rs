@@ -239,17 +239,17 @@ pub(crate) async fn update_user_password_handler(
     Extension(principal): Extension<Principal>,
     body: String,
 ) -> Response {
+    if principal.id.0 != username
+        && let Err(e) = check_permission(&state, &principal, &Permission::UpdatePwd)
+    {
+        return HttpError::from_corelamo(&e, &ctx).into_response();
+    }
     let body = match require_body(body) {
         Ok(b) => b,
         Err(e) => {
             return HttpError::from_corelamo(&e, &ctx).into_response();
         }
     };
-    if principal.id.0 != username
-        && let Err(e) = check_permission(&state, &principal, &Permission::UpdatePwd)
-    {
-        return HttpError::from_corelamo(&e, &ctx).into_response();
-    }
     let mut buf = body.as_bytes().to_vec();
     let req: UpdatePasswordRequest = match simd_json::from_slice(&mut buf) {
         Ok(r) => r,

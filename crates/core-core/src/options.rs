@@ -8,7 +8,13 @@ use std::time::Duration;
 use std::{fs, io};
 
 use crate::embed::EmbeddingConfig;
+const fn default_doc_cache_mb() -> u64 {
+    512
+}
 
+const fn default_max_relationships_per_document() -> usize {
+    10_000
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DatabaseOptions {
@@ -29,9 +35,9 @@ pub struct DatabaseOptions {
     #[serde(default)]
     pub skip_unreplayable_wal_records: bool,
     //how many mb of docs do wee keep in the cache
-    #[serde(default)]
+    #[serde(default = "default_doc_cache_mb")]
     pub doc_cache_mb: u64,
-    #[serde(default)]
+    #[serde(default = "default_max_relationships_per_document")]
     pub max_relationships_per_document: usize,
 }
 impl DatabaseOptions {
@@ -127,8 +133,8 @@ impl Default for DatabaseOptions {
             embed: EmbeddingConfig::default(),
             search: SearchOptions::default(),
             skip_unreplayable_wal_records: false,
-            doc_cache_mb: 512,
-            max_relationships_per_document: 10000,
+            doc_cache_mb: default_doc_cache_mb(),
+            max_relationships_per_document: default_max_relationships_per_document(),
         }
     }
 }

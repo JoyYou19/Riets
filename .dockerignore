@@ -9,3 +9,5 @@ docs
 .env*
 *.pem
 *.key
+web-ui/node_modules
+web-ui/dist
