@@ -46,7 +46,6 @@ members = [
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
-criterion = "0.7.0"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -682,19 +682,8 @@ fn write_text_fields(out: &mut (impl Write + Seek), fields: &TextFields) -> io::
         write_u64(out, slot_map.first_row_id)?;
         write_u64(out, slot_map.row_id_span)?;
 
-        let mut value_end = 0u64;
-        let value_ends: Vec<u64> = field
-            .dictionary()
-            .iter()
-            .map(|value| {
-                value_end += value.len() as u64;
-                value_end
-            })
-            .collect();
-        write_column(out, &value_ends, &mut buffer)?;
-        for value in field.dictionary() {
-            out.write_all(value.as_bytes())?;
-        }
+        write_column(out, field.dictionary().ends(), &mut buffer)?;
+        out.write_all(field.dictionary().text())?;
         pad_to_eight_bytes(out)?;
 
         match field.doc_values() {

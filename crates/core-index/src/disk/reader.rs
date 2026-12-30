@@ -38,7 +38,7 @@ use crate::{
     },
     segment::build_field_stats,
     term_dict::{TERM_META_LEN, TermDict, TermDictionary, TermMeta},
-    text_values::{TextField, TextFields, TextValues},
+    text_values::{TextDictionary, TextField, TextFields, TextValues},
     types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId},
     wildcard::MAX_PATTERN_TERMS,
 };
@@ -932,19 +932,9 @@ fn read_text_fields(map: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<TextF
 
         let value_ends = columns.take::<u64>(value_count)?;
         let value_bytes_length = to_usize(value_ends.as_slice().last().copied().unwrap_or(0))?;
-        let value_bytes = columns.take_bytes(value_bytes_length)?;
+        let value_text = columns.take::<u8>(value_bytes_length)?;
         columns.skip_to_eight_bytes();
-        let mut dictionary = Vec::with_capacity(value_count);
-        let mut value_start = 0usize;
-        for &value_end in value_ends.as_slice() {
-            let value_end = to_usize(value_end)?;
-            let value = value_bytes
-                .get(value_start..value_end)
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .ok_or_else(|| invalid("corrupt text dictionary"))?;
-            dictionary.push(Box::<str>::from(value));
-            value_start = value_end;
-        }
+        let dictionary = TextDictionary::from_columns(value_ends, value_text).map_err(invalid)?;
 
         let doc_values = if flags & TEXT_DENSE != 0 {
             let slot_count = to_usize(slot_map.slot_count())?;
@@ -967,8 +957,10 @@ fn read_text_fields(map: &Arc<Mmap>, footer: &SegmentFooter) -> io::Result<TextF
             }
         };
 
-        let field = TextField::from_parts(slot_map, dictionary, doc_values).map_err(invalid)?;
-        fields.insert_field(xpath, field);
+        fields.insert_field(
+            xpath,
+            TextField::from_parts(slot_map, dictionary, doc_values),
+        );
     }
     Ok(fields)
 }

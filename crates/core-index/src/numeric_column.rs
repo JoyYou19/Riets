@@ -6,6 +6,7 @@ mod sealed {
     pub(crate) trait Sealed {}
     impl Sealed for u32 {}
     impl Sealed for u64 {}
+    impl Sealed for u8 {}
 }
 
 /// A little-endian integer a column can hold in place. Only `u32` and `u64`: every bit
@@ -16,7 +17,12 @@ pub(crate) trait Word:
     const BYTES: usize;
     fn append_le_bytes(self, buffer: &mut Vec<u8>);
 }
-
+impl Word for u8 {
+    const BYTES: usize = 1;
+    fn append_le_bytes(self, buffer: &mut Vec<u8>) {
+        buffer.push(self);
+    }
+}
 impl Word for u32 {
     const BYTES: usize = 4;
     fn append_le_bytes(self, buffer: &mut Vec<u8>) {

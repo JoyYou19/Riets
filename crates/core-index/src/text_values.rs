@@ -7,7 +7,7 @@ use ahash::AHashMap;
 
 use crate::{
     document_values::DocValues,
-    numeric_column::SlotMap,
+    numeric_column::{Column, SlotMap},
     posting::DeleteSet,
     types::{DocId, XPathId},
 };
@@ -36,7 +36,6 @@ pub struct TextPoints {
 }
 
 impl TextPoints {
-    /// The frozen fields of a memtable: one `TextField` per field that has points.
     #[must_use]
     pub fn build(self) -> TextFields {
         TextFields {
@@ -98,13 +97,76 @@ impl TextPoints {
         }
     }
 }
-/// One `$exact` text field of a segment: its distinct values in sorted order, and per slot
-/// the positions of its values in that list. Ids are stored as slots of `slot_map`.
+/// Distinct values in ascending order, as one block of text: value `i` ends at `ends[i]` and
+/// starts where the one before it ends. Read in place from the file for a disk segment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextDictionary {
+    ends: Column<u64>,
+    text: Column<u8>,
+}
+
+impl TextDictionary {
+    /// Checks everything `get` relies on, so a corrupt file fails when it is opened.
+    pub(crate) fn from_columns(ends: Column<u64>, text: Column<u8>) -> Result<Self, &'static str> {
+        let dictionary = Self { ends, text };
+        let mut previous: Option<&str> = None;
+        for position in 0..dictionary.len() {
+            let value = dictionary.get(position).ok_or("corrupt text dictionary")?;
+            if previous.is_some_and(|previous| previous >= value) {
+                return Err("text field: dictionary is not sorted and distinct");
+            }
+            previous = Some(value);
+        }
+        Ok(dictionary)
+    }
+
+    fn from_values<'a>(values: impl Iterator<Item = &'a str>) -> Self {
+        let mut ends = Vec::new();
+        let mut text = Vec::new();
+        for value in values {
+            text.extend_from_slice(value.as_bytes());
+            ends.push(text.len() as u64);
+        }
+        Self {
+            ends: Column::owned(ends),
+            text: Column::owned(text),
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
+    pub fn get(&self, position: usize) -> Option<&str> {
+        let ends = self.ends.as_slice();
+        let end = usize::try_from(*ends.get(position)?).ok()?;
+        let start = match position.checked_sub(1) {
+            Some(before) => usize::try_from(*ends.get(before)?).ok()?,
+            None => 0,
+        };
+        std::str::from_utf8(self.text.as_slice().get(start..end)?).ok()
+    }
+
+    pub(crate) fn ends(&self) -> &[u64] {
+        self.ends.as_slice()
+    }
+
+    pub(crate) fn text(&self) -> &[u8] {
+        self.text.as_slice()
+    }
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextField {
     slot_map: SlotMap,
     /// distinct normalized values, ascending; a value's position is its number
-    dictionary: Vec<Box<str>>,
+    dictionary: TextDictionary,
     /// slot → value numbers, ascending and deduplicated per slot
     doc_values: DocValues,
 }
@@ -130,14 +192,11 @@ impl TextField {
             sorted_number_of_number[first_seen_number as usize] =
                 u32::try_from(sorted_number).unwrap_or(u32::MAX);
         }
-        let mut value_of_number = value_of_number;
-        let dictionary: Vec<Box<str>> = numbers_in_value_order
-            .iter()
-            .map(|&first_seen_number| {
-                std::mem::take(&mut value_of_number[first_seen_number as usize])
-            })
-            .collect();
-
+        let dictionary = TextDictionary::from_values(
+            numbers_in_value_order
+                .iter()
+                .map(|&first_seen_number| &*value_of_number[first_seen_number as usize]),
+        );
         let slot_map = SlotMap::covering_every_id(points.iter().map(|&(doc_id, _)| doc_id));
         let mut points_by_slot: Vec<(u64, u64)> = points
             .into_iter()
@@ -163,22 +222,17 @@ impl TextField {
     }
 
     /// From parts read from disk.
-    pub fn from_parts(
+    #[must_use]
+    pub const fn from_parts(
         slot_map: SlotMap,
-        dictionary: Vec<Box<str>>,
+        dictionary: TextDictionary,
         doc_values: DocValues,
-    ) -> Result<Self, &'static str> {
-        if !dictionary
-            .windows(2)
-            .all(|pair| matches!(pair, [first, second] if first < second))
-        {
-            return Err("text field: dictionary is not sorted and distinct");
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             slot_map,
             dictionary,
             doc_values,
-        })
+        }
     }
 
     #[must_use]
@@ -186,7 +240,8 @@ impl TextField {
         &self.slot_map
     }
     #[must_use]
-    pub fn dictionary(&self) -> &[Box<str>] {
+    #[must_use]
+    pub const fn dictionary(&self) -> &TextDictionary {
         &self.dictionary
     }
     #[must_use]
@@ -194,22 +249,11 @@ impl TextField {
         &self.doc_values
     }
 
-    /// The text of value number `value_number`.
     #[must_use]
     pub fn value_of(&self, value_number: u32) -> Option<&str> {
-        self.dictionary
-            .get(value_number as usize)
-            .map(|value| &**value)
+        self.dictionary.get(value_number as usize)
     }
 
-    /// The number of `normalized_value` in this segment, if any document has it.
-    #[must_use]
-    pub fn number_of(&self, normalized_value: &str) -> Option<u32> {
-        self.dictionary
-            .binary_search_by(|value| (**value).cmp(normalized_value))
-            .ok()
-            .and_then(|position| u32::try_from(position).ok())
-    }
     pub const fn doc_id_bounds(&self) -> Option<(DocId, DocId)> {
         self.slot_map.doc_id_bounds()
     }
@@ -222,7 +266,7 @@ impl TextField {
             );
         }
     }
-    fn from_sorted_dictionary(dictionary: Vec<Box<str>>, points: Vec<(DocId, u32)>) -> Self {
+    fn from_sorted_dictionary(dictionary: TextDictionary, points: Vec<(DocId, u32)>) -> Self {
         let slot_map = SlotMap::covering_every_id(points.iter().map(|&(doc_id, _)| doc_id));
         let mut points_by_slot: Vec<(u64, u64)> = points
             .into_iter()
@@ -242,7 +286,7 @@ impl TextField {
         }
     }
     pub fn merge(sources: &[&Self], deleted: &DeleteSet) -> Self {
-        let mut merged_dictionary: Vec<Box<str>> = Vec::new();
+        let mut merged_dictionary: Vec<&str> = Vec::new();
         let mut merged_number_by_source: Vec<Vec<u32>> = sources
             .iter()
             .map(|source| vec![0; source.dictionary.len()])
@@ -253,18 +297,18 @@ impl TextField {
             .filter_map(|(source_index, source)| {
                 source
                     .dictionary
-                    .first()
-                    .map(|value| Reverse((&**value, source_index, 0)))
+                    .get(0)
+                    .map(|value| Reverse((value, source_index, 0)))
             })
             .collect();
         while let Some(Reverse((value, source_index, position))) = heap.pop() {
-            if merged_dictionary.last().map(|last| &**last) != Some(value) {
-                merged_dictionary.push(value.into());
+            if merged_dictionary.last() != Some(&value) {
+                merged_dictionary.push(value);
             }
             merged_number_by_source[source_index][position] =
                 u32::try_from(merged_dictionary.len() - 1).unwrap_or(u32::MAX);
             if let Some(next_value) = sources[source_index].dictionary.get(position + 1) {
-                heap.push(Reverse((&**next_value, source_index, position + 1)));
+                heap.push(Reverse((next_value, source_index, position + 1)));
             }
         }
 
@@ -285,7 +329,10 @@ impl TextField {
             is_used[merged_number as usize] = true;
         }
         if is_used.iter().all(|&used| used) {
-            return Self::from_sorted_dictionary(merged_dictionary, merged_points);
+            return Self::from_sorted_dictionary(
+                TextDictionary::from_values(merged_dictionary.into_iter()),
+                merged_points,
+            );
         }
         let mut compacted_number_of = vec![0u32; merged_dictionary.len()];
         let mut compacted_dictionary = Vec::with_capacity(merged_dictionary.len());
@@ -299,7 +346,10 @@ impl TextField {
         for point in &mut merged_points {
             point.1 = compacted_number_of[point.1 as usize];
         }
-        Self::from_sorted_dictionary(compacted_dictionary, merged_points)
+        Self::from_sorted_dictionary(
+            TextDictionary::from_values(compacted_dictionary.into_iter()),
+            merged_points,
+        )
     }
 }
 
