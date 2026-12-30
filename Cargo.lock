@@ -841,6 +841,7 @@ dependencies = [
  "core-timing",
  "crc32fast",
  "dashmap",
+ "hashbrown 0.16.1",
  "indexmap",
  "moka",
  "rayon",

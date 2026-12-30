@@ -1,6 +1,7 @@
 pub mod binary_store;
 pub mod document_projections;
 pub mod document_store;
+pub mod id_map;
 pub mod json_indexing_helper;
 pub mod json_parse;
 pub mod memory;

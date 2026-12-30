@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc, sync::atomic::AtomicBool};
 use core_storage::binary_store::{
     DocLocation, ExternalId, doc_cache_weigher, read_document_at_path, read_documents_at_path,
 };
+use core_storage::id_map::IdMap;
 use core_timing::timed;
 use dashmap::DashMap;
 
@@ -17,8 +18,7 @@ const MAX_READ_RETRIES: u32 = 3;
 pub struct SharedShardState {
     pub snapshot: SharedIndexSnapshot,
     pub docs: Cache<String, StoredDocument>,
-    pub locations: Arc<DashMap<ExternalId, DocLocation>>,
-    pub internal_to_external: Arc<DashMap<DocId, ExternalId>>,
+    pub ids: Arc<IdMap>,
     pub is_running: AtomicBool,
     pub is_clearing: AtomicBool,
     pub is_backing_up: AtomicBool,
@@ -35,8 +35,7 @@ impl SharedShardState {
                 .weigher(doc_cache_weigher)
                 .max_capacity(doc_cache_size)
                 .build(),
-            locations: Arc::new(DashMap::new()),
-            internal_to_external: Arc::new(DashMap::new()),
+            ids: Arc::new(IdMap::new()),
             is_running: AtomicBool::new(false),
             is_clearing: AtomicBool::new(false),
             is_backing_up: AtomicBool::new(false),
@@ -54,11 +53,7 @@ impl SharedShardState {
         self.docs.invalidate_all();
         self.docs.run_pending_tasks();
 
-        self.locations.clear();
-        self.locations.shrink_to_fit();
-
-        self.internal_to_external.clear();
-        self.internal_to_external.shrink_to_fit();
+        self.ids.release();
     }
 
     /// Several documents at once, in the order of `external_ids`; None = no such document.
@@ -119,11 +114,7 @@ impl SharedShardState {
         let mut documents = vec![None; external_ids.len()];
         let mut misses = Vec::new();
         for (position, external_id) in external_ids.iter().enumerate() {
-            let Some(location) = self
-                .locations
-                .get(external_id.as_str())
-                .map(|entry| *entry.value())
-            else {
+            let Some(location) = self.ids.location(external_id) else {
                 continue;
             };
             if let Some(cached) = self.docs.get(external_id)
@@ -141,8 +132,8 @@ impl SharedShardState {
 
     /// False when the document was updated or deleted after it was read.
     fn is_current(&self, external_id: &str, internal_id: DocId) -> bool {
-        self.locations
-            .get(external_id)
+        self.ids
+            .location(external_id)
             .is_some_and(|location| location.internal_id == internal_id)
     }
 
@@ -151,14 +142,10 @@ impl SharedShardState {
     /// fill the document cache, so bulk reads do not evict documents that searches use.
     /// Ok(None) means the document is gone (deleted, or moved by store compaction).
     pub fn read_document_by_doc_id(&self, doc_id: DocId) -> io::Result<Option<StoredDocument>> {
-        let Some(external_id) = self
-            .internal_to_external
-            .get(&doc_id)
-            .map(|entry| entry.value().clone())
-        else {
+        let Some(external_id) = self.ids.external_id(doc_id) else {
             return Ok(None);
         };
-        let Some(loc) = self.locations.get(&external_id).map(|entry| *entry.value()) else {
+        let Some(loc) = self.ids.location(&external_id) else {
             return Ok(None);
         };
         // a replaced version: its id stays known for a while, but the document has a newer one

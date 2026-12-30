@@ -59,8 +59,8 @@ impl ShardManager {
                                 self.shards
                                     .get(shard_index)?
                                     .shared()
-                                    .locations
-                                    .get(external_id)
+                                    .ids
+                                    .location(external_id)
                                     .map(|location| location.internal_id)
                             },
                         )

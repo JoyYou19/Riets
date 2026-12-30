@@ -541,8 +541,8 @@ pub(super) fn document_location(shards: &[ShardHandle], document_id: &str) -> Op
     let internal_id = shards
         .get(shard_index)?
         .shared()
-        .locations
-        .get(document_id)
+        .ids
+        .location(document_id)
         .map(|location| location.internal_id)?;
     Some((shard_index, internal_id))
 }

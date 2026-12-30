@@ -934,12 +934,7 @@ impl ShardHandle {
 
         let external_ids: Vec<Option<ExternalId>> = hits
             .iter()
-            .map(|hit| {
-                self.shared
-                    .internal_to_external
-                    .get(&hit.doc_id)
-                    .map(|r| r.value().clone())
-            })
+            .map(|hit| self.shared.ids.external_id(hit.doc_id))
             .collect();
 
         // every document of the page in one batched read

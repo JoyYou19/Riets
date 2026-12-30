@@ -1,6 +1,3 @@
-//WARN: Valter, luudzu piedod ja es generationally sapisu visu ko raskstiji - Kristians (nevis
-//Normunds)
-
 //TODO: make the DEFAULT_DOC_CACHE_CAPACITY configurable per database, then persist the locations on
 
 //disk periodically + on shutdown so that we dont have to build it each time + the
@@ -19,12 +16,14 @@ use std::{
     },
 };
 
-use crate::document_store::{DocumentStore, StoredDocument};
+use crate::{
+    document_store::{DocumentStore, StoredDocument},
+    id_map::IdMap,
+};
 use ahash::{HashMap, HashMapExt, HashSet};
 use core_index::types::DocId;
 use core_protocol::format::Format;
 use core_timing::timed;
-use dashmap::DashMap;
 use moka::sync::Cache;
 
 const MAGIC: &[u8; 8] = b"BANANA_G";
@@ -146,7 +145,15 @@ fn record_len(bytes: u64) -> io::Result<u32> {
         )
     })
 }
-
+//offset now as 4 bytes so a check is needed
+fn check_offset(offset: u64) -> io::Result<()> {
+    u32::try_from(offset).map(drop).map_err(|_overflow| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "document segment longer than 4 GiB",
+        )
+    })
+}
 fn len_u32(len: usize) -> io::Result<u32> {
     u32::try_from(len)
         .map_err(|_overflow| io::Error::new(io::ErrorKind::InvalidInput, "value longer than 4 GiB"))
@@ -167,15 +174,9 @@ pub struct StoreSnapshot {
 }
 impl StoreSnapshot {
     #[must_use]
-    pub fn capture(
-        dir: PathBuf,
-        locations: &DashMap<ExternalId, DocLocation>,
-        highest_id: DocId,
-    ) -> Self {
-        let mut entries: Vec<(ExternalId, DocLocation)> = locations
-            .iter()
-            .map(|entry| (entry.key().clone(), *entry.value()))
-            .collect();
+    pub fn capture(dir: PathBuf, ids: &IdMap, highest_id: DocId) -> Self {
+        let mut entries: Vec<(ExternalId, DocLocation)> = Vec::with_capacity(ids.len());
+        ids.for_each(|external_id, location| entries.push((Arc::from(external_id), location)));
         entries.sort_unstable_by_key(|(_, location)| location.internal_id);
         Self {
             dir,
@@ -272,8 +273,7 @@ impl DocumentStore for StoreSnapshot {
 pub struct BinaryDocumentStore {
     path: PathBuf,
     docs: Cache<String, StoredDocument>,
-    internal_to_external: Arc<DashMap<DocId, ExternalId>>,
-    locations: Arc<DashMap<ExternalId, DocLocation>>,
+    ids: Arc<IdMap>,
     current_segment: AtomicU32,
     next_segment_id: AtomicU32,
     unsynced_from: AtomicU32,
@@ -308,12 +308,7 @@ impl BinaryDocumentStore {
             .weigher(doc_cache_weigher)
             .max_capacity(doc_cache_budget_bytes)
             .build();
-        Self::open_with_maps(
-            path,
-            docs,
-            Arc::new(DashMap::new()),
-            Arc::new(DashMap::new()),
-        )
+        Self::open_with_maps(path, docs, Arc::new(IdMap::new()))
     }
 
     /// Creates the directory and the first segment when there is none; returns the segment ids.
@@ -398,8 +393,7 @@ impl BinaryDocumentStore {
     pub fn open_with_maps(
         path: impl AsRef<Path>,
         docs: Cache<String, StoredDocument>,
-        internal_to_external: Arc<DashMap<DocId, ExternalId>>,
-        locations: Arc<DashMap<ExternalId, DocLocation>>,
+        ids: Arc<IdMap>,
     ) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let segment_ids = Self::prepare_dir(&path)?;
@@ -412,8 +406,7 @@ impl BinaryDocumentStore {
             .unwrap_or(0)
             .saturating_add(1);
         docs.invalidate_all();
-        internal_to_external.clear();
-        locations.clear();
+        ids.clear();
 
         let store = Self {
             path,
@@ -421,13 +414,11 @@ impl BinaryDocumentStore {
             next_segment_id: AtomicU32::new(next_segment_id),
             unsynced_from: AtomicU32::new(current_segment),
             docs,
-            internal_to_external,
-            locations,
+            ids,
             highest_id: AtomicU64::new(0),
         };
         if !store.load_from_maps()? {
-            store.internal_to_external.clear();
-            store.locations.clear();
+            store.ids.clear();
             store.load()?;
         }
 
@@ -462,13 +453,12 @@ impl BinaryDocumentStore {
         let current = self.current_segment.load(Ordering::Acquire);
 
         let mut live_bytes_by_segment: ahash::AHashMap<u32, u64> = ahash::AHashMap::new();
-        for entry in self.locations.iter() {
-            let location = entry.value();
+        self.ids.for_each(|_, location| {
             if location.segment < current {
                 *live_bytes_by_segment.entry(location.segment).or_default() +=
                     u64::from(location.len) + 1;
             }
-        }
+        });
 
         let mut candidates: Vec<(u32, u64)> = Vec::new();
         for id in Self::list_segment_ids(&self.path)? {
@@ -519,12 +509,12 @@ impl BinaryDocumentStore {
         }
 
         let selected: ahash::AHashSet<u32> = selected_ids.iter().copied().collect();
-        let mut entries: Vec<(ExternalId, DocLocation)> = self
-            .locations
-            .iter()
-            .filter(|entry| selected.contains(&entry.value().segment))
-            .map(|entry| (entry.key().clone(), *entry.value()))
-            .collect();
+        let mut entries: Vec<(ExternalId, DocLocation)> = Vec::new();
+        self.ids.for_each(|external_id, location| {
+            if selected.contains(&location.segment) {
+                entries.push((Arc::from(external_id), location));
+            }
+        });
         entries.sort_unstable_by_key(|(_, location)| (location.segment, location.offset));
 
         let new_segment_id = self.next_segment_id.fetch_add(1, Ordering::AcqRel);
@@ -544,7 +534,7 @@ impl BinaryDocumentStore {
             self.sync()?;
             save_maps(
                 &self.path,
-                &self.locations,
+                &self.ids,
                 self.highest_id.load(Ordering::Relaxed),
             )?;
         }
@@ -557,10 +547,10 @@ impl BinaryDocumentStore {
 
         let mut installed = 0usize;
         for (external_id, new_location) in completed.new_locations {
-            if let Some(mut current) = self.locations.get_mut(&external_id)
-                && completed.old_segment_ids.contains(&current.segment)
+            if self
+                .ids
+                .relocate(&external_id, new_location, &completed.old_segment_ids)
             {
-                *current = new_location;
                 installed += 1;
             }
         }
@@ -568,7 +558,7 @@ impl BinaryDocumentStore {
         // The persisted map must stop referencing the old segments before they are deleted.
         save_maps(
             &self.path,
-            &self.locations,
+            &self.ids,
             self.highest_id.load(Ordering::Relaxed),
         )?;
         for old_id in &completed.old_segment_ids {
@@ -687,8 +677,8 @@ impl BinaryDocumentStore {
         self.highest_id
             .fetch_max(doc.internal_id, Ordering::Relaxed);
         let newer_than_current = self
-            .locations
-            .get(doc.external_id.as_str())
+            .ids
+            .location(&doc.external_id)
             .is_none_or(|current| current.internal_id <= doc.internal_id);
         let newer_than_delete = deleted_versions
             .get(&doc.external_id)
@@ -697,20 +687,15 @@ impl BinaryDocumentStore {
             return;
         }
         let external_id: ExternalId = Arc::from(doc.external_id.as_str());
-        if let Some(old) = self.locations.insert(
-            Arc::clone(&external_id),
+        self.ids.replace(
+            external_id,
             DocLocation {
                 internal_id: doc.internal_id,
                 offset: doc_offset,
                 segment,
                 len,
             },
-        ) && old.internal_id != doc.internal_id
-        {
-            self.internal_to_external.remove(&old.internal_id);
-        }
-        self.internal_to_external
-            .insert(doc.internal_id, external_id);
+        );
         self.docs.invalidate(&doc.external_id);
     }
 
@@ -723,11 +708,11 @@ impl BinaryDocumentStore {
     ) {
         self.highest_id.fetch_max(deleted, Ordering::Relaxed);
         let is_current = self
-            .locations
-            .get(external_id)
+            .ids
+            .location(external_id)
             .is_some_and(|current| current.internal_id <= deleted);
-        if is_current && let Some((_, loc)) = self.locations.remove(external_id) {
-            self.internal_to_external.remove(&loc.internal_id);
+        if is_current {
+            self.ids.remove(external_id);
         }
         let entry = deleted_versions
             .entry(external_id.to_owned())
@@ -763,10 +748,7 @@ impl BinaryDocumentStore {
         for (external_id, loc) in saved.entries {
             self.highest_id
                 .fetch_max(loc.internal_id, Ordering::Relaxed);
-            let external_id: ExternalId = Arc::from(external_id);
-            self.internal_to_external
-                .insert(loc.internal_id, Arc::clone(&external_id));
-            self.locations.insert(external_id, loc);
+            self.ids.insert(Arc::from(external_id), loc);
         }
         self.highest_id
             .fetch_max(saved.highest_id, Ordering::Relaxed);
@@ -817,6 +799,7 @@ impl BinaryDocumentStore {
 
         write_u8(&mut writer, OP_PUT)?;
         let offset = writer.position();
+        check_offset(offset)?;
         write_document(&mut writer, doc)?;
         let len = record_len(writer.position() - offset)?;
         writer.flush()?;
@@ -838,14 +821,8 @@ impl DocumentStore for BinaryDocumentStore {
         self.highest_id
             .fetch_max(doc.internal_id, Ordering::Relaxed);
         let external_id: ExternalId = Arc::from(doc.external_id);
-        self.internal_to_external
-            .insert(doc.internal_id, Arc::clone(&external_id));
         self.docs.invalidate(&*external_id);
-        if let Some(old) = self.locations.insert(external_id, location)
-            && old.internal_id != doc.internal_id
-        {
-            self.internal_to_external.remove(&old.internal_id);
-        }
+        self.ids.replace(external_id, location);
         Ok(())
     }
 
@@ -865,6 +842,7 @@ impl DocumentStore for BinaryDocumentStore {
         for doc in docs {
             write_u8(&mut writer, OP_PUT)?;
             let doc_offset = writer.position();
+            check_offset(doc_offset)?;
             write_document(&mut writer, &doc)?;
             let len = record_len(writer.position() - doc_offset)?;
             let external_id: ExternalId = Arc::from(doc.external_id);
@@ -884,10 +862,9 @@ impl DocumentStore for BinaryDocumentStore {
         for (external_id, location) in written {
             self.highest_id
                 .fetch_max(location.internal_id, Ordering::Relaxed);
-            self.internal_to_external
-                .insert(location.internal_id, Arc::clone(&external_id));
+
             // the old internal id stays until `retire_internal_ids`
-            self.locations.insert(Arc::clone(&external_id), location);
+            self.ids.insert(Arc::clone(&external_id), location);
             self.docs.invalidate(&*external_id);
         }
 
@@ -896,13 +873,13 @@ impl DocumentStore for BinaryDocumentStore {
     }
 
     fn contains(&self, external_id: &str) -> io::Result<bool> {
-        Ok(self.locations.contains_key(external_id))
+        Ok(self.ids.contains(external_id))
     }
 
     //either read from ram else read the exact document from the file
     #[timed(retrieve_opps)]
     fn get(&self, external_id: &str) -> io::Result<Option<StoredDocument>> {
-        let Some(loc) = self.locations.get(external_id).map(|r| *r.value()) else {
+        let Some(loc) = self.ids.location(external_id) else {
             return Ok(None);
         };
         if let Some(doc) = self.docs.get(external_id)
@@ -930,7 +907,7 @@ impl DocumentStore for BinaryDocumentStore {
         let mut writer = BufWriter::new(file);
         let mut deleted = Vec::with_capacity(external_ids.len());
         for &external_id in external_ids {
-            let Some(internal_id) = self.locations.get(external_id).map(|loc| loc.internal_id)
+            let Some(internal_id) = self.ids.location(external_id).map(|loc| loc.internal_id)
             else {
                 continue;
             };
@@ -942,8 +919,7 @@ impl DocumentStore for BinaryDocumentStore {
 
         for (external_id, internal_id) in deleted {
             self.highest_id.fetch_max(internal_id, Ordering::Relaxed);
-            self.locations.remove(external_id);
-            self.internal_to_external.remove(&internal_id);
+            self.ids.remove(external_id);
             self.docs.invalidate(external_id);
         }
         self.maybe_rotate_segment()
@@ -953,23 +929,15 @@ impl DocumentStore for BinaryDocumentStore {
     }
     fn current_internal_id(&self, external_id: &str) -> io::Result<Option<DocId>> {
         Ok(self
-            .locations
-            .get(external_id)
+            .ids
+            .location(external_id)
             .map(|location| location.internal_id))
     }
     fn retire_internal_ids(&mut self, old_ids: &[DocId]) {
-        for &old_id in old_ids {
-            //Remove only while the externa ids curent version is a different one so still live id is never removed
-            self.internal_to_external
-                .remove_if(&old_id, |_, external_id| {
-                    self.locations
-                        .get(external_id)
-                        .is_none_or(|loc| loc.internal_id != old_id)
-                });
-        }
+        self.ids.retire(old_ids);
     }
     fn document_count(&self) -> usize {
-        self.locations.len()
+        self.ids.len()
     }
 
     //INFO: karoc sis ir jauns foreach ko chatins rakstija no clue, bet nu taa kaa vairs viss nestaav
@@ -999,8 +967,8 @@ impl DocumentStore for BinaryDocumentStore {
                         let doc_offset = reader.position();
                         let doc = read_document(&mut reader)?;
                         let is_current = self
-                            .locations
-                            .get(doc.external_id.as_str())
+                            .ids
+                            .location(&doc.external_id)
                             .is_some_and(|loc| loc.segment == id && loc.offset == doc_offset);
                         if is_current {
                             f(&doc)?;
@@ -1373,11 +1341,7 @@ struct MapsFile {
 /// Saves the id → location maps with each segment's current length. Call it only while no
 /// document is being written, so the lengths and the maps describe the same moment.
 #[timed(database_lifecycle)]
-pub fn save_maps(
-    path: &Path,
-    locations: &DashMap<ExternalId, DocLocation>,
-    highest_id: DocId,
-) -> io::Result<()> {
+pub fn save_maps(path: &Path, ids: &IdMap, highest_id: DocId) -> io::Result<()> {
     let mut segment_ends = Vec::new();
     for id in BinaryDocumentStore::list_segment_ids(path)? {
         let seg_path = path.join(BinaryDocumentStore::segment_filename(id));
@@ -1388,12 +1352,11 @@ pub fn save_maps(
                 .len(),
         ));
     }
+    let mut entries = Vec::with_capacity(ids.len());
+    ids.for_each(|external_id, location| entries.push((external_id.to_string(), location)));
     let file_contents = MapsFile {
         segment_ends,
-        entries: locations
-            .iter()
-            .map(|e| (e.key().to_string(), *e.value()))
-            .collect(),
+        entries,
         highest_id,
     };
     let body = bincode::encode_to_vec(&file_contents, bincode::config::standard())

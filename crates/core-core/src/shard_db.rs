@@ -352,8 +352,7 @@ impl ShardDb {
         let store = BinaryDocumentStore::open_with_maps(
             &store_path,
             self.shared.docs.clone(),
-            self.shared.internal_to_external.clone(),
-            self.shared.locations.clone(),
+            self.shared.ids.clone(),
         )?;
 
         let mut db = SearchDatabase::with_shard_policy_and_snapshot(
@@ -512,12 +511,10 @@ impl ShardDb {
         for flush in replay_flushes {
             flush.wait().map_err(replay_err)?;
         }
-        let live: HashSet<DocId> = self
-            .shared
-            .locations
-            .iter()
-            .map(|entry| entry.value().internal_id)
-            .collect();
+        let mut live: HashSet<DocId> = HashSet::with_capacity(self.shared.ids.len());
+        self.shared.ids.for_each(|_, location| {
+            live.insert(location.internal_id);
+        });
         let segments = db
             .index_worker()
             .disk_segment_paths()
@@ -573,21 +570,21 @@ impl ShardDb {
 
         let mut misplaced = 0usize;
         let mut examples: Vec<String> = Vec::with_capacity(EXAMPLE_LIMIT);
-        for entry in self.shared.locations.iter() {
-            if crate::shard_for_untimed(entry.key(), self.shard_count) != self.shard_id.0 {
+        self.shared.ids.for_each(|external_id, _| {
+            if crate::shard_for_untimed(external_id, self.shard_count) != self.shard_id.0 {
                 misplaced += 1;
                 if examples.len() < EXAMPLE_LIMIT {
-                    examples.push(entry.key().to_string());
+                    examples.push(external_id.to_string());
                 }
             }
-        }
+        });
 
         if misplaced > 0 {
             error!(self.log, "documents are stored in the wrong shard and cannot be reached by id";
                 "shard_id" => self.shard_id,
                 "shard_count" => self.shard_count,
                 "misplaced" => misplaced,
-                "stored" => self.shared.locations.len(),
+                "stored" => self.shared.ids.len(),
                 "examples" => format!("{examples:?}"),
             );
         }
@@ -627,7 +624,7 @@ impl ShardDb {
         }
 
         let store_path = self.root.join("documents");
-        save_maps(&store_path, &self.shared.locations, highest_id)
+        save_maps(&store_path, &self.shared.ids, highest_id)
             .map_err(|e| CorelamoError::Internal(format!("failed to save doc maps: {e}")))?;
 
         if !self.failed {
@@ -1027,7 +1024,7 @@ impl ShardDb {
         self.flush()?;
         let store = StoreSnapshot::capture(
             self.root.join("documents"),
-            &self.shared.locations,
+            &self.shared.ids,
             self.db_ref()
                 .map_err(|e| CorelamoError::Internal(e.to_string()))?
                 .store()
@@ -1451,8 +1448,7 @@ impl ShardDb {
         let store = BinaryDocumentStore::open_with_maps(
             &store_path,
             self.shared.docs.clone(),
-            self.shared.internal_to_external.clone(),
-            self.shared.locations.clone(),
+            self.shared.ids.clone(),
         )?;
         let db = SearchDatabase::with_shard_policy_and_snapshot(
             store,
@@ -1518,12 +1514,8 @@ impl ShardDb {
             .db
             .as_ref()
             .map_or(0, |db| db.store().max_internal_id());
-        save_maps(
-            &self.root.join("documents"),
-            &self.shared.locations,
-            highest_id,
-        )
-        .map_err(|e| CorelamoError::Internal(format!("failed to save doc maps: {e}")))?;
+        save_maps(&self.root.join("documents"), &self.shared.ids, highest_id)
+            .map_err(|e| CorelamoError::Internal(format!("failed to save doc maps: {e}")))?;
         let progress = self.stats.backup_progress().clone();
         self.backup
             .create_full_backup(

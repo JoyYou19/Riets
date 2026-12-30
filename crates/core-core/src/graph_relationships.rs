@@ -136,11 +136,10 @@ const LOAD_BATCH_DOCUMENTS: usize = 10_000;
 /// use the graph costs one sequential read of its documents.
 pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
     let documents_directory = shared.root.join("documents");
-    let mut located_documents: Vec<_> = shared
-        .locations
-        .iter()
-        .map(|entry| (Arc::clone(entry.key()), *entry.value()))
-        .collect();
+    let mut located_documents = Vec::with_capacity(shared.ids.len());
+    shared.ids.for_each(|external_id, location| {
+        located_documents.push((Arc::from(external_id), location));
+    });
     located_documents.sort_unstable_by_key(|(_, location)| (location.segment, location.offset));
     let field_name = RELATIONSHIPS_FIELD.as_bytes();
     let mut skipped_documents = 0;
