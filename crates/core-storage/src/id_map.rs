@@ -1,4 +1,3 @@
-
 //new id map concept combines the location and external-> internal map into one structure
 use std::sync::{
     Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
@@ -199,7 +198,7 @@ impl IdMap {
 
     /// Adds or updates a document. A replaced internal id keeps resolving until `retire`,
     /// because searches that are running may still hold it.
-    pub fn insert(&self, external_id: ExternalId, location: DocLocation) -> Option<DocLocation> {
+    pub fn insert(&self, external_id: &ExternalId, location: DocLocation) -> Option<DocLocation> {
         let new_id = location.internal_id;
         self.shard_bits
             .store(new_id & !LOCAL_MASK, Ordering::Relaxed);
@@ -233,7 +232,7 @@ impl IdMap {
     /// Like `insert`, but forgets the replaced internal id at once.
     pub fn replace(&self, external_id: ExternalId, location: DocLocation) {
         let internal_id = location.internal_id;
-        if let Some(old) = self.insert(external_id, location)
+        if let Some(old) = self.insert(&external_id, location)
             && old.internal_id != internal_id
         {
             self.clear_slot(old.internal_id);
@@ -450,11 +449,11 @@ impl Chunk {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.used == 0
     }
 
-    pub(crate) fn slot_count(&self) -> usize {
+    pub(crate) const fn slot_count(&self) -> usize {
         self.slots.len()
     }
 }

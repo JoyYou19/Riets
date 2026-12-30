@@ -748,7 +748,7 @@ impl BinaryDocumentStore {
         for (external_id, loc) in saved.entries {
             self.highest_id
                 .fetch_max(loc.internal_id, Ordering::Relaxed);
-            self.ids.insert(Arc::from(external_id), loc);
+            self.ids.insert(&Arc::from(external_id), loc);
         }
         self.highest_id
             .fetch_max(saved.highest_id, Ordering::Relaxed);
@@ -864,7 +864,7 @@ impl DocumentStore for BinaryDocumentStore {
                 .fetch_max(location.internal_id, Ordering::Relaxed);
 
             // the old internal id stays until `retire_internal_ids`
-            self.ids.insert(Arc::clone(&external_id), location);
+            self.ids.insert(&Arc::clone(&external_id), location);
             self.docs.invalidate(&*external_id);
         }
 

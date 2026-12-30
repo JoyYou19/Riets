@@ -733,7 +733,7 @@ fn read_array_row_index(bytes: &[u8], footer: &SegmentFooter) -> io::Result<Arra
     let base = ArrayRowId::from_raw(cursor.read_u64()?);
     let count = cursor.read_u32()? as usize;
     let mut idx = ArrayRowIndex::new(base);
-
+    idx.reserve(count.min(data.len() / 24));
     for i in 0..count {
         let doc = cursor.read_u64()?;
         let parent = cursor.read_u64()?;
@@ -1113,13 +1113,8 @@ impl AggregationValues for DiskSegment {
             .map(|field| field as &dyn TextValues)
     }
     fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
-        for (&document, &array_xpath) in self
-            .array_row_index
-            .row_to_doc()
-            .iter()
-            .zip(self.array_row_index.array_xpath())
-        {
-            visit(document, array_xpath);
+        for row in self.array_row_index.rows() {
+            visit(row.doc, row.array_xpath);
         }
     }
 }

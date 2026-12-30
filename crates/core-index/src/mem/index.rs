@@ -585,13 +585,8 @@ impl AggregationValues for MemIndex {
             .map(|field| field as &dyn TextValues)
     }
     fn for_each_array_row(&self, visit: &mut dyn FnMut(DocId, XPathId)) {
-        for (&document, &array_xpath) in self
-            .array_row_index
-            .row_to_doc()
-            .iter()
-            .zip(self.array_row_index.array_xpath())
-        {
-            visit(document, array_xpath);
+        for row in self.array_row_index.rows() {
+            visit(row.doc, row.array_xpath);
         }
     }
 }

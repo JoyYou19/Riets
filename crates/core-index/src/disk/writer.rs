@@ -17,7 +17,7 @@ use crate::numeric_column::Word;
 use crate::text_values::TextFields;
 use crate::tmp_path_for;
 use crate::{
-    array_rows::ArrayRowIndex,
+    array_rows::{ArrayRowIndex, NO_PARENT_ROW},
     disk::{
         block_cursor::{BlockCursor, TermRegion},
         format::{BLOCK_LEN, SkipEntry},
@@ -872,17 +872,11 @@ fn write_doc_lengths(
 fn write_array_row_index(out: &mut impl Write, idx: &ArrayRowIndex) -> io::Result<()> {
     write_u64(out, idx.base().raw())?;
     write_u32(out, to_u32(idx.len(), "array row count exceeds u32")?)?;
-    for (((&doc, &parent), &element), &array_xpath) in idx
-        .row_to_doc()
-        .iter()
-        .zip(idx.parent_rows())
-        .zip(idx.element_indices())
-        .zip(idx.array_xpath())
-    {
-        write_u64(out, doc)?;
-        write_u64(out, parent.raw())?;
-        write_u32(out, element)?;
-        write_u32(out, array_xpath)?;
+    for row in idx.rows() {
+        write_u64(out, row.doc)?;
+        write_u64(out, row.parent.unwrap_or(NO_PARENT_ROW).raw())?;
+        write_u32(out, row.element_index)?;
+        write_u32(out, row.array_xpath)?;
     }
     Ok(())
 }
