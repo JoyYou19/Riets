@@ -10,7 +10,7 @@ mod prepare;
 mod rank;
 mod retrieval;
 mod term_lists;
-
+mod limits;
 use core_index::analyzer::text_analyzer::Analyzer;
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use roaring::RoaringTreemap;

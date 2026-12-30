@@ -1682,7 +1682,7 @@ impl ShardDb {
     /// waited for, which bounds unflushed data to about three checkpoint intervals.
     fn start_checkpoint(&mut self) -> Result<(), CorelamoError> {
         self.reap_checkpoints()?;
-        while self.pending_checkpoints.len() > 1 {
+        while !self.pending_checkpoints.is_empty() {
             let oldest = self.pending_checkpoints.pop_front().expect("len checked");
             let result = oldest.ticket.wait();
             self.finish_checkpoint(oldest.through_segment, result)?;

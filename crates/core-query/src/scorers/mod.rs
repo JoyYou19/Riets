@@ -13,6 +13,7 @@ pub(crate) use or::OrScorer;
 pub(crate) use row::RowScorer;
 pub(crate) use synonym::SynonymScorer;
 pub(crate) use term::TermScorer;
+pub(crate) mod limit;
 // Builds a clause scorer: its forms as `TermScorer`s, the best one per field winning.
 pub(crate) fn clause_scorer<'a, S: SearchStats>(
     stats: &S,

@@ -13,8 +13,7 @@ use core_index::types::DocId;
 use core_timing::timed;
 
 use crate::{
-    planner::{DENSITY_BOOST, NAME_BONUS},
-    search_hit::{SearchHit, rank_order},
+    score_limits::FieldMatch, search_hit::{SearchHit, rank_order},
 };
 
 /// Coverage is raised to this power: 0 ignores it; 4 made partial matches nearly worthless.
@@ -36,127 +35,73 @@ pub const MAX_CLAUSES: usize = 64;
 pub struct RankedGroup {
     pub hits: Vec<SearchHit>,
     pub clause_weights: Vec<f32>,
+    pub fields: Option<HashMap<DocId, Vec<FieldMatch>>>,
 }
 
-/// Share of `weights` held by the clauses set in `mask`, 0..=1; 1 when nothing has weight.
-#[must_use]
-pub fn coverage(mask: u64, weights: &[f32]) -> f32 {
-    let total: f32 = weights.iter().sum();
-    if total.is_nan() || total <= 0.0 {
-        return 1.0;
-    }
-    let held: f32 = weights
-        .iter()
-        .enumerate()
-        .take(MAX_CLAUSES)
-        .filter(|&(index, _)| {
-            u32::try_from(index)
-                .ok()
-                .and_then(|bit| mask.checked_shr(bit))
-                .is_some_and(|rest| rest & 1 != 0)
-        })
-        .map(|(_, weight)| weight)
-        .sum();
-    (held / total).clamp(0.0, 1.0)
-}
 
-/// The final score of a hit with the given coverage.
-#[must_use]
-pub fn final_score(hit: &SearchHit, coverage: f32) -> f32 {
-    let score = hit.base
-        * coverage.powf(COVERAGE_POWER)
-        * DENSITY_BOOST.mul_add(hit.distance_factor, 1.0)
-        * NAME_BONUS.mul_add(hit.name_share, 1.0);
-    if score.is_finite() {
-        score.max(0.0)
-    } else {
-        0.0
-    }
-}
-
-struct Merged {
-    hit: SearchHit,
-    // best coverage any single group measured for the document
-    best_coverage: f32,
-    // a group with clause weights saw the document, so its mask means something
-    measured: bool,
-}
-
-/// Merges the groups' hits per document, scores every hit with `final_score` and returns the
-/// best `k` in `rank_order`.
+/// Every hit once, scored, best first. A document's score is the sum of its field scores, each
+/// held under the field's `max`. Every field belongs to one group, so the groups add up.
 ///
-/// Across groups a document takes its best tier, the sum of its BM25 and the union of its
-/// matched clauses when every group split the query into the same clauses (each clause weighed
-/// by its lowest weight in any group); otherwise its best coverage in any one group.
+/// A query without clauses to weigh (a structured one, a lone prefix) is scored by its BM25.
 #[timed(search)]
 pub fn finalize(groups: Vec<RankedGroup>, k: usize) -> Vec<SearchHit> {
     if k == 0 {
         return Vec::new();
     }
-    let weighted: Vec<&[f32]> = groups
+    let limited = groups.iter().all(|group| group.fields.is_some());
+    // The groups measure a clause in different fields. When they split the query the same way
+    // they share one weight per clause: the lowest of the groups that know the clause.
+    let clause_count = groups.first().map_or(0, |group| group.clause_weights.len());
+    let shared: Option<Vec<f32>> = groups
         .iter()
-        .map(|group| group.clause_weights.as_slice())
-        .filter(|weights| !weights.is_empty())
-        .collect();
-    let combined: Option<Vec<f32>> = match weighted.first() {
-        Some(first) if weighted.iter().all(|weights| weights.len() == first.len()) => Some(
-            (0..first.len())
+        .all(|group| group.clause_weights.len() == clause_count)
+        .then(|| {
+            (0..clause_count)
                 .map(|index| {
-                    weighted
+                    groups
                         .iter()
-                        .filter_map(|weights| weights.get(index).copied())
-                        .fold(f32::INFINITY, f32::min)
+                        .filter_map(|group| group.clause_weights.get(index).copied())
+                        .filter(|weight| *weight > 0.0)
+                        .reduce(f32::min)
+                        .unwrap_or(0.0)
                 })
-                .collect(),
-        ),
-        _ => None,
-    };
+                .collect()
+        });
 
-    let capacity = groups.iter().map(|group| group.hits.len()).sum();
-    let mut merged: HashMap<DocId, Merged> = HashMap::with_capacity(capacity);
+    let mut merged: HashMap<DocId, SearchHit> = HashMap::new();
     for group in groups {
-        let measured = !group.clause_weights.is_empty();
-        for hit in group.hits {
-            let group_coverage = coverage(hit.mask, &group.clause_weights);
+        let weights = shared.as_deref().unwrap_or(&group.clause_weights);
+        let fields = group.fields.unwrap_or_default();
+        for mut hit in group.hits {
+            hit.score = if limited {
+                fields.get(&hit.doc_id).map_or(0.0, |fields| {
+                    fields.iter().map(|field| field.score(weights)).sum()
+                })
+            } else {
+                hit.base
+            };
             match merged.entry(hit.doc_id) {
                 Entry::Occupied(mut slot) => {
                     let known = slot.get_mut();
-                    if (hit.tier, hit.level) < (known.hit.tier, known.hit.level) {
-                        known.hit.tier = hit.tier;
-                        known.hit.level = hit.level;
+                    if (hit.tier, hit.level) < (known.tier, known.level) {
+                        known.tier = hit.tier;
+                        known.level = hit.level;
                     }
-                    known.hit.base += hit.base;
-                    known.hit.mask |= hit.mask;
-                    known.hit.distance_factor = known.hit.distance_factor.max(hit.distance_factor);
-                    known.hit.name_share = known.hit.name_share.max(hit.name_share);
-                    known.hit.matched_terms = known.hit.matched_terms.max(hit.matched_terms);
-                    known.hit.weight_sum = known.hit.weight_sum.saturating_add(hit.weight_sum);
-                    known.best_coverage = known.best_coverage.max(group_coverage);
-                    known.measured |= measured;
+                    known.score += hit.score;
+                    known.base += hit.base;
+                    known.mask |= hit.mask;
+                    known.matched_terms = known.matched_terms.max(hit.matched_terms);
+                    known.distance_factor = known.distance_factor.max(hit.distance_factor);
+                    known.name_share = known.name_share.max(hit.name_share);
+                    known.weight_sum = known.weight_sum.saturating_add(hit.weight_sum);
                 }
                 Entry::Vacant(slot) => {
-                    slot.insert(Merged {
-                        hit,
-                        best_coverage: group_coverage,
-                        measured,
-                    });
+                    slot.insert(hit);
                 }
             }
         }
     }
-
-    let mut hits: Vec<SearchHit> = merged
-        .into_values()
-        .map(|entry| {
-            let mut hit = entry.hit;
-            let doc_coverage = match &combined {
-                Some(weights) if entry.measured => coverage(hit.mask, weights),
-                _ => entry.best_coverage,
-            };
-            hit.score = final_score(&hit, doc_coverage);
-            hit
-        })
-        .collect();
+    let mut hits: Vec<SearchHit> = merged.into_values().collect();
     hits.sort_unstable_by(rank_order);
     hits.truncate(k);
     hits

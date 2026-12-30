@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use core_index::datetimes::parse_date;
+use core_index::document::WeightInterval;
 use core_index::document::policy::{ExactMode, FieldPolicy};
 use core_index::{
     analyzer::{Analyzer, text_analyzer::AnalyzerSet},
@@ -38,6 +39,7 @@ pub struct FieldCtx {
     pub row_keyed: bool,
     pub searchable: bool,
     pub exact: Option<ExactMode>,
+    pub limits: WeightInterval,
 }
 
 //hujna prieks arrays nezinu vai vispar vel stradaa lol
@@ -71,6 +73,7 @@ fn field_ctx(field: &FieldPolicy, policy: &IndexPolicy) -> FieldCtx {
         row_keyed: field.row_keyed,
         searchable: field.searchable(),
         exact: exact_xpath.map(|_| field.exact.unwrap_or(ExactMode::CaseInsensitive)),
+         limits: field.weight,
     }
 }
 
@@ -375,6 +378,7 @@ pub fn resolve_filters(
                         row_keyed: false,
                         exact: None,
                         searchable: false,
+                        limits: WeightInterval::DEFAULT,
                     }
                 } else {
                     field_ctx(field, policy)
@@ -582,6 +586,7 @@ fn resolve_same_element(
                     row_keyed: false,
                     searchable: false,
                     exact: None,
+                    limits: WeightInterval::DEFAULT,
                 },
                 depth: sub_field.depth,
                 nested: Some(Box::new(sub_binding)),

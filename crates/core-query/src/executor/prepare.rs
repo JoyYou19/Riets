@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use core_index::document::policy::ExactMode;
+use core_index::fuzzy::TYPO_MAX_DOC_FREQ;
 use core_index::search::{SearchIndex, SearchNumeric, SearchStats};
 use core_timing::timed;
 use roaring::RoaringTreemap;
@@ -92,6 +93,9 @@ where
                 let xpath = ctx.xpath;
                 out.insert_field(xpath, || self.field_totals(xpath));
                 for word in self.fuzzy_words(raw) {
+                    if self.index.doc_freq(&word, xpath) > TYPO_MAX_DOC_FREQ {
+                        continue;
+                    }
                     let opts = fuzzy_options(&word, *fuzziness, *spec);
                     let key = FuzzyKey::new(&word, opts);
                     // the tiers of a plan share their words: collect each word's candidates once

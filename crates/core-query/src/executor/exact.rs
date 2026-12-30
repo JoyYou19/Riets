@@ -89,6 +89,7 @@ where
             row_keyed: ctx.row_keyed,
             searchable: true,
             exact: None,
+            limits: ctx.limits,
         };
 
         let Some(((first, _), rest)) = ordered.split_first() else {

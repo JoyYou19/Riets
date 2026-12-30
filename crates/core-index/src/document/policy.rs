@@ -56,8 +56,8 @@ pub struct WeightInterval {
 }
 
 impl WeightInterval {
-    pub const TITLE: Self = Self { min: 65, max: 90 };
-    pub const TEXT: Self = Self { min: 1, max: 75 };
+    pub const TITLE: Self = Self { min: 80, max: 90 };
+    pub const TEXT: Self = Self { min: 30, max: 75 };
     pub const DEFAULT: Self = Self { min: 1, max: 100 };
 
     #[must_use]

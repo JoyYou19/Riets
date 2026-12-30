@@ -17,7 +17,7 @@ pub mod scorers;
 pub mod search_hit;
 pub mod synonyms;
 pub mod wand;
-
+pub mod score_limits;
 pub use ast::{PhraseTerm, Query, SynonymAlternative};
 pub use corpus_stats::CorpusStats;
 pub use executor::{QueryExecutor, fuzzable_words, fuzzy_options};

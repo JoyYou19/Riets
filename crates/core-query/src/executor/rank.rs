@@ -243,7 +243,7 @@ where
 
     /// The documents whose whole value in a name field is one of `keys`: level 0 the value as
     /// written, level 1 the value without its qualifier ("Tom Holland (author)").
-    fn name_docs(&self, keys: &[String], ctxs: &[FieldCtx], qualified: bool) -> RoaringTreemap {
+    pub(super)fn name_docs(&self, keys: &[String], ctxs: &[FieldCtx], qualified: bool) -> RoaringTreemap {
         let marker = if qualified {
             QUALIFIED_NAME_KEY
         } else {
@@ -613,10 +613,11 @@ where
 
         let mut hits: Vec<SearchHit> = found.into_values().collect();
         let clause_weights = self.clause_masks(&plan.clauses, ctxs, &mut hits);
-        self.apply_density(&mut hits, &plan.terms, &plain_xpaths);
+        self.apply_density(&mut hits, &plan.terms, &plain_xpaths, |_, _, _| {});
         RankedGroup {
             hits,
             clause_weights,
+            fields:None
         }
     }
 
@@ -625,7 +626,7 @@ where
     /// lowest there), as WAND weighs coverage. A clause no document has weighs 0, so an unknown
     /// word never counts against coverage. Empty when there is nothing to measure.
     #[timed(search)]
-    fn name_shares(
+    pub(super) fn name_shares(
         &self,
         plan: &RankPlan,
         ctxs: &[FieldCtx],
@@ -717,7 +718,7 @@ where
     /// How much of a document's exact value the typed tokens cover: 1 when the title is the
     /// query's tokens and nothing else, less the more words it has beyond them. Best over the
     /// exact fields; 0 when no length is known.
-    fn exact_share(&self, raw: &str, doc: DocId, ctxs: &[FieldCtx]) -> f32 {
+    pub(super)fn exact_share(&self, raw: &str, doc: DocId, ctxs: &[FieldCtx]) -> f32 {
         let tokens: HashSet<&str> = Self::exact_text(raw).split_whitespace().collect();
         if tokens.is_empty() {
             return 0.0;
@@ -912,7 +913,13 @@ where
     /// (1 when they form the phrase), times the share of the query's words the field holds, so
     /// a page with two of four words side by side gets less than one with all four. A field
     /// needs at least two of the words to count; hits without one keep their score.
-    fn apply_density(&self, hits: &mut [SearchHit], terms: &[PhraseTerm], xpaths: &[XPathId]) {
+    pub(super) fn apply_density(
+        &self,
+        hits: &mut [SearchHit],
+        terms: &[PhraseTerm],
+        xpaths: &[XPathId],
+        mut on_field: impl FnMut(DocId, usize, f32),
+    ) {
         for hit in hits.iter_mut() {
             hit.distance_factor = 0.0;
         }
@@ -945,7 +952,7 @@ where
             };
             let doc = hit.doc_id;
             let mut best: Option<f32> = None;
-            for cursors in &mut fields {
+             for (field, cursors) in fields.iter_mut().enumerate() {
                 // the words this field of the document holds, in the order they were typed
                 held.clear();
                 for (t, (cursor, buffer)) in cursors.iter_mut().zip(buffers.iter_mut()).enumerate()
@@ -982,6 +989,7 @@ where
                 }
                 let density =
                     (closeness * f32_of(count_u32(held.len()))) / f32_of(count_u32(terms.len()));
+                    on_field(doc, field, density);
                 best = Some(best.map_or(density, |known| known.max(density)));
             }
             hit.distance_factor = best.unwrap_or(0.0);
@@ -1015,7 +1023,17 @@ where
             return RankedGroup {
                 hits,
                 clause_weights: Vec::new(),
+                fields:None
             };
+        }
+        let words_only = (1..=MAX_CLAUSES).contains(&plan.clauses.len())
+            && ctxs.iter().all(|ctx| !ctx.row_keyed)
+            && plan
+                .clauses
+                .iter()
+                .all(|clause| matches!(clause, Query::Term(_) | Query::Synonym(_)));
+        if words_only {
+            return self.walk_group(plan, ctxs, k, restrict);
         }
         self.rank_cascade(plan, ctxs, k, restrict, match_mode)
     }

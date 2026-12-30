@@ -7,10 +7,7 @@ use core_index::{
 };
 
 use crate::{
-    bm25::{bm25_idf, bm25_score_scaled, bm25_upper_bound, weighted},
-    executor::phrase_matches,
-    scorer::Scorer,
-    wand::FormRef,
+    bm25::{bm25_idf, bm25_score_scaled, bm25_upper_bound, weighted}, executor::phrase_matches, score_limits::saturation, scorer::Scorer, wand::FormRef,
 };
 
 /// One query form in one field, walked as a single cursor.
@@ -123,7 +120,56 @@ impl<'a> TermScorer<'a> {
             }
         }
     }
+        /// What the current document (or array row) holds of this form: `(found, quality)`,
+    /// both 0..=1. Several words average by idf, so a longer form is not worth more.
+    pub(crate) fn evidence(&mut self, stats: &dyn SearchStats, name_field: bool) -> (f32, f32) {
+        let Some(doc) = self.doc else {
+            return (0.0, 0.0);
+        };
+        let doc_len = stats.doc_len(doc, self.xpath);
+        let (mut total, mut found, mut quality) = (0.0f64, 0.0f64, 0.0f64);
+        for (cursor, &term_idf) in self.cursors.iter_mut().zip(&self.term_idf) {
+            let share = term_idf.max(f64::EPSILON);
+            total += share;
+            if cursor.doc_id() == Some(doc) {
+                found += share;
+                quality = f64::mul_add(share, saturation(cursor.term_freq(), doc_len, self.avg_doc_len, name_field), quality);
+            }
+        }
+        if total <= 0.0 {
+            return (0.0, 0.0);
+        }
+        // self.weight is the form's own worth: 1000 is the typed word, less for a typo
+        let scale = f64::from(self.weight) / 1000.0 / total;
+        #[allow(clippy::cast_possible_truncation, reason = "both are in 0..=1")]
+        let evidence = ((found * scale) as f32, (quality * scale) as f32);
+        evidence
+    }
+        /// The form's worth, 0..=1: the most `found` or `quality` can be.
+    pub(crate) fn worth(&self) -> f32 {
+        f32::from(self.weight) / 1000.0
+    }
 
+    /// The most `quality` can be up to the returned document, from the posting blocks.
+    pub(crate) fn block_quality(&self, name_field: bool) -> Option<(f32, DocId)> {
+        let (mut total, mut quality) = (0.0f64, 0.0f64);
+        let mut last: Option<DocId> = None;
+        for (cursor, &term_idf) in self.cursors.iter().zip(&self.term_idf) {
+            // memory lists, unions and unknown document lengths have no block bound
+            let entry = cursor.block_entry().filter(|entry| entry.min_doc_len > 0)?;
+            let share = term_idf.max(f64::EPSILON);
+            total += share;
+            quality += share
+                * saturation(entry.max_tf, Some(entry.min_doc_len), self.avg_doc_len, name_field);
+            last = Some(last.map_or(entry.last_doc_id, |known| known.min(entry.last_doc_id)));
+        }
+        if total <= 0.0 {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "0..=1")]
+        let quality = (quality / total) as f32 * self.worth();
+        Some((quality, last?))
+    }
     /// Moves past `doc` when the form is on it, then aligns again.
     fn step_past(&mut self, doc: DocId) {
         if self.doc == Some(doc) {
