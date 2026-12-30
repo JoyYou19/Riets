@@ -1,0 +1,232 @@
+/*
+ * Shared style classes, loaded into Tailwind's "components" layer by index.css.
+ *
+ * Utilities always win over these, so a one-off tweak still works:
+ *   <input className="control w-20" />
+ *
+ * Put a style here when it repeats or has a clear name. Leave one-offs (gap-2, mt-4) as utilities.
+ */
+
+/* ---------- App layout ---------- */
+
+/* Sidebar + main area. Only .app-main scrolls, so the sidebar always stays put. */
+.app-shell {
+  @apply flex h-screen bg-canvas text-fg;
+}
+
+.app-sidebar {
+  @apply flex w-60 shrink-0 flex-col border-r border-line bg-surface;
+}
+
+.app-main {
+  @apply min-w-0 flex-1 overflow-auto;
+  scrollbar-gutter: stable;
+}
+
+/* Below this width the content stops shrinking and .app-main scrolls sideways instead. */
+.app-content {
+  min-width: 48rem;
+}
+
+.page {
+  @apply px-8 py-6;
+}
+
+.page-title {
+  @apply text-2xl font-semibold tracking-tight text-fg;
+}
+
+/* ---------- Navigation ---------- */
+/* NavLink sets aria-current="page" on the active link. */
+
+.nav-link {
+  @apply block rounded-md px-3 py-1.5 text-sm text-fg-soft hover:bg-hover hover:text-fg;
+
+  &[aria-current="page"] {
+    @apply bg-subtle font-medium text-fg;
+  }
+}
+
+.subnav-link {
+  @apply flex items-center gap-2 rounded-md px-2 py-1 text-sm text-fg-soft hover:bg-hover hover:text-fg;
+
+  &[aria-current="page"] {
+    @apply bg-accent-soft font-medium text-accent-fg;
+  }
+}
+
+.tab {
+  @apply -mb-px shrink-0 whitespace-nowrap border-b-2 border-transparent pb-3 text-sm text-muted hover:text-fg;
+
+  &[aria-current="page"] {
+    @apply border-accent font-medium text-fg;
+  }
+}
+
+/* ---------- Panels and cards ---------- */
+
+.panel {
+  @apply rounded-lg border border-line bg-surface;
+}
+
+.panel-header {
+  @apply flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3;
+}
+
+.panel-title {
+  @apply text-sm font-semibold text-fg;
+}
+
+/* As many equal columns as fit. Depends on the space available, not on the window width. */
+.card-grid {
+  --card-min: 16rem;
+  @apply grid gap-4;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-min)), 1fr));
+}
+
+/* For cards with wider rows, such as analyzers */
+.card-grid-wide {
+  --card-min: 20rem;
+}
+
+/* For a few summary cards: they stretch to fill the row instead of leaving empty columns */
+.stat-grid {
+  --card-min: 14rem;
+  @apply grid gap-3;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--card-min)), 1fr));
+}
+
+/* The policy editor's field and analyzer cards */
+.field-card {
+  @apply min-w-0 rounded-xl border border-line bg-surface p-4;
+}
+
+.field-card-header {
+  @apply mb-4 flex min-w-0 items-center justify-between gap-3 border-b border-line-soft pb-3;
+}
+
+/* ---------- Forms ---------- */
+
+/* Text inputs, selects and textareas */
+.control {
+  @apply rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent;
+}
+
+.control-lg {
+  @apply px-3;
+}
+
+.control-error,
+.control-validated:invalid {
+  @apply border-danger-line;
+}
+
+.checkbox {
+  @apply size-4 shrink-0 accent-accent;
+}
+
+/* Label on the left, control on the right */
+.field-row {
+  @apply flex items-center justify-between gap-3 text-sm text-fg-soft;
+
+  /* inputs and selects may shrink instead of sticking out of the card */
+  & .control {
+    @apply min-w-0;
+  }
+}
+
+/* An input with buttons next to it. Wraps when there's no room. */
+.add-row {
+  @apply flex min-w-0 flex-wrap items-center gap-3;
+
+  & > input {
+    @apply min-w-40 flex-1;
+  }
+}
+
+.form-actions {
+  @apply flex justify-end gap-2;
+}
+
+/* ---------- Text ---------- */
+
+.section-label {
+  @apply text-xs font-semibold uppercase tracking-wide text-muted;
+}
+
+.field-label {
+  @apply block text-sm font-medium text-fg-soft;
+}
+
+.row-label {
+  @apply block text-sm text-fg-soft;
+}
+
+.hint {
+  @apply text-xs text-muted;
+}
+
+.error-text {
+  @apply text-xs text-danger-fg;
+}
+
+.warning-text {
+  @apply text-xs text-warning-fg;
+}
+
+/* ---------- Tables ---------- */
+
+/* The box around a table. A table that's too wide scrolls inside it. */
+.table-box {
+  @apply overflow-x-auto rounded-lg border border-line bg-surface;
+}
+
+.data-table {
+  @apply w-full text-sm;
+
+  & thead {
+    @apply bg-subtle text-left text-xs uppercase tracking-wide text-muted;
+  }
+
+  & th {
+    @apply px-4 py-2 font-medium;
+  }
+
+  & td {
+    @apply px-4 py-2.5;
+  }
+
+  & tbody {
+    @apply divide-y divide-line-soft;
+  }
+}
+
+/* ---------- Buttons ---------- */
+
+.btn {
+  @apply inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+.btn-sm {
+  @apply px-2 py-1 text-xs;
+}
+
+.btn-md {
+  @apply px-3 py-1.5 text-sm;
+}
+
+.btn-primary {
+  @apply bg-accent text-on-accent hover:bg-accent-hover;
+}
+
+.btn-secondary {
+  @apply border border-line-strong bg-surface text-fg hover:bg-hover;
+}
+
+.btn-danger {
+  @apply bg-danger text-on-accent hover:bg-danger-hover;
+}
+
+.btn-ghost {
+  @apply text-fg-soft hover:bg-hover;
+}

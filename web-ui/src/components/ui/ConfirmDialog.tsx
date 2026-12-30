@@ -48,7 +48,7 @@ export default function ConfirmDialog({
           />
         )}
         <ErrorMessage error={error} />
-        <div className="flex justify-end gap-2">
+        <div className="form-actions">
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="danger" disabled={!canConfirm} loading={loading}>
             {confirmLabel}

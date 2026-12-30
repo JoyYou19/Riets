@@ -46,8 +46,6 @@ interface Props {
   onWildcardEnabledChange: (w: boolean) => void;
 }
 
-const inputClass =
-  "rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent";
 
 export default function SearchOptions(props: Props) {
   const { allFields } = props;
@@ -132,7 +130,7 @@ export default function SearchOptions(props: Props) {
         <label className="flex items-center gap-2 text-sm text-fg-soft">
           <input
             type="checkbox"
-            className="size-4 accent-accent"
+            className="checkbox"
             checked={props.wildcardEnabled}
             onChange={(e) => props.onWildcardEnabledChange(e.target.checked)}
           />
@@ -146,9 +144,9 @@ export default function SearchOptions(props: Props) {
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
-    <section className="rounded-lg border border-line bg-surface p-3">
-      <h3 className="text-sm font-semibold text-fg">{title}</h3>
-      {hint && <p className="mb-2 text-xs text-muted">{hint}</p>}
+    <section className="panel p-3">
+      <h3 className="panel-title">{title}</h3>
+      {hint && <p className="hint mb-2">{hint}</p>}
       {children}
     </section>
   );
@@ -191,7 +189,7 @@ function CommitInput({
           commit();
         }
       }}
-      className={`${inputClass} ${className}`}
+      className={`control ${className}`}
     />
   );
 }
@@ -210,7 +208,7 @@ function FieldSelect({
   // keep the current value selectable even if it's not in the list (e.g. from a shared URL)
   const all = options.includes(value) || !value ? options : [value, ...options];
   return (
-    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className={`${inputClass} w-40`}>
+    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className="control w-40">
       {all.map((f) => (
         <option key={f} value={f}>
           {f}
@@ -292,7 +290,7 @@ function FilterEditor({
           onRemove={() => onChange(withoutKey(filters, field))}
         />
       ))}
-      {entries.length === 0 && <p className="text-xs text-muted">No filters.</p>}
+      {entries.length === 0 && <p className="hint">No filters.</p>}
       <Button
         size="sm"
         variant="ghost"
@@ -335,7 +333,7 @@ function FilterRow({
         aria-label={`${field} value`}
         value={value === false ? "false" : "true"}
         onChange={(e) => onValueChange(e.target.value === "true")}
-        className={`${inputClass} w-28`}
+        className="control w-28"
       >
         <option value="true">is true</option>
         <option value="false">is false</option>
@@ -356,7 +354,7 @@ function FilterRow({
           className={`w-48 font-mono ${invalid ? "border-danger-line" : ""}`}
           title="a..b (inclusive), >=a, >a, <=a, <a, or an exact number"
         />
-        {invalid && <span className="text-xs text-danger-fg">not a number or range</span>}
+        {invalid && <span className="error-text">not a number or range</span>}
       </>
     );
   } else if (text) {
@@ -369,7 +367,7 @@ function FilterRow({
             const m = TEXT_MATCHES.find((x) => x.value === e.target.value);
             if (m) onValueChange(makeTextFilter(m.value, text.text));
           }}
-          className={`${inputClass} w-28`}
+          className="control w-28"
         >
           {TEXT_MATCHES.map((m) => (
             <option key={m.value} value={m.value}>
@@ -418,7 +416,7 @@ function FieldChips({
   onChange: (list: string[]) => void;
 }) {
   const all = [...new Set([...fields, ...selected])];
-  if (all.length === 0) return <p className="text-xs text-muted">No fields available.</p>;
+  if (all.length === 0) return <p className="hint">No fields available.</p>;
 
   const toggle = (f: string) =>
     onChange(selected.includes(f) ? selected.filter((x) => x !== f) : all.filter((x) => x === f || selected.includes(x)));
@@ -488,7 +486,7 @@ function SortEditor({
             const m = SORT_MODES.find((x) => x === e.target.value);
             if (m) onChange({ ...sort, mode: m === "blend" ? undefined : m });
           }}
-          className={`${inputClass} w-28`}
+          className="control w-28"
         >
           {SORT_MODES.map((m) => (
             <option key={m} value={m}>
@@ -496,7 +494,7 @@ function SortEditor({
             </option>
           ))}
         </select>
-        <span className="text-xs text-muted">
+        <span className="hint">
           {mode === "blend"
             ? "Mix field values with relevance by ratio."
             : "Sort by fields in this order, then relevance."}
@@ -519,7 +517,7 @@ function SortEditor({
               const o = SORT_ORDERS.find((x) => x === e.target.value);
               if (o) setFields({ ...fields, [field]: { ...opts, order: o === "desc" ? undefined : o } });
             }}
-            className={`${inputClass} w-28`}
+            className="control w-28"
           >
             <option value="desc">high → low</option>
             <option value="asc">low → high</option>
@@ -531,7 +529,7 @@ function SortEditor({
               const m = SORT_MODIFIERS.find((x) => x === e.target.value);
               if (m) setFields({ ...fields, [field]: { ...opts, modifier: m === "none" ? undefined : m } });
             }}
-            className={`${inputClass} w-24`}
+            className="control w-24"
             title="Compress skewed values (views, pagerank) before sorting"
           >
             {SORT_MODIFIERS.map((m) => (
@@ -553,7 +551,7 @@ function SortEditor({
                   const n = e.target.valueAsNumber;
                   setFields({ ...fields, [field]: { ...opts, ratio: Number.isNaN(n) ? undefined : n } });
                 }}
-                className={`${inputClass} w-16`}
+                className="control w-16"
               />
             </label>
           )}
@@ -570,9 +568,9 @@ function SortEditor({
       ))}
 
       {mode === "blend" && ratioSum > 100 && (
-        <p className="text-xs text-danger-fg">Ratios add up to {ratioSum}. They must total 100 or less.</p>
+        <p className="error-text">Ratios add up to {ratioSum}. They must total 100 or less.</p>
       )}
-      {entries.length === 0 && <p className="text-xs text-muted">Sorted by relevance.</p>}
+      {entries.length === 0 && <p className="hint">Sorted by relevance.</p>}
       <Button
         size="sm"
         variant="ghost"
@@ -629,7 +627,7 @@ function HighlightEditor({
                 aria-label="Highlight field"
                 value={key}
                 onChange={(e) => setFields(renameKey(fields, key, e.target.value))}
-                className={`${inputClass} w-48`}
+                className="control w-48"
               >
                 {[key, ...unused].map((k) => (
                   <option key={k} value={k}>
@@ -648,7 +646,7 @@ function HighlightEditor({
                     const n = e.target.valueAsNumber;
                     setOpt(key, opts, { number_of_fragments: Number.isNaN(n) || n === 3 ? undefined : n });
                   }}
-                  className={`${inputClass} w-16`}
+                  className="control w-16"
                 />
               </label>
               <label className="flex items-center gap-1 text-xs text-fg-soft">
@@ -662,14 +660,14 @@ function HighlightEditor({
                     const n = e.target.valueAsNumber;
                     setOpt(key, opts, { fragment_size: Number.isNaN(n) || n === 150 ? undefined : n });
                   }}
-                  className={`${inputClass} w-20`}
+                  className="control w-20"
                   title="Max bytes per fragment"
                 />
               </label>
               <label className="flex items-center gap-1 text-xs text-fg-soft">
                 <input
                   type="checkbox"
-                  className="size-4 accent-accent"
+                  className="checkbox"
                   checked={opts.sentence ?? false}
                   onChange={(e) => setOpt(key, opts, { sentence: e.target.checked || undefined })}
                 />
@@ -686,14 +684,14 @@ function HighlightEditor({
               </Button>
             </div>
             {notSearched && (
-              <p className="text-xs text-warning-fg">
+              <p className="warning-text">
                 {key} isn't in "Search in", so the search will fail. Add it there or use "every searched field".
               </p>
             )}
           </div>
         );
       })}
-      {entries.length === 0 && <p className="text-xs text-muted">No highlighting.</p>}
+      {entries.length === 0 && <p className="hint">No highlighting.</p>}
       <Button
         size="sm"
         variant="ghost"

@@ -13,7 +13,7 @@ export default function StatusOverview({ status, name }: { status: Status, name:
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="stat-grid [--card-min:10rem]">
         <StatCard label="Documents" value={formatNumber(indexed.documents)} />
         <StatCard label="Deleted" value={formatNumber(indexed.deleted)} />
         <StatCard label="Segments" value={formatNumber(indexed.segments)} />
@@ -21,7 +21,7 @@ export default function StatusOverview({ status, name }: { status: Status, name:
         <StatCard label="Shard count" value={formatNumber(status.shard_count)} />
       </div>
 
-      <div className="grid gap-3 md:grid-cols-4">
+      <div className="stat-grid">
         <MetricGroup title="Search" avgMs={m.average_search_ms} p50Ms={m.search_p50_ms} p95Ms={m.search_p95_ms} p99Ms={m.search_p99_ms}/>
         <MetricGroup
           title="Indexing"
@@ -31,8 +31,8 @@ export default function StatusOverview({ status, name }: { status: Status, name:
           p50Ms={m.indexing_p50_ms} p95Ms={m.indexing_p95_ms} p99Ms={m.indexing_p99_ms}
         />
         <MetricGroup title="Reindex" requests={m.reindex_requests} errors={m.reindex_errors} />
-        <div className="rounded-lg border border-line bg-surface px-4 py-3">
-          <p className="text-sm font-semibold text-fg">Background</p>
+        <div className="panel px-4 py-3">
+          <p className="panel-title">Background</p>
           <dl className="mt-2 space-y-1 text-sm">
             <Row label="Shards compacting" value={formatNumber(background.shards_compacting)} />
             <Row label="Shards embedding" value={formatNumber(background.shards_embedding)} />
@@ -43,7 +43,7 @@ export default function StatusOverview({ status, name }: { status: Status, name:
         </div>
       </div>
 
-      <div className="grid gap-3 md:grid-cols-3">
+      <div className="stat-grid">
         <JobCard
           db_name={name}
           title="Reindexing"
@@ -93,8 +93,8 @@ function MetricGroup({
 
 }) {
   return (
-    <div className="rounded-lg border border-line bg-surface px-4 py-3">
-      <p className="text-sm font-semibold text-fg">{title}</p>
+    <div className="panel px-4 py-3">
+      <p className="panel-title">{title}</p>
       <dl className="mt-2 space-y-1 text-sm">
         { title != "Search" && (
             <>
@@ -151,10 +151,10 @@ function JobCard({
 }) {
   const abortReindex = useAbortReindex(db_name);
   return (
-    <div className="rounded-lg border border-line bg-surface px-4 py-3">
+    <div className="panel px-4 py-3">
       <div className="flex items-center justify-between">
         <div className="flex gap-2 items-center">
-          <p className="text-sm font-semibold text-fg">{title}</p>
+          <p className="panel-title">{title}</p>
           {(abortReindex && (status === "active" || status === "preparing" || status === "waiting" || status === "failing")) && (
             <span className="cursor-pointer text-danger-fg inline-flex text-xs font-medium" onClick={() => abortReindex.mutate()}>
               abort
@@ -174,7 +174,7 @@ function JobCard({
           </div>
         </div>
       ) : (
-        <p className="mt-2 text-xs text-muted">{detail}</p>
+        <p className="hint mt-2">{detail}</p>
       )}
     </div>
   );

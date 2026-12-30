@@ -49,7 +49,7 @@ export default function RetrievePanel({ db, onEdit }: Props) {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="doc-1, doc-2"
-          className="min-w-0 flex-1 rounded-md border border-line-strong bg-surface px-3 py-1.5 font-mono text-sm outline-none focus:ring-2 focus:ring-accent"
+          className="control control-lg min-w-0 flex-1 font-mono"
         />
         <Button type="submit" variant="primary" disabled={parseIds(input).length === 0}>
           Retrieve

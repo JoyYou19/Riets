@@ -23,7 +23,7 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas px-4">
       <form
-        className="w-full max-w-sm space-y-4 rounded-lg border border-line bg-surface p-6 "
+        className="panel w-full max-w-sm space-y-4 p-6"
         onSubmit={(e) => {
           e.preventDefault();
           login.mutate({ username, password });

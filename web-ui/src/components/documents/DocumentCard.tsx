@@ -28,7 +28,7 @@ export default function DocumentCard({ doc, label, onEdit, onDelete, highlights,
           {label && <span className="mr-2 text-faint">{label}</span>}
           {id ?? "(no id)"}
           {score !== undefined && (
-            <span className="ml-2 text-xs text-muted">
+            <span className="hint ml-2">
               Score: {score.toFixed(2)}
             </span>
           )}
@@ -81,7 +81,7 @@ export default function DocumentCard({ doc, label, onEdit, onDelete, highlights,
           isLong && !expanded ? "max-h-56 overflow-y-hidden" : ""
         }`}
       >
-        <h2 className="text-xs text-muted">Document</h2>
+        <h2 className="hint">Document</h2>
         {json}
       </pre>
       {isLong && (

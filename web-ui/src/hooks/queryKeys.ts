@@ -1,4 +1,4 @@
-import type { LookupRequest } from "../types/document";
+import type { AnalyzeRequest, InfoWordsRequest, LookupRequest } from "../types/document";
 import type { DidYouMeanRequest, SearchRequest } from "../types/search";
 
 // Keys are hierarchical: everything about one database starts with ["databases", db],
@@ -7,6 +7,7 @@ export const keys = {
   users: ["users"] as const,
   serverSettings: ["server-settings"] as const,
   models: ["models"] as const,
+  timings: ["timings"] as const,
   // Separate root from ["databases", db] so refreshing the list doesn't refetch
   // every database's status/search too (and a database named "list" can't collide).
   databaseList: ["database-list"] as const,
@@ -20,6 +21,11 @@ export const keys = {
   databaseBackups: (db: string) => ["databases", db, "backups"] as const,
   databaseLogs: (db: string, date?: string) => ["databases", db, "logs", date ?? "latest"] as const,
   databaseProblems: (db: string) => ["databases", db, "problems"] as const,
+
+  databaseDiskUsage: (db: string) => ["databases", db, "disk-usage"] as const,
+
+  analyze: (db:string, req:AnalyzeRequest) => ["databases", db, "analyze", req] as const,
+  infoWords: (db:string, req: InfoWordsRequest) => ["databases", db, "info-words", req] as const,
 
   retrieve: (db: string, ids: string[]) => ["databases", db, "documents", "retrieve", ids] as const,
   lookup: (db: string, req: LookupRequest) => ["databases", db, "documents", "lookup", req] as const,

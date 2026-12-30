@@ -1,6 +1,10 @@
 import { apiFetch, seg } from "./client";
 import type {
+  AnalyzeRequest,
+  AnalyzeResponse,
   DeleteResponse,
+  InfoWordsRequest,
+  InfoWordsResponse,
   InsertResponse,
   LookupRequest,
   PartialReplace,
@@ -37,3 +41,10 @@ export const retrieveDocuments = (db: string, req: string[], signal?: AbortSigna
 
 export const lookupDocuments = (db: string, req: LookupRequest, signal?: AbortSignal) =>
   command<RetrieveResponse>(db, "lookup", req, { signal });
+
+export const infoWords = (db: string, req: InfoWordsRequest, signal?: AbortSignal) =>
+  command<InfoWordsResponse>(db, "lookup", req, { method:"POST", signal });
+
+export const analyze = (db: string, req: AnalyzeRequest, signal?: AbortSignal) =>
+  command<AnalyzeResponse>(db, "analyze", req, { method:"POST", signal });
+

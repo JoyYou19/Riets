@@ -53,8 +53,6 @@ interface Props {
   onWildcardEnabledChange: (n: boolean) => void;
 }
 
-const inputClass =
-  "rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent";
 
 export default function SearchForm({ onReset, onSubmit, all_fields, db_name, query, onQueryChange, filters, onFiltersChange, searchFields, onSearchFieldsChange, docs, onDocsChange, offset, returnFields, onReturnFieldsChange, sort, onSortChange, highlight, onHighlightChange, onOffsetChange, wildcardEnabled, onWildcardEnabledChange }: Props) {
   const [showOptions, setShowOptions]=useState(false);
@@ -82,12 +80,12 @@ export default function SearchForm({ onReset, onSubmit, all_fields, db_name, que
           ⌕
         </Button>
         <div>
-          <label htmlFor="search-docs" className="mb-1 block text-sm font-medium text-fg-soft">
+          <label htmlFor="search-docs" className="field-label mb-1">
             Results
           </label>
           <input
             id="search-docs"
-            className={`${inputClass} w-20`}
+            className="control w-20"
             type="number"
             min={1}
             value={docs}
@@ -98,12 +96,12 @@ export default function SearchForm({ onReset, onSubmit, all_fields, db_name, que
           />
         </div>
         <div>
-          <label htmlFor="search-offset" className="mb-1 block text-sm font-medium text-fg-soft">
+          <label htmlFor="search-offset" className="field-label mb-1">
             Offset
           </label>
           <input
             id="search-offset"
-            className={`${inputClass} w-20`}
+            className="control w-20"
             type="number"
             min={0}
             value={offset}
@@ -175,7 +173,7 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
             const next = [...LEAF_KINDS, ...COMBINATOR_KINDS, ...MATCH_ALL].find((k) => k === e.target.value);
             if (next) onQueryChange(convert(query, next));
           }}
-          className={`${inputClass} w-44`}
+          className="control w-44"
         >
           <optgroup label="Match">
             <option value="all">All</option>
@@ -226,7 +224,7 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
                     : FUZZINESS.find((value) => String(value) === e.target.value);
                 onQueryChange(withFuzziness(query, f));
               }}
-              className={`${inputClass} w-32`}
+              className="control w-32"
               title="Max edit distance"
             >
               <option value="">default</option>
@@ -247,7 +245,7 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
                 const f =Number(e.target.value) == 0 ? undefined: Number(e.target.value);
                 onQueryChange(withPrefixLen(query, f));
               }}
-              className={`${inputClass} w-32`}
+              className="control w-32"
               title="prefix length"
             />
             <label htmlFor={`${id}-expansions`} className="sr-only">
@@ -261,7 +259,7 @@ function QueryBox({ db_name, query, onQueryChange, onRemove, depth }: QueryBoxPr
                 const f =Number(e.target.value) == 50 ? undefined: Number(e.target.value);
                 onQueryChange(withMaxExpansions(query, f));
               }}
-              className={`${inputClass} w-32`}
+              className="control w-32"
               title="prefix length"
             />
           </>
@@ -389,7 +387,7 @@ function AutocompleteInput({
         }}
         placeholder={placeholder}
         autoFocus={autoFocus}
-        className={`${inputClass} w-full font-mono`}
+        className="control w-full font-mono"
       />
       {show && (
         <ul
@@ -413,7 +411,7 @@ function AutocompleteInput({
             >
               {opt}
               {i === 0 && opt === data?.corrected.trim() && (
-                <span className="ml-2 text-xs text-muted">best match</span>
+                <span className="hint ml-2">best match</span>
               )}
             </li>
           ))}
@@ -451,7 +449,7 @@ function GroupItems({
           onRemove={() => setItems(items.filter((_, j) => j !== i))}
         />
       ))}
-      {items.length === 0 && <p className="text-xs text-muted">Empty group, add something to match.</p>}
+      {items.length === 0 && <p className="hint">Empty group, add something to match.</p>}
       <Button size="sm" variant="ghost" className="text-accent-fg" onClick={() => setItems([...items, ""])}>
         + Add
       </Button>

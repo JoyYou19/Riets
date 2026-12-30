@@ -84,7 +84,7 @@ export default function DatabaseLogsPage() {
             setSearch(e.target.value);
             setLimit(PAGE);
           }}
-          className="min-w-48 flex-1 rounded-md border border-line-strong bg-surface px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-accent"
+          className="control control-lg min-w-48 flex-1"
         />
         <div className="flex flex-wrap gap-1" role="group" aria-label="Levels">
           {levelCounts.map(([level, count]) => {
@@ -106,7 +106,7 @@ export default function DatabaseLogsPage() {
           })}
         </div>
         <label className="flex items-center gap-1.5 text-sm text-fg-soft">
-          <input type="checkbox" className="size-4 accent-accent" checked={live} onChange={(e) => setLive(e.target.checked)} />
+          <input type="checkbox" className="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
           Live
         </label>
         <Button size="sm" onClick={() => setNewestFirst((v) => !v)} title="Change order">
@@ -157,7 +157,7 @@ export default function DatabaseLogsPage() {
           {filtered.length === 0 ? (
             <EmptyState title="Nothing matches">Change the search or level filters.</EmptyState>
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+            <div className="table-box">
               <table className="w-full font-mono text-xs">
                 <tbody>
                   {shown.map((line, i) => (

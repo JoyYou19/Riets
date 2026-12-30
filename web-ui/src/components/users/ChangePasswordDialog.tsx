@@ -39,7 +39,7 @@ export default function ChangePasswordDialog({ username, onClose }: { username: 
           error={mismatch ? "Passwords don't match" : undefined}
         />
         <ErrorMessage error={update.error} />
-        <div className="flex justify-end gap-2">
+        <div className="form-actions">
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" disabled={!canSubmit} loading={update.isPending}>
             Change password

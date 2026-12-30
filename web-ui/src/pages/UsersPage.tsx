@@ -28,7 +28,7 @@ export default function UsersPage() {
   const close = () => setDialog(null);
 
   return (
-    <div className="px-4 py-6 sm:px-8">
+    <div className="page">
       <PageHeader
         title="Users"
         description="Manage who can access the server and what they can do."

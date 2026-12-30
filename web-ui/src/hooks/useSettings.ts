@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { changeServerSettings, getServerSettings, listModels } from "../api/settings";
+import { changeServerSettings, getServerSettings, listModels, timings } from "../api/settings";
 import { keys } from "./queryKeys";
+import type { TimingsRequest } from "../types/api";
 
 export const useServerSettings = () =>
   useQuery({
@@ -23,5 +24,12 @@ export function useChangeServerSettings() {
     mutationFn: changeServerSettings,
     // returned, so the mutation ends only when the new values are here
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.serverSettings }),
+  });
+}
+
+export function useTimings(req?: TimingsRequest){
+  useQuery({
+    queryKey: keys.timings,
+    queryFn: ({ signal }) => timings(req, signal),
   });
 }

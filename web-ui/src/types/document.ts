@@ -60,3 +60,62 @@ export type UpsertResponse=ApiResponse<{
     failed?:number,
     results?:Results[]
 }>;
+
+export interface InfoWordsRequest{
+    words:string[]
+}
+
+export interface WordInfo{
+    word: string,
+    occurrences: number,
+    documents: number,
+}
+
+export type InfoWordsResponse=ApiResponse<{
+    words: WordInfo[]
+}>;
+
+export interface AnalyzeRequest{
+    options?:{
+        full?:boolean
+    },
+   docs: Record<string, unknown> | Record<string, unknown>[] 
+}
+
+export interface Token{
+    end: number,
+    position: number,
+    position_length: number,
+    start:number,
+    text: string
+}
+
+export interface TextAnalysis{
+    filtered:string,
+    tokens: Token[],
+    value: string
+}
+
+export interface ExactAnalysis{
+    marker?:string,
+    tokens: string[],
+    value: string
+}
+
+export type AnalyzeValue =
+    | string
+    | number
+    | boolean
+    | null
+    | TextAnalysis
+    | ExactAnalysis
+    | AnalyzeValue[]
+    | AnalyzeDocument;
+
+export interface AnalyzeDocument {
+    [field: string]: AnalyzeValue;
+}
+
+export type AnalyzeResponse = ApiResponse<
+    AnalyzeDocument | AnalyzeDocument[]
+>;
