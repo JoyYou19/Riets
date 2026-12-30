@@ -605,63 +605,162 @@ fn read_footer(bytes: &[u8]) -> io::Result<SegmentFooter> {
     })
 }
 
-/// The field lengths of a segment's documents. Scoring asks for one per scored posting, so a field
-/// most of the segment's documents have is a dense array over the segment's doc ids (a lookup is
-/// an index instead of a tree walk, and 4 bytes per document instead of a tree entry); a field
-/// few documents have keeps a map.
+/// The field lengths of a segment's documents. Scoring asks for one per scored posting, so a
+/// field is a dense array over the segment's doc ids (a lookup is an index) unless a list of only
+/// the documents that have it is smaller.
 pub struct DocLengths {
     fields: Vec<(XPathId, FieldLengths)>,
 }
 
 enum FieldLengths {
-    // `u32::MAX`: the document has no such field
-    Dense { first: DocId, lens: Vec<u32> },
+    Dense { first: DocId, lens: Lens },
     Sparse(Vec<(DocId, u32)>),
 }
 
-impl DocLengths {
-    fn from_entries(entries: Vec<(DocId, XPathId, u32)>) -> Self {
-        let mut by_field: BTreeMap<XPathId, Vec<(DocId, u32)>> = BTreeMap::new();
-        for (doc_id, xpath, len) in entries {
-            by_field.entry(xpath).or_default().push((doc_id, len));
+//how many bytes
+enum Lens {
+    One(Vec<u8>),
+    Two(Vec<u16>),
+    Four(Vec<u32>),
+}
+
+impl Lens {
+    /// Bytes per document for a field whose longest length is `longest`.
+    const fn width_for(longest: u32) -> u64 {
+        if longest < u8::MAX as u32 {
+            1
+        } else if longest < u16::MAX as u32 {
+            2
+        } else {
+            4
         }
-        let fields = by_field
-            .into_iter()
-            .map(|(xpath, docs)| {
-                let first = docs.iter().map(|&(doc, _)| doc).min().unwrap_or(0);
-                let last = docs.iter().map(|&(doc, _)| doc).max().unwrap_or(0);
-                let span = last.saturating_sub(first).saturating_add(1);
-                // dense when at least a quarter of the span has the field
-                let lengths = match usize::try_from(span) {
-                    Ok(span_len) if span <= (docs.len() as u64).saturating_mul(4) => {
-                        let mut lens = vec![u32::MAX; span_len];
-                        for (doc, len) in docs {
-                            let slot = usize::try_from(doc - first)
-                                .ok()
-                                .and_then(|index| lens.get_mut(index));
-                            if let Some(slot) = slot {
-                                *slot = len;
-                            }
-                        }
-                        FieldLengths::Dense { first, lens }
-                    }
-                    _ => {
-                        let mut docs = docs;
-                        if !docs.is_sorted_by_key(|&(doc, _)| doc) {
-                            docs.sort_unstable_by_key(|&(doc, _)| doc);
-                        }
-                        FieldLengths::Sparse(docs)
-                    }
-                };
-                (xpath, lengths)
-            })
+    }
+
+    fn missing(width: u64, documents: usize) -> Self {
+        match width {
+            1 => Self::One(vec![u8::MAX; documents]),
+            2 => Self::Two(vec![u16::MAX; documents]),
+            _ => Self::Four(vec![u32::MAX; documents]),
+        }
+    }
+
+    fn set(&mut self, at: usize, len: u32) {
+        match self {
+            Self::One(lens) => {
+                if let (Some(slot), Ok(len)) = (lens.get_mut(at), u8::try_from(len)) {
+                    *slot = len;
+                }
+            }
+            Self::Two(lens) => {
+                if let (Some(slot), Ok(len)) = (lens.get_mut(at), u16::try_from(len)) {
+                    *slot = len;
+                }
+            }
+            Self::Four(lens) => {
+                if let Some(slot) = lens.get_mut(at) {
+                    *slot = len;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn get(&self, at: usize) -> Option<u32> {
+        match self {
+            Self::One(lens) => {
+                let len = *lens.get(at)?;
+                (len != u8::MAX).then_some(u32::from(len))
+            }
+            Self::Two(lens) => {
+                let len = *lens.get(at)?;
+                (len != u16::MAX).then_some(u32::from(len))
+            }
+            Self::Four(lens) => {
+                let len = *lens.get(at)?;
+                (len != u32::MAX).then_some(len)
+            }
+        }
+    }
+
+    const fn documents(&self) -> usize {
+        match self {
+            Self::One(lens) => lens.len(),
+            Self::Two(lens) => lens.len(),
+            Self::Four(lens) => lens.len(),
+        }
+    }
+}
+
+/// What the first pass learns about a field, to give it the right size before filling it.
+struct FieldShape {
+    documents: usize,
+    first: DocId,
+    last: DocId,
+    longest: u32,
+}
+
+impl FieldShape {
+    fn empty_lengths(&self) -> FieldLengths {
+        let width = Lens::width_for(self.longest);
+        let span = (self.last - self.first).saturating_add(1);
+        let sparse_bytes = (self.documents as u64).saturating_mul(size_of::<(DocId, u32)>() as u64);
+        match usize::try_from(span) {
+            Ok(documents) if span.saturating_mul(width) <= sparse_bytes => FieldLengths::Dense {
+                first: self.first,
+                lens: Lens::missing(width, documents),
+            },
+            _ => FieldLengths::Sparse(Vec::with_capacity(self.documents)),
+        }
+    }
+}
+
+impl DocLengths {
+    /// Goes over `entries` twice, so nothing but the result is held in memory.
+    fn from_entries(entries: impl Iterator<Item = (DocId, XPathId, u32)> + Clone) -> Self {
+        let mut shapes: BTreeMap<XPathId, FieldShape> = BTreeMap::new();
+        for (doc, xpath, len) in entries.clone() {
+            let shape = shapes.entry(xpath).or_insert(FieldShape {
+                documents: 0,
+                first: doc,
+                last: doc,
+                longest: 0,
+            });
+            shape.documents += 1;
+            shape.first = shape.first.min(doc);
+            shape.last = shape.last.max(doc);
+            shape.longest = shape.longest.max(len);
+        }
+
+        let mut fields: BTreeMap<XPathId, FieldLengths> = shapes
+            .iter()
+            .map(|(&xpath, shape)| (xpath, shape.empty_lengths()))
             .collect();
-        Self { fields }
+        for (doc, xpath, len) in entries {
+            match fields.get_mut(&xpath) {
+                Some(FieldLengths::Dense { first, lens }) => {
+                    if let Ok(at) = usize::try_from(doc - *first) {
+                        lens.set(at, len);
+                    }
+                }
+                Some(FieldLengths::Sparse(docs)) => docs.push((doc, len)),
+                None => {}
+            }
+        }
+        for lengths in fields.values_mut() {
+            if let FieldLengths::Sparse(docs) = lengths
+                && !docs.is_sorted_by_key(|&(doc, _)| doc)
+            {
+                docs.sort_unstable_by_key(|&(doc, _)| doc);
+            }
+        }
+        Self {
+            fields: fields.into_iter().collect(),
+        }
     }
 
     #[must_use]
     pub fn get(&self, doc_id: DocId, xpath: XPathId) -> Option<u32> {
-        // built from a BTreeMap, so `fields` is sorted by xpath
+       
         let at = self
             .fields
             .binary_search_by_key(&xpath, |(field, _)| *field)
@@ -669,8 +768,7 @@ impl DocLengths {
         let (_, lengths) = self.fields.get(at)?;
         match lengths {
             FieldLengths::Dense { first, lens } => {
-                let index = usize::try_from(doc_id.checked_sub(*first)?).ok()?;
-                lens.get(index).copied().filter(|&len| len != u32::MAX)
+                lens.get(usize::try_from(doc_id.checked_sub(*first)?).ok()?)
             }
             FieldLengths::Sparse(docs) => {
                 let at = docs.binary_search_by_key(&doc_id, |&(doc, _)| doc).ok()?;
@@ -685,12 +783,11 @@ impl DocLengths {
             |(xpath, lengths)| -> Box<dyn Iterator<Item = ((DocId, XPathId), u32)> + '_> {
                 let xpath = *xpath;
                 match lengths {
-                    FieldLengths::Dense { first, lens } => Box::new(
-                        lens.iter()
-                            .enumerate()
-                            .filter(|&(_, &len)| len != u32::MAX)
-                            .map(move |(index, &len)| ((*first + (index as DocId), xpath), len)),
-                    ),
+                    FieldLengths::Dense { first, lens } => {
+                        Box::new((0..lens.documents()).filter_map(move |at| {
+                            Some(((*first + at as DocId, xpath), lens.get(at)?))
+                        }))
+                    }
                     FieldLengths::Sparse(docs) => {
                         Box::new(docs.iter().map(move |&(doc, len)| ((doc, xpath), len)))
                     }
@@ -707,18 +804,20 @@ fn read_doc_lengths(bytes: &[u8], footer: &SegmentFooter) -> io::Result<DocLengt
         footer.doc_lengths_len,
         "doc lengths",
     )?;
-    let mut cursor = Cursor::new(data);
-    let count = cursor.read_u32()? as usize;
-    // each entry is 16 bytes: a bogus count in a corrupt file must not allocate gigabytes
-    let mut entries = Vec::with_capacity(count.min(data.len() / 16));
-
-    for _ in 0..count {
-        let doc_id = cursor.read_u64()?; // read doc_id
-        let xpath = cursor.read_u32()?;
-        let len = cursor.read_u32()?;
-        entries.push((doc_id, xpath, len));
-    }
-
+    let count = read_u32_at(data, 0)? as usize;
+    // each entry is 16 bytes: doc id, field, length
+    let entries = count
+        .checked_mul(16)
+        .and_then(|length| data.get(4..)?.get(..length))
+        .ok_or_else(|| invalid("doc lengths past their section"))?;
+    let entries = entries.as_chunks::<16>().0.iter().map(|entry| {
+        let entry = u128::from_le_bytes(*entry);
+        (
+            entry as DocId,
+            (entry >> 64) as XPathId,
+            (entry >> 96) as u32,
+        )
+    });
     Ok(DocLengths::from_entries(entries))
 }
 
