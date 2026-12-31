@@ -11,6 +11,7 @@ use std::{
 
 use crate::bkd::Slots;
 use crate::disk::format::{NUMERIC_DENSE, NUMERIC_NARROW_SLOTS, TEXT_DENSE};
+use crate::disk::reader::DocLengths;
 use crate::document::indexed::BoolField;
 use crate::document_values::DocValues;
 use crate::numeric_column::Word;
@@ -794,7 +795,9 @@ pub fn write_segment_to<W: Write + Seek>(
     let (fields, term_count) = writer.finish()?;
 
     let doc_lengths_offset = out.stream_position()?;
-    write_doc_lengths(out, segment.doc_lengths())?;
+    write_doc_lengths(out, || {
+        segment.doc_lengths().iter().map(|(&key, &len)| (key, len))
+    })?;
     let doc_lengths_end = out.stream_position()?;
 
     let dictionary_offset = out.stream_position()?;
@@ -842,13 +845,19 @@ pub fn write_segment_to<W: Write + Seek>(
 }
 
 #[timed(writing_files)]
-fn write_doc_lengths(
+fn write_doc_lengths<Entries>(
     out: &mut impl Write,
-    doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
-) -> io::Result<()> {
-    write_u32(out, to_u32(doc_lengths.len(), "doc length exceeds u32")?)?;
+    doc_lengths: impl Fn() -> Entries,
+) -> io::Result<()>
+where
+    Entries: Iterator<Item = ((DocId, XPathId), u32)>,
+{
+    write_u32(
+        out,
+        to_u32(doc_lengths().count(), "doc length exceeds u32")?,
+    )?;
 
-    for (&(doc_id, xpath), &len) in doc_lengths {
+    for ((doc_id, xpath), len) in doc_lengths() {
         //maybe change to DocId
         write_u64(out, doc_id)?;
         write_u32(out, xpath)?;
@@ -875,7 +884,7 @@ pub(crate) fn write_merged_segment<'s, Term: AsRef<[u8]>>(
     path: impl AsRef<Path>,
     terms: impl Iterator<Item = (XPathId, Term, Vec<MergeSource<'s>>)>,
     deleted: &DeleteSet,
-    doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
+    doc_lengths: &DocLengths,
     numeric_fields: &NumericFields,
     text_fields: &TextFields,
     array_row_index: &ArrayRowIndex,
@@ -907,7 +916,7 @@ pub(crate) fn write_merged_segment_to<'s, Term: AsRef<[u8]>, W: Write + Seek>(
     out: &mut W,
     terms: impl Iterator<Item = (XPathId, Term, Vec<MergeSource<'s>>)>,
     deleted: &DeleteSet,
-    doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
+    doc_lengths: &DocLengths,
     numeric_fields: &NumericFields,
     text_fields: &TextFields,
     array_row_index: &ArrayRowIndex,
@@ -916,18 +925,17 @@ pub(crate) fn write_merged_segment_to<'s, Term: AsRef<[u8]>, W: Write + Seek>(
     write_header(out)?;
 
     let mut writer: FieldWriter<Term> = FieldWriter::new();
-    let field_lengths = lengths_by_field(doc_lengths);
+
     for (xpath, term, sources) in terms {
-        let lengths = field_lengths.get(&xpath);
         writer.push(out, xpath, term, &sources, deleted, |document| {
-            lengths.and_then(|lengths| lengths.get(document))
+            doc_lengths.get(document, xpath)
         })?;
     }
 
     let (fields, term_count) = writer.finish()?;
 
     let doc_lengths_offset = out.stream_position()?;
-    write_doc_lengths(out, doc_lengths)?;
+    write_doc_lengths(out, || doc_lengths.iter())?;
     let doc_lengths_end = out.stream_position()?;
 
     let dictionary_offset = out.stream_position()?;
@@ -940,8 +948,12 @@ pub(crate) fn write_merged_segment_to<'s, Term: AsRef<[u8]>, W: Write + Seek>(
     let text_fields_offset = write_text_fields(out, text_fields)?;
     let text_fields_end = out.stream_position()?;
 
-    let doc_id_range =
-        compute_doc_id_range(doc_lengths, numeric_fields, text_fields).unwrap_or((0, 0));
+    let doc_id_range = compute_doc_id_range(
+        doc_lengths.iter().map(|((id, _), _)| id),
+        numeric_fields,
+        text_fields,
+    )
+    .unwrap_or((0, 0));
     let array_row_index_offset = out.stream_position()?;
     write_array_row_index(out, array_row_index)?;
     let array_row_index_end = out.stream_position()?;

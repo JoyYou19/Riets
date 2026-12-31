@@ -8,7 +8,7 @@
 
 use std::{
     fs::{File, OpenOptions, metadata},
-    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -52,6 +52,9 @@ pub const DEFAULT_SEGMENT_SIZE: u64 = 128 * 1024 * 1024;
 //JAUNS COMPACTIONS KONCEPTS
 const MAPS_EXTENTION: &str = "maps.bin";
 pub const MAPS_TMP_EXTENTION: &str = "maps.bin.tmp";
+/// Magic, then the checksum of everything after the header.
+const MAPS_HEADER_LEN: usize = MAPS_MAGIC.len() + 4;
+const MAPS_IO_BUFFER: usize = 1 << 20;
 const COMPACTION_IO_BUFFER: usize = 1 << 20;
 const COMPACTION_MAX_BYTES_PER_SEC: u64 = 64 * 1024 * 1024;
 const MAX_CONCURRENT_COMPACTIONS: usize = 2;
@@ -62,6 +65,34 @@ static COMPACTION_SLOTS: (std::sync::Mutex<usize>, std::sync::Condvar) =
 const READ_RESERVE: usize = 1 << 20;
 /// How far the store was safely on disk at the last sync: segment id, offset and a CRC.
 const SYNCED_END_FILE: &str = "synced_end.bin";
+fn encode_into(value: impl bincode::Encode, out: &mut impl Write) -> io::Result<()> {
+    bincode::encode_into_std_write(value, out, bincode::config::standard())
+        .map(drop)
+        .map_err(|e| io::Error::other(format!("failed to encode maps: {e}")))
+}
+
+fn decode_from<T: bincode::Decode<()>>(reader: &mut impl Read) -> io::Result<T> {
+    bincode::decode_from_std_read(reader, bincode::config::standard())
+        .map_err(|e| damaged(&format!("maps file: {e}")))
+}
+
+/// Keeps the checksum of everything written through it.
+struct ChecksumWriter<W> {
+    inner: W,
+    crc: crc32fast::Hasher,
+}
+
+impl<W: Write> Write for ChecksumWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(bytes)?;
+        self.crc.update(bytes.get(..written).unwrap_or_default());
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
 struct CompactionPermit;
 
 impl CompactionPermit {
@@ -169,15 +200,16 @@ fn dead_fraction(live: u64, total: u64) -> f64 {
 }
 pub struct StoreSnapshot {
     dir: PathBuf,
-    entries: Vec<(ExternalId, DocLocation)>,
+    entries: Vec<DocLocation>,
     highest_id: DocId,
 }
 impl StoreSnapshot {
     #[must_use]
     pub fn capture(dir: PathBuf, ids: &IdMap, highest_id: DocId) -> Self {
-        let mut entries: Vec<(ExternalId, DocLocation)> = Vec::with_capacity(ids.len());
-        ids.for_each(|external_id, location| entries.push((Arc::from(external_id), location)));
-        entries.sort_unstable_by_key(|(_, location)| location.internal_id);
+        let mut entries: Vec<DocLocation> = Vec::with_capacity(ids.len());
+        ids.for_each(|_, location| entries.push(location));
+        entries.sort_unstable_by_key(|location| location.internal_id);
+
         Self {
             dir,
             entries,
@@ -239,7 +271,7 @@ impl DocumentStore for StoreSnapshot {
         f: &mut dyn FnMut(&StoredDocument) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut source: Option<OpenSegment> = None;
-        for (external_id, location) in &self.entries {
+        for location in &self.entries {
             let reuse = matches!(&source, Some((segment, _, _)) if *segment == location.segment);
             if !reuse {
                 source = Some((
@@ -255,12 +287,16 @@ impl DocumentStore for StoreSnapshot {
             let doc = read_document(reader)?;
             *position = location.offset + u64::from(location.len);
 
-            if *doc.external_id != **external_id || doc.internal_id != location.internal_id {
+            if doc.internal_id != location.internal_id {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
-                        "segment {} offset {}: expected '{external_id}', found '{}'",
-                        location.segment, location.offset, doc.external_id
+                        "segment {} offset {}: expected document {}, found {} ('{}')",
+                        location.segment,
+                        location.offset,
+                        location.internal_id,
+                        doc.internal_id,
+                        doc.external_id
                     ),
                 ));
             }
@@ -721,34 +757,70 @@ impl BinaryDocumentStore {
         self.docs.invalidate(external_id);
     }
 
-    /// Loads the maps file and reads only what was written after it was saved. Returns false
-    /// when the file is missing, from an older version, or does not match the segments on disk;
-    /// the maps are then left empty for a full scan.
+    fn read_maps(&self) -> io::Result<Option<MapsFile>> {
+        let file = match File::open(self.path.with_extension(MAPS_EXTENTION)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut reader = BufReader::with_capacity(MAPS_IO_BUFFER, file);
+        let mut header = [0u8; MAPS_HEADER_LEN];
+        reader
+            .read_exact(&mut header)
+            .map_err(|_short| damaged("maps file header"))?;
+        let stored_crc = header
+            .strip_prefix(MAPS_MAGIC.as_slice())
+            .and_then(|crc| crc.first_chunk::<4>())
+            .ok_or_else(|| damaged("maps file header"))?;
+        let mut crc = crc32fast::Hasher::new();
+        loop {
+            let chunk = reader.fill_buf()?;
+            if chunk.is_empty() {
+                break;
+            }
+            crc.update(chunk);
+            let read = chunk.len();
+            reader.consume(read);
+        }
+        if u32::from_le_bytes(*stored_crc) != crc.finalize() {
+            return Err(damaged("maps file checksum mismatch"));
+        }
+
+        reader.seek(SeekFrom::Start(MAPS_HEADER_LEN as u64))?;
+        let segment_ends: Vec<(u32, u64)> = decode_from(&mut reader)?;
+        let count: u64 = decode_from(&mut reader)?;
+        let mut in_use = HashSet::default();
+        let mut highest_id = 0;
+        for _ in 0..count {
+            let (external_id, location): (String, DocLocation) = decode_from(&mut reader)?;
+            in_use.insert(location.segment);
+            highest_id = highest_id.max(location.internal_id);
+            self.ids.insert(&Arc::from(external_id), location);
+        }
+        let saved_highest_id: DocId = decode_from(&mut reader)?;
+        Ok(Some(MapsFile {
+            segment_ends,
+            in_use,
+            highest_id: highest_id.max(saved_highest_id),
+        }))
+    }
     fn load_from_maps(&self) -> io::Result<bool> {
-        let saved = match read_maps(&self.path) {
+        let saved = match self.read_maps() {
             Ok(Some(saved)) => saved,
             Ok(None) => return self.scan_instead("the maps file is missing"),
             Err(e) => return self.scan_instead(&e.to_string()),
         };
         let ids = Self::list_segment_ids(&self.path)?;
 
-        // 2. the snapshot must still describe the segments on disk
-        let in_use: HashSet<u32> = saved.entries.iter().map(|(_, loc)| loc.segment).collect();
         let mut tails: Vec<(u32, u64)> = Vec::new();
         for &(id, end) in &saved.segment_ends {
             let seg_path = self.path.join(Self::segment_filename(id));
             match metadata(&seg_path) {
                 Ok(meta) if meta.len() >= end => tails.push((id, end)),
                 // deleted by compaction after the snapshot, and nothing points into it
-                Err(e) if e.kind() == io::ErrorKind::NotFound && !in_use.contains(&id) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !saved.in_use.contains(&id) => {}
                 _ => return self.scan_instead("a segment doesn't match the maps file"),
             }
-        }
-
-        for (external_id, loc) in saved.entries {
-            self.highest_id
-                .fetch_max(loc.internal_id, Ordering::Relaxed);
-            self.ids.insert(&Arc::from(external_id), loc);
         }
         self.highest_id
             .fetch_max(saved.highest_id, Ordering::Relaxed);
@@ -1331,11 +1403,11 @@ pub fn read_documents_at_path(
         .collect()
 }
 
-#[derive(bincode::Encode, bincode::Decode)]
 struct MapsFile {
     /// Every segment's length when the maps were saved: anything past it was written later.
     segment_ends: Vec<(u32, u64)>,
-    entries: Vec<(String, DocLocation)>,
+    /// The segments that hold at least one document.
+    in_use: HashSet<u32>,
     highest_id: DocId,
 }
 /// Saves the id → location maps with each segment's current length. Call it only while no
@@ -1352,23 +1424,40 @@ pub fn save_maps(path: &Path, ids: &IdMap, highest_id: DocId) -> io::Result<()> 
                 .len(),
         ));
     }
-    let mut entries = Vec::with_capacity(ids.len());
-    ids.for_each(|external_id, location| entries.push((external_id.to_string(), location)));
-    let file_contents = MapsFile {
-        segment_ends,
-        entries,
-        highest_id,
-    };
-    let body = bincode::encode_to_vec(&file_contents, bincode::config::standard())
-        .map_err(|e| io::Error::other(format!("failed to encode maps: {e}")))?;
-    let mut bytes = Vec::with_capacity(body.len() + 12);
-    bytes.extend_from_slice(MAPS_MAGIC);
-    bytes.extend_from_slice(&crc32fast::hash(&body).to_le_bytes());
-    bytes.extend_from_slice(&body);
     let map_tmp = path.with_extension(MAPS_TMP_EXTENTION);
     let map_dst = path.with_extension(MAPS_EXTENTION);
     let mut file = File::create(&map_tmp).map_err(|e| with_path(&e, &map_tmp))?;
-    file.write_all(&bytes)?;
+    file.write_all(MAPS_MAGIC)?;
+    file.write_all(&[0; 4])?; // the checksum, filled in below
+    let mut out = BufWriter::with_capacity(
+        MAPS_IO_BUFFER,
+        ChecksumWriter {
+            inner: file,
+            crc: crc32fast::Hasher::new(),
+        },
+    );
+    encode_into(&segment_ends, &mut out)?;
+    let count = ids.len() as u64;
+    encode_into(count, &mut out)?;
+    let mut written = 0u64;
+    let mut result = Ok(());
+    ids.for_each(|external_id, location| {
+        if result.is_ok() {
+            result = encode_into((external_id, location), &mut out);
+            written += 1;
+        }
+    });
+    result?;
+    if written != count {
+        return Err(io::Error::other("documents changed while saving the maps"));
+    }
+    encode_into(highest_id, &mut out)?;
+    let ChecksumWriter {
+        inner: mut file,
+        crc,
+    } = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+    file.seek(SeekFrom::Start(MAPS_MAGIC.len() as u64))?;
+    file.write_all(&crc.finalize().to_le_bytes())?;
     file.sync_all()?;
     std::fs::rename(&map_tmp, &map_dst).map_err(|e| with_path(&e, &map_dst))?;
     if let Some(parent) = map_dst.parent() {
@@ -1377,23 +1466,6 @@ pub fn save_maps(path: &Path, ids: &IdMap, highest_id: DocId) -> io::Result<()> 
     Ok(())
 }
 
-fn read_maps(path: &Path) -> io::Result<Option<MapsFile>> {
-    let bytes = match std::fs::read(path.with_extension(MAPS_EXTENTION)) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let (stored_crc, body) = bytes
-        .strip_prefix(MAPS_MAGIC.as_slice())
-        .and_then(|rest| rest.split_first_chunk::<4>())
-        .ok_or_else(|| damaged("maps file header"))?;
-    if u32::from_le_bytes(*stored_crc) != crc32fast::hash(body) {
-        return Err(damaged("maps file checksum mismatch"));
-    }
-    bincode::decode_from_slice(body, bincode::config::standard())
-        .map(|(maps, _)| Some(maps))
-        .map_err(|e| damaged(&format!("maps file: {e}")))
-}
 fn segment_magic(seg_path: &Path) -> io::Result<[u8; 8]> {
     let mut magic = [0u8; 8];
     File::open(seg_path)

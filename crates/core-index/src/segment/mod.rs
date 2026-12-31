@@ -16,13 +16,13 @@ use crate::{
 /// (`doc_lengths`) and numeric-only (BKD points) sources.
 #[must_use]
 pub fn compute_doc_id_range(
-    doc_lengths: &BTreeMap<(DocId, XPathId), u32>,
+    ids: impl Iterator<Item = DocId>,
     numeric_fields: &NumericFields,
     text_fields: &TextFields,
 ) -> Option<(DocId, DocId)> {
     let mut range: Option<(DocId, DocId)> = None;
 
-    for &(doc_id, _) in doc_lengths.keys() {
+    for doc_id in ids { 
         if doc_id & ARRAY_ROW_FLAG != 0 {
             continue; // array row id, not a document id
         }

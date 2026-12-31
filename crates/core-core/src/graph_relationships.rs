@@ -137,16 +137,17 @@ const LOAD_BATCH_DOCUMENTS: usize = 10_000;
 pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
     let documents_directory = shared.root.join("documents");
     let mut located_documents = Vec::with_capacity(shared.ids.len());
-    shared.ids.for_each(|external_id, location| {
-        located_documents.push((Arc::from(external_id), location));
-    });
-    located_documents.sort_unstable_by_key(|(_, location)| (location.segment, location.offset));
+    shared
+        .ids
+        .for_each(|_, location| located_documents.push(location));
+    located_documents.sort_unstable_by_key(|location| (location.segment, location.offset));
+   
     let field_name = RELATIONSHIPS_FIELD.as_bytes();
     let mut skipped_documents = 0;
     for batch in located_documents.chunks(LOAD_BATCH_DOCUMENTS) {
         let batch_locations: Vec<(u32, u64)> = batch
             .iter()
-            .map(|(_, location)| (location.segment, location.offset))
+            .map(|location| (location.segment, location.offset))
             .collect();
         let stored_documents: Vec<std::io::Result<_>> =
             match read_documents_at_path(&documents_directory, &batch_locations) {
@@ -154,7 +155,7 @@ pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
                 // one unreadable document: read this batch one by one so only it is skipped
                 Err(_batch_error) => batch
                     .iter()
-                    .map(|(_, location)| {
+                    .map(|location| {
                         read_document_at_path(
                             &documents_directory,
                             location.segment,
@@ -163,7 +164,7 @@ pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
                     })
                     .collect::<Vec<_>>(),
             };
-        for ((document_id, _), stored) in batch.iter().zip(stored_documents) {
+        for stored in stored_documents {
             let Ok(stored) = stored else {
                 skipped_documents += 1;
                 continue;
@@ -175,7 +176,7 @@ pub fn load_shard(graph: &mut GraphStore, shared: &SharedShardState) -> usize {
             {
                 continue; // no relationships: nothing to add
             }
-            if !apply_stored_relationships(graph, document_id, &stored.source) {
+            if !apply_stored_relationships(graph, &stored.external_id, &stored.source) {
                 skipped_documents += 1;
             }
         }

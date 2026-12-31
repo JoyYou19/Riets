@@ -22,6 +22,7 @@ use core_protocol::{
 };
 use core_timing::timed;
 use indexmap::IndexMap;
+use roaring::RoaringTreemap;
 use simd_json::OwnedValue;
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -511,7 +512,7 @@ impl ShardDb {
         for flush in replay_flushes {
             flush.wait().map_err(replay_err)?;
         }
-        let mut live: HashSet<DocId> = HashSet::with_capacity(self.shared.ids.len());
+        let mut live = RoaringTreemap::new();
         self.shared.ids.for_each(|_, location| {
             live.insert(location.internal_id);
         });
@@ -528,7 +529,7 @@ impl ShardDb {
                 if (doc_id & ARRAY_ROW_FLAG) != 0 {
                     continue; // array row id, not a document id
                 }
-                if !live.contains(&doc_id) && !snapshot.is_deleted(doc_id) {
+                if !live.contains(doc_id) && !snapshot.is_deleted(doc_id) {
                     stale.insert(doc_id);
                 }
             }

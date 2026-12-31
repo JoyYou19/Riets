@@ -1,18 +1,7 @@
 use crate::{
-    array_rows::ArrayRowIndex,
-    background::background_pool,
-    disk::{
-        reader::DiskSegment,
-        writer::{MergeSource, write_merged_segment},
-    },
-    document::indexed::BoolField,
-    lsm::index_worker::{IndexCommand, ask},
-    numeric_values::{NumericFields, NumericPoints, unpack},
-    posting::DeleteSet,
-    segment::{ImmutableSegment, SegmentHandle},
-    text_values::{TextField, TextFields},
-    types::{DocId, TermKey, XPathId},
-    vector::{SegmentVectors, VectorFile, merge_vector_files, vector_file_path},
+    array_rows::ArrayRowIndex, background::background_pool, disk::{
+        reader::{DiskSegment, DocLengths}, writer::{MergeSource, write_merged_segment},
+    }, document::indexed::BoolField, lsm::index_worker::{IndexCommand, ask}, numeric_values::{NumericField, NumericFields, NumericPoints, unpack}, posting::DeleteSet, segment::{ImmutableSegment, SegmentHandle}, text_values::{TextField, TextFields}, types::{DocId, TermKey, XPathId}, vector::{SegmentVectors, VectorFile, merge_vector_files, vector_file_path},
 };
 use core_timing::timed;
 use serde::{Deserialize, Serialize};
@@ -199,28 +188,36 @@ pub fn compact_segments_streaming(
         });
     }
 
-    // doc_lengths has no position lists, so it's far smaller than postings —
-    // merging it eagerly here is a deliberate simplification, not an oversight.
-    let mut merged_doc_lengths: BTreeMap<(DocId, XPathId), u32> = BTreeMap::new();
-    for segment in &opened {
-        for ((doc_id, xpath), len) in segment.doc_lengths() {
-            if deleted.contains(doc_id) {
-                continue;
-            }
-            merged_doc_lengths.insert((doc_id, xpath), len);
-        }
-    }
+    let merged_doc_lengths = DocLengths::from_entries(|| {
+        opened
+            .iter()
+            .flat_map(OpenSegment::doc_lengths)
+            .filter(|&((doc_id, _), _)| !deleted.contains(doc_id))
+    });
 
-    let mut merged_numeric_points = NumericPoints::default();
+    let mut numeric_sources: BTreeMap<XPathId, Vec<&NumericField>> = BTreeMap::new();
     for segment in &opened {
         for (xpath, field) in segment.numeric_fields().iter() {
-            let kind = field.kind();
-            for (doc_id, packed) in field.iter_packed() {
-                if deleted.contains(doc_id) {
-                    continue;
-                }
-                merged_numeric_points.insert(xpath, unpack(packed, kind), doc_id);
-            }
+            numeric_sources.entry(xpath).or_default().push(field);
+        }
+    }
+    // one field at a time: only its points are in memory unsorted
+    let mut merged_numeric_fields = NumericFields::default();
+    for (xpath, sources) in numeric_sources {
+        let kind = sources
+            .first()
+            .map(|field| field.kind())
+            .unwrap_or_default();
+        let mut points = Vec::with_capacity(sources.iter().map(|field| field.len()).sum());
+        for field in sources {
+            points.extend(
+                field
+                    .iter_packed()
+                    .filter(|&(doc_id, _)| !deleted.contains(doc_id)),
+            );
+        }
+        if !points.is_empty() {
+            merged_numeric_fields.insert_field(xpath, NumericField::build_packed(kind, points));
         }
     }
     let mut sources_by_xpath: BTreeMap<XPathId, Vec<&TextField>> = BTreeMap::new();
@@ -269,7 +266,7 @@ pub fn compact_segments_streaming(
         merged_terms,
         deleted,
         &merged_doc_lengths,
-        &merged_numeric_points.build(),
+        &merged_numeric_fields,
         &merged_text_fields,
         &merged_array_rows,
         &merged_bool_fields,

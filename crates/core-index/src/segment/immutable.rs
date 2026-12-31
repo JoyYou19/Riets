@@ -189,7 +189,11 @@ impl ImmutableSegment {
             build_field_stats(doc_lengths.iter().map(|(&key, &len)| (key, len))),
             "field_stats must be derivable from doc_lengths"
         );
-        let doc_id_range = compute_doc_id_range(&doc_lengths, &numeric_fields, &text_fields);
+        let doc_id_range = compute_doc_id_range(
+            doc_lengths.keys().map(|&(id, _)| id),
+            &numeric_fields,
+            &text_fields,
+        );
         Self {
             terms,
             doc_lengths,

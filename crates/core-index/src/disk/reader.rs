@@ -716,9 +716,12 @@ impl FieldShape {
 
 impl DocLengths {
     /// Goes over `entries` twice, so nothing but the result is held in memory.
-    fn from_entries(entries: impl Iterator<Item = (DocId, XPathId, u32)> + Clone) -> Self {
+    pub(crate) fn from_entries<Entries>(entries: impl Fn() -> Entries) -> Self
+    where
+        Entries: Iterator<Item = ((DocId, XPathId), u32)>,
+    {
         let mut shapes: BTreeMap<XPathId, FieldShape> = BTreeMap::new();
-        for (doc, xpath, len) in entries.clone() {
+        for ((doc, xpath), len) in entries() {
             let shape = shapes.entry(xpath).or_insert(FieldShape {
                 documents: 0,
                 first: doc,
@@ -735,7 +738,7 @@ impl DocLengths {
             .iter()
             .map(|(&xpath, shape)| (xpath, shape.empty_lengths()))
             .collect();
-        for (doc, xpath, len) in entries {
+        for ((doc, xpath), len) in entries() {
             match fields.get_mut(&xpath) {
                 Some(FieldLengths::Dense { first, lens }) => {
                     if let Ok(at) = usize::try_from(doc - *first) {
@@ -748,9 +751,16 @@ impl DocLengths {
         }
         for lengths in fields.values_mut() {
             if let FieldLengths::Sparse(docs) = lengths
-                && !docs.is_sorted_by_key(|&(doc, _)| doc)
+                && !docs.is_sorted_by(|left, right| left.0 < right.0)
             {
-                docs.sort_unstable_by_key(|&(doc, _)| doc);
+                docs.sort_by_key(|&(doc, _)| doc);
+                docs.dedup_by(|later, kept| {
+                    let repeated = later.0 == kept.0;
+                    if repeated {
+                        kept.1 = later.1;
+                    }
+                    repeated
+                });
             }
         }
         Self {
@@ -760,7 +770,6 @@ impl DocLengths {
 
     #[must_use]
     pub fn get(&self, doc_id: DocId, xpath: XPathId) -> Option<u32> {
-       
         let at = self
             .fields
             .binary_search_by_key(&xpath, |(field, _)| *field)
@@ -810,15 +819,15 @@ fn read_doc_lengths(bytes: &[u8], footer: &SegmentFooter) -> io::Result<DocLengt
         .checked_mul(16)
         .and_then(|length| data.get(4..)?.get(..length))
         .ok_or_else(|| invalid("doc lengths past their section"))?;
-    let entries = entries.as_chunks::<16>().0.iter().map(|entry| {
-        let entry = u128::from_le_bytes(*entry);
-        (
-            entry as DocId,
-            (entry >> 64) as XPathId,
-            (entry >> 96) as u32,
-        )
-    });
-    Ok(DocLengths::from_entries(entries))
+    Ok(DocLengths::from_entries(|| {
+        entries.as_chunks::<16>().0.iter().map(|entry| {
+            let entry = u128::from_le_bytes(*entry);
+            (
+                (entry as DocId, (entry >> 64) as XPathId),
+                (entry >> 96) as u32,
+            )
+        })
+    }))
 }
 
 fn read_array_row_index(bytes: &[u8], footer: &SegmentFooter) -> io::Result<ArrayRowIndex> {

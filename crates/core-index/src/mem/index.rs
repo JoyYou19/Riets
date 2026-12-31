@@ -1,5 +1,6 @@
 use crate::analyzer::text_analyzer::AnalyzerSet;
 use crate::array_rows::{ArrayRowIndex, RowTable};
+use crate::disk::reader::DocLengths;
 use crate::disk::writer::{MergeSource, write_merged_segment};
 use crate::document::IndexedDocument;
 use crate::document::analyzed::{AnalyzedDocument, AnalyzedField, AnalyzedTarget};
@@ -7,7 +8,7 @@ use crate::document::indexed::BoolField;
 use crate::fuzzy::{FuzzyExpansion, FuzzyOptions, LevenshteinAutomaton, rank_candidates};
 use crate::numeric_values::{NumericBound, NumericPoints, NumericValue};
 use crate::posting::cursor::TermCursor;
-use crate::posting::{DeleteSet, PostingCursor, PostingList};
+use crate::posting::{DeleteSet, Posting, PostingCursor, PostingList};
 use crate::search::{AggregationValues, SearchIndex, SearchNumeric, SearchStats, TermCursorInfo};
 use crate::text_values::{TextPoints, TextValues};
 use crate::types::{ArrayRowId, DocId, FieldStats, TermKey, XPathId};
@@ -171,18 +172,19 @@ impl MemIndex {
                 .then(left.1.cmp(&right.1))
                 .then(left.2.cmp(&right.2))
         });
-        let mut doc_lengths: BTreeMap<(DocId, XPathId), u32> = BTreeMap::new();
+        let doc_lengths = DocLengths::from_entries(|| {
+            generations.iter().flat_map(|generation| {
+                generation
+                    .doc_lengths
+                    .iter()
+                    .map(|(&key, &length)| (key, length))
+            })
+        });
         let mut numeric_points = NumericPoints::default();
         let mut text_points = TextPoints::default();
         let mut bool_fields: BTreeMap<XPathId, BoolField> = BTreeMap::new();
         let mut array_row_index = ArrayRowIndex::default();
         for generation in generations {
-            doc_lengths.extend(
-                generation
-                    .doc_lengths
-                    .iter()
-                    .map(|(&key, &length)| (key, length)),
-            );
             numeric_points.merge(generation.numeric_points.clone());
             text_points.merge(generation.text_points.clone());
             for (&xpath, field) in &generation.bool_fields {
@@ -237,11 +239,14 @@ impl MemIndex {
         offsets: &[(u32, u32)],
         weight: u16,
     ) {
-        self.estimated_bytes += size_of::<DocId>()
-            + size_of::<u16>()
-            + size_of::<(DocId, u32)>()
-            + size_of_val(positions)
-            + size_of_val(offsets);
+        self.estimated_bytes += size_of::<Posting>() * 4 / 3;
+        // short ones are stored inside the posting itself
+        if positions.len() > 4 {
+            self.estimated_bytes += size_of_val(positions);
+        }
+        if offsets.len() > 2 {
+            self.estimated_bytes += size_of_val(offsets);
+        }
         let field = self.field_terms.entry(xpath).or_default();
         match field.entry(term.into()) {
             Entry::Occupied(mut slot) => {
